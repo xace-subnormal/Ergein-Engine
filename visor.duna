@@ -22,9 +22,13 @@
 //   b               hornear la luz de lo que no se mueve: oclusión, y sombras de las lámparas
 //                   y del sol a lo lejos. Si después algo cambia, hay que repetirlo
 //   enter           abrir el objeto de lo elegido
-// En un objeto se edita su choque, en verde, y cambia en todas las escenas que lo usan:
+// En un objeto se editan las formas con las que choca, en verde, y cambian en todas las escenas
+// que lo usan. Puede tener varias, y las teclas cambian la elegida, la más clara:
+//   clic, o c       elegir una; c pasa a la siguiente
+//   n               agregar una
+//   r               quitarla
 //   1, 3            mover su centro o cambiar sus medidas
-//   f               cambiar de forma: ninguna, caja, esfera, cápsula
+//   f               cambiar de clase: caja, esfera, cápsula
 //   g               ajustarlo al tamaño del modelo
 //   backspace       volver a la escena
 use "motor/avmath/types.duna" as t
@@ -61,11 +65,11 @@ const nombres_eje: []string = ["x", "y", "z"]
 type Entrada { eje: int, texto: string }
 
 // Lo que el teclado pide; n distingue un pedido del siguiente
-type Pedido { Nada, Poner(modo: gizmo.Modo, eje: int, valor: float), Siguiente, Deshacer, Abrir, Volver, Formar, Ajustar }
+type Pedido { Nada, Poner(modo: gizmo.Modo, eje: int, valor: float), Siguiente, Deshacer, Abrir, Volver, Formar, Ajustar, Otra, Agregar, Quitar }
 type Orden { n: int, que: Pedido }
 
-// Cómo era el choque de un objeto antes de un cambio
-type Antes { objeto: string, choca: bool, choque: fisica.Colisionador }
+// Con qué chocaba un objeto antes de un cambio, y cuál de sus formas estaba elegida
+type Antes { objeto: string, choques: []fisica.Colisionador, forma: int }
 
 type Cambio { nombre: string, campo: string, valor: t.Vec3[float] }
 
@@ -97,6 +101,7 @@ arena Visor {
     data Empezado: bool = false             // ya se miró qué pide Args
     data VistaEscena: gizmo.Vista = gizmo.Vista(t.Vec3(4.0, 5.0, -10.0), -0.35, -0.4)
     data Previos: []Antes = []              // para deshacer en los objetos
+    data Forma: int = 0                     // la elegida, de las del objeto abierto
     data VerChoques: bool = false
     data Hud: []string = []
     data PedidosHorno: int = 0
@@ -137,22 +142,25 @@ fn valor_de(tr: ecs.Transform, m: gizmo.Modo) t.Vec3[float] = match m {
 // Un objeto solo, en el origen, como si fuera una escena
 fn de_objeto(c: datos.Celda, nombre: string) datos.Celda = datos.Celda([nombre: datos.Referencia(nombre, ecs.sin_transform)], "", c.entorno)
 
-fn choque_en(bases: [string: datos.Base], nombre: string) !fisica.Colisionador = objetos.choque_de(try bases[nombre])
+fn choques_en(bases: [string: datos.Base], nombre: string) []fisica.Colisionador = objetos.choques_de(bases[nombre] else datos.Base())
 
-// Lo que mueve el gizmo: la referencia elegida, o el choque del objeto abierto
-fn agarrable(abierto: string, c: datos.Celda, elegido: string, bases: [string: datos.Base]) !ecs.Transform =
-    if abierto == "" { (try c.refs[elegido]).lugar } else { choque.lugar(try choque_en(bases, abierto)) }
-
-fn con_choque(bases: [string: datos.Base], nombre: string, c: fisica.Colisionador) [string: datos.Base] =
-    bases with [nombre: objetos.con_choque(bases[nombre] else datos.Base(), c)]
-
-fn antes_de(bases: [string: datos.Base], nombre: string) Antes = match choque_en(bases, nombre) {
-    ok(c) => Antes(nombre, true, c)
-    error(_) => Antes(nombre, false, fisica.solido(fisica.Esfera(1.0)))
+fn choque_en(bases: [string: datos.Base], nombre: string, forma: int) !fisica.Colisionador = {
+    let cs = choques_en(bases, nombre)
+    if forma < 0 or forma >= len(cs) { error("no choca") } else { cs[forma] }
 }
 
-fn volver_a(bases: [string: datos.Base], a: Antes) [string: datos.Base] =
-    if a.choca { con_choque(bases, a.objeto, a.choque) } else { bases with [a.objeto: objetos.sin_choque(bases[a.objeto] else datos.Base())] }
+// Lo que mueve el gizmo: la referencia elegida, o la forma elegida del objeto abierto
+fn agarrable(abierto: string, c: datos.Celda, elegido: string, bases: [string: datos.Base], forma: int) !ecs.Transform =
+    if abierto == "" { (try c.refs[elegido]).lugar } else { choque.lugar(try choque_en(bases, abierto, forma)) }
+
+fn con_choques(bases: [string: datos.Base], nombre: string, cs: []fisica.Colisionador) [string: datos.Base] =
+    bases with [nombre: objetos.con_choques(bases[nombre] else datos.Base(), cs)]
+
+// Con esa forma cambiada; la que sigue a la última se agrega
+fn con_choque(bases: [string: datos.Base], nombre: string, forma: int, c: fisica.Colisionador) [string: datos.Base] = {
+    let cs = choques_en(bases, nombre)
+    con_choques(bases, nombre, if forma >= len(cs) { cs + [c] } else { cs with [forma: c] })
+}
 
 // Entre qué puntos está el objeto; sin modelo, un cubo de medio metro
 fn limites_objeto(bases: [string: datos.Base], nombre: string, medidas: [string: recursos.Limites], modelos: [string: []recursos.Pieza]) recursos.Limites =
@@ -172,15 +180,16 @@ fn volar(v: gizmo.Vista, m: MouseState, ks: []string, dt: float) gizmo.Vista = i
     gizmo.girar_vista(v with { pos: v.pos + d * vel }, m.dx * 0.004, -m.dy * 0.004)
 }
 
-fn renglones_objeto(bases: [string: datos.Base], nombre: string, modo: gizmo.Modo, e: Entrada, aviso: string) []string = {
+fn renglones_objeto(bases: [string: datos.Base], nombre: string, forma: int, modo: gizmo.Modo, e: Entrada, aviso: string) []string = {
     let ss = objetos.sistemas_de(bases[nombre] else datos.Base())
     let campo = if modo == gizmo.Escalar { "medidas" } else { "centro" }
-    let que = match choque_en(bases, nombre) {
-        error(_) => ["no choca con nada: f para darle una forma"]
+    let cuantas = len(choques_en(bases, nombre))
+    let que = match choque_en(bases, nombre, forma) {
+        error(_) => ["no choca con nada: n para agregarle una forma"]
         ok(c) => {
             let l = choque.lugar(c)
             let p = celdas.redondear(if modo == gizmo.Escalar { l.escala } else { l.pos })
-            [(if c.sensor { "sensor: " } else { "choque: " }) + choque.nombre(c.forma),
+            [(if c.sensor { "sensor" } else { "choque" }) + (if cuantas > 1 { " {forma + 1} de {cuantas}" } else { "" }) + ": " + choque.nombre(c.forma),
                 "{campo}  x {fixed(p.x, 3)}  y {fixed(p.y, 3)}  z {fixed(p.z, 3)}"]
         }
     }
@@ -230,6 +239,9 @@ update Tecleo, Pedida, Modo, VerChoques, PedidosHorno
         if Key == "backspace" { Pedida = Orden(Pedida.n + 1, Volver) }
         if Key == "f" { Pedida = Orden(Pedida.n + 1, Formar) }
         if Key == "g" { Pedida = Orden(Pedida.n + 1, Ajustar) }
+        if Key == "c" { Pedida = Orden(Pedida.n + 1, Otra) }
+        if Key == "n" { Pedida = Orden(Pedida.n + 1, Agregar) }
+        if Key == "r" { Pedida = Orden(Pedida.n + 1, Quitar) }
         if Key == "b" { PedidosHorno = PedidosHorno + 1 }
         if Key == "h" { VerChoques = not VerChoques }
         if Key == "esc" { exit() }
@@ -252,7 +264,7 @@ process editar
 on     changed(Frame)
 read   Frame, Mouse, Keys, Args, Pedida, Tecleo, Modo, recursos.Medidas, recursos.Modelos, cargar.Fallas, recursos.Mallas, recursos.Materiales, recursos.Listo, objetos.Errores, objetos.Bases, objetos.Version
 write  Manija
-update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Aviso, Vista, Pivote, Orbita, Elegido, Faltan, Mano, Apretado, HoraAntes, Hechos, Atendida, Hud
+update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Forma, Texto, Celda, Aviso, Vista, Pivote, Orbita, Elegido, Faltan, Mano, Apretado, HoraAntes, Hechos, Atendida, Hud
 = {
     var celda = Celda
     var aviso = Aviso
@@ -268,6 +280,8 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
     }
     var abierto = Abierto
     var previos = Previos
+    // el archivo pudo cambiar y tener menos
+    var forma = max(min(Forma, len(choques_en(bases, abierto)) - 1), 0)
     // el objeto cuyo choque hay que guardar
     var guardar_objeto = ""
     // el objeto que se pide abrir
@@ -322,37 +336,68 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
                     Vista = VistaEscena
                 }
             }
+            Otra => {
+                if abierto != "" and mano.eje < 0 { forma = (forma + 1) % max(len(choques_en(bases, abierto)), 1) }
+            }
+            Agregar => {
+                if abierto != "" and mano.eje < 0 {
+                    let cs = choques_en(bases, abierto)
+                    let limites = limites_objeto(bases, abierto, recursos.Medidas, recursos.Modelos)
+                    previos = previos + [Antes(abierto, cs, forma)]
+                    guardar_objeto = abierto
+                    forma = len(cs)
+                    // la primera, del tamaño del modelo
+                    bases = con_choque(bases, abierto, forma, if len(cs) == 0 { choque.ajustar("caja", limites, fisica.solido(fisica.Esfera(1.0))) } else { choque.nueva(limites) })
+                }
+            }
+            Quitar => {
+                let cs = choques_en(bases, abierto)
+                if abierto != "" and mano.eje < 0 and len(cs) > 0 {
+                    previos = previos + [Antes(abierto, cs, forma)]
+                    guardar_objeto = abierto
+                    bases = con_choques(bases, abierto, cs[:forma] + cs[forma + 1:])
+                    forma = max(min(forma, len(cs) - 2), 0)
+                }
+            }
             Formar => {
                 if abierto != "" and mano.eje < 0 {
-                    let a = antes_de(bases, abierto)
-                    let clase = choque.siguiente(if a.choca { choque.nombre(a.choque.forma) } else { "" })
-                    previos = previos + [a]
-                    guardar_objeto = abierto
-                    if clase == "" { bases = volver_a(bases, a with { choca: false }) } else {
-                        let base = if a.choca { a.choque } else { fisica.solido(fisica.Esfera(1.0)) }
-                        bases = con_choque(bases, abierto, choque.ajustar(clase, limites_objeto(bases, abierto, recursos.Medidas, recursos.Modelos), base))
+                    match choque_en(bases, abierto, forma) {
+                        ok(c) => {
+                            previos = previos + [Antes(abierto, choques_en(bases, abierto), forma)]
+                            guardar_objeto = abierto
+                            let l = choque.lugar(c)
+                            // del mismo tamaño y en el mismo lugar
+                            bases = con_choque(bases, abierto, forma, c with { forma: choque.que_ocupe(choque.siguiente(choque.nombre(c.forma)), l.escala) })
+                        }
+                        error(_) => {}
                     }
                 }
             }
             Ajustar => {
                 if abierto != "" and mano.eje < 0 {
-                    let a = antes_de(bases, abierto)
-                    let clase = if a.choca { choque.nombre(a.choque.forma) } else { "caja" }
-                    let base = if a.choca { a.choque } else { fisica.solido(fisica.Esfera(1.0)) }
-                    previos = previos + [a]
-                    guardar_objeto = abierto
-                    bases = con_choque(bases, abierto, choque.ajustar(clase, limites_objeto(bases, abierto, recursos.Medidas, recursos.Modelos), base))
+                    match choque_en(bases, abierto, forma) {
+                        ok(c) => {
+                            previos = previos + [Antes(abierto, choques_en(bases, abierto), forma)]
+                            guardar_objeto = abierto
+                            bases = con_choque(bases, abierto, forma, choque.ajustar(choque.nombre(c.forma), limites_objeto(bases, abierto, recursos.Medidas, recursos.Modelos), c))
+                        }
+                        error(_) => {}
+                    }
                 }
             }
             Poner(modo, eje, x) => {
                 if mano.eje < 0 and abierto != "" {
-                    let a = antes_de(bases, abierto)
-                    if a.choca and modo != gizmo.Girar {
-                        let l = choque.lugar(a.choque)
-                        let nuevo = if modo == gizmo.Escalar { l with { escala: gizmo.con_comp(l.escala, eje, x) } } else { l with { pos: gizmo.con_comp(l.pos, eje, x) } }
-                        previos = previos + [a]
-                        guardar_objeto = abierto
-                        bases = con_choque(bases, abierto, choque.con_lugar(a.choque, nuevo, eje))
+                    match choque_en(bases, abierto, forma) {
+                        ok(c) => {
+                            if modo != gizmo.Girar {
+                                let l = choque.lugar(c)
+                                let nuevo = if modo == gizmo.Escalar { l with { escala: gizmo.con_comp(l.escala, eje, x) } } else { l with { pos: gizmo.con_comp(l.pos, eje, x) } }
+                                previos = previos + [Antes(abierto, choques_en(bases, abierto), forma)]
+                                guardar_objeto = abierto
+                                bases = con_choque(bases, abierto, forma, choque.con_lugar(c, nuevo, eje))
+                            }
+                        }
+                        error(_) => {}
                     }
                 } else if contains(celda.refs, elegido) and mano.eje < 0 {
                     // lo escrito en el archivo: un giro de 120 no se vuelve otro equivalente
@@ -368,7 +413,8 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
                     let suyos = range(len(previos)) |> filter(i => previos[i].objeto == abierto)
                     if len(suyos) > 0 and mano.eje < 0 {
                         let k = suyos[len(suyos) - 1]
-                        bases = volver_a(bases, previos[k])
+                        bases = con_choques(bases, abierto, previos[k].choques)
+                        forma = previos[k].forma
                         guardar_objeto = abierto
                         previos = previos[:k] + previos[k + 1:]
                     }
@@ -385,6 +431,7 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
         if contains(bases, abrir) {
             if abierto == "" { VistaEscena = Vista }
             abierto = abrir
+            forma = 0
             Vista = choque.encuadrar(limites_objeto(bases, abrir, recursos.Medidas, recursos.Modelos))
         } else { aviso = "no existe el objeto {abrir}" }
     }
@@ -402,8 +449,8 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
     }
     if orbita { vista = gizmo.orbitar(vista, pivote, Mouse.dx * 0.008, -Mouse.dy * 0.008) }
     if Mouse.wheel != 0 and mano.eje < 0 { vista = gizmo.acercar(vista, pivote, Mouse.wheel) }
-    let tr = agarrable(abierto, celda, elegido, bases) else ecs.sin_transform
-    let hay = match agarrable(abierto, celda, elegido, bases) { ok(_) => abierto == "" or Modo != gizmo.Girar, error(_) => false }
+    let tr = agarrable(abierto, celda, elegido, bases, forma) else ecs.sin_transform
+    let hay = match agarrable(abierto, celda, elegido, bases, forma) { ok(_) => abierto == "" or Modo != gizmo.Girar, error(_) => false }
     var manija = mano.eje
     if mano.eje < 0 and hay {
         manija = gizmo.manija_en(Modo, vista, pantalla, tr, Mouse.x, Mouse.y)
@@ -414,6 +461,9 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
         } else if abierto == "" {
             elegido = gizmo.elegir(escena.bultos(celda, bases, recursos.Medidas, recursos.Modelos), vista.pos,
                 gizmo.rayo(vista, pantalla, Mouse.x, Mouse.y))
+        } else {
+            let cual = choque.elegir(choques_en(bases, abierto), vista.pos, gizmo.rayo(vista, pantalla, Mouse.x, Mouse.y))
+            if cual >= 0 { forma = cual }
         }
     }
     if mano.eje >= 0 {
@@ -422,16 +472,16 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
             if Mouse.x != mano.x0 or Mouse.y != mano.y0 {
                 let nuevo = gizmo.arrastrar(mano, vista, pantalla, Mouse.x, Mouse.y, lists.has(Keys, "ctrl")) else tr
                 if abierto == "" { celda = con_lugar(celda, elegido, nuevo) } else {
-                    match choque_en(bases, abierto) {
-                        ok(c) => { bases = con_choque(bases, abierto, choque.con_lugar(c, nuevo, mano.eje)) }
+                    match choque_en(bases, abierto, forma) {
+                        ok(c) => { bases = con_choque(bases, abierto, forma, choque.con_lugar(c, nuevo, mano.eje)) }
                         error(_) => {}
                     }
                 }
             }
         } else {
             if tr != mano.tr0 and abierto != "" {
-                match choque_en(bases, abierto) {
-                    ok(c) => { previos = previos + [Antes(abierto, true, choque.con_lugar(c, mano.tr0, -1))] }
+                match choque_en(bases, abierto, forma) {
+                    ok(c) => { previos = previos + [Antes(abierto, choques_en(con_choque(bases, abierto, forma, choque.con_lugar(c, mano.tr0, -1)), abierto), forma)] }
                     error(_) => {}
                 }
                 guardar_objeto = abierto
@@ -490,6 +540,7 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
     if bases != Bases { Bases = bases }
     Abierto = abierto
     Previos = previos
+    Forma = forma
     Celda = celda
     Aviso = aviso
     Vista = vista
@@ -505,7 +556,7 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
     let vivo = valor_de(lugar_de(celda, elegido), modo)
     let v = if mano.eje >= 0 { vivo } else { celdas.valor(Texto, elegido, campo_de(modo)) else vivo }
     let avisos = join([aviso] + objetos.Errores + cargar.Fallas + Faltan |> filter(x => x != ""), "\n")
-    let hud = if abierto != "" { renglones_objeto(bases, abierto, modo, Tecleo, avisos) } else { renglones(celda, elegido, modo, v, Tecleo, avisos) }
+    let hud = if abierto != "" { renglones_objeto(bases, abierto, forma, modo, Tecleo, avisos) } else { renglones(celda, elegido, modo, v, Tecleo, avisos) }
     if hud != Hud { Hud = hud }
 }
 
@@ -562,7 +613,7 @@ update Vigente, EstadoHorno
 
 process dibujar
 on    changed(Frame)
-read  Frame, Time, Bases, Abierto, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, Horneada, Vigente
+read  Frame, Time, Bases, Abierto, Forma, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, Horneada, Vigente
 write Drawing, Passes
 update render.Sombras, render.Con
 = {
@@ -574,13 +625,13 @@ update render.Sombras, render.Con
         + escena.contorno(b, gizmo.largo(Vista, b.tr.pos) * 0.015)
         + escena.manijas(modo, Vista, b.tr, Manija))
     let choques = if Abierto == "" and not VerChoques { nada } else {
-        fold(values(celda.refs), nada, (os, r) => match choque_en(Bases, r.base) {
-            ok(c) => os + choque.lineas(c, r.lugar, gizmo.largo(Vista, r.lugar.pos) * 0.012)
-            error(_) => os
+        fold(values(celda.refs), nada, (os, r) => {
+            let cs = choques_en(Bases, r.base)
+            fold(range(len(cs)), os, (os2, i) => os2 + choque.lineas(cs[i], r.lugar, gizmo.largo(Vista, r.lugar.pos) * 0.012, Abierto == "" or i == Forma))
         })
     }
     let manijas = if Abierto == "" or modo == gizmo.Girar { nada } else {
-        match choque_en(Bases, Abierto) {
+        match choque_en(Bases, Abierto, Forma) {
             ok(c) => escena.manijas(modo, Vista, choque.lugar(c), Manija)
             error(_) => nada
         }

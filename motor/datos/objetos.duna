@@ -16,7 +16,8 @@ use path
 //   "choque":   {"forma": "caja", "medidas": [ancho, alto, largo]}
 //               {"forma": "esfera", "radio": 0.5}
 //               {"forma": "capsula", "radio": 0.3, "alto": 1.8}
-//               y, si hacen falta, "centro": [x, y, z], "friccion": 0.5, "sensor": true
+//               y, si hacen falta, "centro": [x, y, z], "friccion": 0.5, "sensor": true.
+//               Con varias formas, una lista: [{"forma": "caja", ...}, {"forma": "esfera", ...}]
 //   "sistemas": {"fisica": {"masa": 2}, "gira": {}}
 // Las tres partes son opcionales. Las medidas son del modelo sin escalar
 
@@ -127,12 +128,23 @@ private fn luz(v: [string: float]) g.Luz = {
         canal: -1)
 }
 
+private fn choques(j: json.Json) ![]datos.Parte = match j {
+    Arr(xs) => {
+        if len(xs) == 0 { error("choque: la lista está vacía; si no choca, no lo pongas") } else {
+            let ps = range(len(xs)) |> map(i => match choque(xs[i]) { ok(c) => datos.Solido(c), error(e) => error("forma {i + 1}: {e}") })
+            let todos: []datos.Parte = ps
+            todos
+        }
+    }
+    else => [datos.Solido(try choque(j))]
+}
+
 fn leer(texto: string, conocidos: [string: [string: float]]) !datos.Base = {
     let j = try json.parse(texto)
     let _n = try revisar_campos("objeto", j, ["aspecto", "choque", "sistemas"])
     let nada: []datos.Parte = []
     let ver = if json.has(j, "aspecto") { [try aspecto(try json.get(j, "aspecto"))] } else { nada }
-    let choca = if json.has(j, "choque") { [datos.Solido(try choque(try json.get(j, "choque")))] } else { nada }
+    let choca = if json.has(j, "choque") { try choques(try json.get(j, "choque")) } else { nada }
     let vacio: json.Json = json.Null
     let ss = json.get(j, "sistemas") else vacio
     let hace = json.keys(ss) |> map(k => try sistema(k, json.get(ss, k) else vacio, conocidos))
@@ -141,16 +153,15 @@ fn leer(texto: string, conocidos: [string: [string: float]]) !datos.Base = {
 
 // ------------------------------------------------ el choque de una base
 
-fn choque_de(b: datos.Base) !fisica.Colisionador = {
+fn choques_de(b: datos.Base) []fisica.Colisionador = {
     let nada: []fisica.Colisionador = []
-    let cs = fold(b.partes, nada, (acc, p) => match p { Solido(c) => acc + [c], else => acc })
-    if len(cs) == 0 { error("no choca") } else { cs[0] }
+    fold(b.partes, nada, (acc, p) => match p { Solido(c) => acc + [c], else => acc })
 }
 
 private fn es_solido(p: datos.Parte) bool = match p { Solido(_) => true, else => false }
 
-fn sin_choque(b: datos.Base) datos.Base = datos.Base(b.partes |> filter(p => not es_solido(p)))
-fn con_choque(b: datos.Base, c: fisica.Colisionador) datos.Base = datos.Base(sin_choque(b).partes + [datos.Solido(c)])
+fn con_choques(b: datos.Base, cs: []fisica.Colisionador) datos.Base =
+    datos.Base((b.partes |> filter(p => not es_solido(p))) + (cs |> map(c => datos.Solido(c))))
 
 // Los nombres de los sistemas a los que pertenece
 fn sistemas_de(b: datos.Base) []string = b.partes |> map(p => match p {
@@ -178,11 +189,12 @@ private fn a_json(c: fisica.Colisionador) json.Json = {
     json.Obj(if c.sensor { con_friccion with ["sensor": json.Bool(true)] } else { con_friccion })
 }
 
-// El mismo archivo con el choque de b, o sin ninguno; lo demás queda como estaba
+// El mismo archivo con los choques de b; lo demás queda como estaba
 fn cambiar_choque(texto: string, b: datos.Base) !string = match try json.parse(texto) {
-    Obj(fs) => celdas.escribir(json.Obj(match choque_de(b) {
-        ok(c) => fs with ["choque": a_json(c)]
-        error(_) => remove(fs, "choque")
+    Obj(fs) => celdas.escribir(json.Obj({
+        let cs = choques_de(b)
+        if len(cs) == 0 { remove(fs, "choque") }
+        else { fs with ["choque": if len(cs) == 1 { a_json(cs[0]) } else { json.Arr(cs |> map(c => a_json(c))) }] }
     }))
     else => error("no es un objeto")
 }

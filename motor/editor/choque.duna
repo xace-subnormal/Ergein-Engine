@@ -9,7 +9,7 @@ use "../fisica/fisica.duna"
 use "../fisica/paso.duna"
 use "gizmo.duna"
 
-// Editar y dibujar con qué choca un objeto. Para el gizmo, una colisión es un Transform:
+// Editar y dibujar las formas con las que choca un objeto. Para el gizmo, una es un Transform:
 // pos es su centro y escala son sus medidas
 
 fn medidas(f: fisica.Forma) t.Vec3[float] = match f {
@@ -51,12 +51,23 @@ fn que_ocupe(clase: string, m: t.Vec3[float]) fisica.Forma = {
 fn ajustar(clase: string, l: recursos.Limites, antes: fisica.Colisionador) fisica.Colisionador =
     antes with { forma: que_ocupe(clase, l.hi - l.lo), centro: (l.lo + l.hi) / 2.0 }
 
-// ninguna, caja, esfera, capsula y otra vez ninguna
 fn siguiente(clase: string) string = match clase {
-    "" => "caja"
     "caja" => "esfera"
     "esfera" => "capsula"
-    else => ""
+    else => "caja"
+}
+
+// Una más: una caja de la mitad del tamaño del modelo, en su centro
+fn nueva(l: recursos.Limites) fisica.Colisionador = {
+    let c = (l.lo + l.hi) / 2.0
+    ajustar("caja", recursos.Limites((l.lo + c) / 2.0, (l.hi + c) / 2.0), fisica.solido(fisica.Esfera(1.0)))
+}
+
+// Cuál de las formas toca un rayo primero, o -1
+fn elegir(cs: []fisica.Colisionador, desde: t.Vec3[float], dir: t.Vec3[float]) int = {
+    let media = v3.ONE * 0.5
+    let cual = gizmo.elegir(range(len(cs)) |> map(i => gizmo.Bulto(str(i), lugar(cs[i]), -media, media)), desde, dir)
+    parse_int(cual, 10) else -1
 }
 
 // ------------------------------------------------ dibujar
@@ -91,9 +102,10 @@ private fn aristas(o: t.Vec3[float], m: t.Mat3[float], h: t.Vec3[float], grosor:
     linea(o + m3.apply(m, p - e), o + m3.apply(m, p + e), grosor, mat)
 })
 
-// Las líneas de la colisión de un objeto que está en tr: es la que usa la física, con la escala puesta
-fn lineas(c: fisica.Colisionador, tr: ecs.Transform, grosor: float) []g.Objeto = {
-    let mat = if c.sensor { "visor_sensor" } else { "visor_choque" }
+// Las líneas de una forma de un objeto que está en tr: es la que usa la física, con la escala
+// puesta. viva: si va en color fuerte
+fn lineas(c: fisica.Colisionador, tr: ecs.Transform, grosor: float, viva: bool) []g.Objeto = {
+    let mat = (if c.sensor { "visor_sensor" } else { "visor_choque" }) + (if viva { "" } else { "_apagado" })
     let o = tr.pos + paso.al_centro(tr, c)
     let m = q.to_m3(tr.rot)
     match fisica.escalar(c.forma, tr.escala) {

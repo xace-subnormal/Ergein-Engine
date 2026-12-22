@@ -116,11 +116,14 @@ private fn entradas(j: json.Json, sangria: string, valor: fn(string, json.Json) 
     json.keys(j) |> map(k => sangria + json.quote(k) + ": " + valor(k, json.get(j, k) else nada)) |> join(",\n")
 }
 
-// Una referencia por línea
+// Una referencia por línea, y una forma por línea si un objeto choca con varias
 fn escribir(j: json.Json) string = {
     let cuerpo = entradas(j, "  ", (k, v) => if k == "refs" {
         "{{\n" + entradas(v, "    ", (n, r) => json.format(r)) + "\n  }}"
-    } else { json.format(v) })
+    } else { match v {
+        Arr(xs) => if k == "choque" { "[\n" + join(xs |> map(x => "    " + json.format(x)), ",\n") + "\n  ]" } else { json.format(v) }
+        else => json.format(v)
+    } })
     "{{\n" + cuerpo + "\n}}\n"
 }
 

@@ -23,7 +23,14 @@ test "ajustar pone la caja justo sobre el modelo" {
 
 test "cada forma se dibuja donde choca" {
     let c = fisica.solido(fisica.Caja(v3.ONE)) with { centro: v3.J }
-    let ls = choque.lineas(c, ecs.en(v3.I) with { escala: v3.ONE * 2.0 }, 0.01)
+    let ls = choque.lineas(c, ecs.en(v3.I) with { escala: v3.ONE * 2.0 }, 0.01, true)
     let medio = fold(ls, v3.ZERO, (a, o) => a + o.pos) / float(len(ls))
     assert(v3.length(medio - t.Vec3(1.0, 2.0, 0.0)) < 0.000001)
+}
+
+test "el clic elige la forma que está adelante" {
+    let cs = range(3) |> map(i => fisica.solido(fisica.Esfera(0.5)) with { centro: t.Vec3(0.0, 0.0, float(i) * 2.0) })
+    assert(choque.elegir(cs, t.Vec3(0.0, 0.0, -5.0), v3.K) == 0)
+    assert(choque.elegir(cs, t.Vec3(0.0, 0.0, 9.0), -v3.K) == 2)
+    assert(choque.elegir(cs, t.Vec3(3.0, 0.0, -5.0), v3.K) == -1)
 }

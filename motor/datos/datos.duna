@@ -13,7 +13,7 @@ type Parte {
     Modelo(nombre: string)
     Ojo(fov_y: float)
     Luz(l: g.Luz)
-    // con qué choca; sin Movil, es estático
+    // una de las formas con las que choca; sin Movil, es estático
     Solido(c: fisica.Colisionador)
     // lo que lo hace moverse y caer
     Movil(c: fisica.Cuerpo)
@@ -35,7 +35,7 @@ type Instancia {
     visibles: [int: ecs.Visible]
     camaras: [int: ecs.Camara]
     luces: [int: g.Luz]
-    colisionadores: [int: fisica.Colisionador]
+    colisionadores: [int: []fisica.Colisionador]
     cuerpos: [int: fisica.Cuerpo]
     miembros: [string: [int: ecs.Valores]]
     camara: int
@@ -84,7 +84,11 @@ private fn poner(i: Instancia, id: int, referencia: string, p: Parte) Instancia 
     Modelo(m) => i with { visibles: i.visibles with [id: ecs.Visible(m, "", referencia)] }
     Ojo(fov_y) => i with { camaras: i.camaras with [id: ecs.Camara(fov_y)] }
     Luz(l) => i with { luces: i.luces with [id: l] }
-    Solido(c) => i with { colisionadores: i.colisionadores with [id: c] }
+    Solido(c) => {
+        let nada: []fisica.Colisionador = []
+        let otras = i.colisionadores[id] else nada
+        i with { colisionadores: i.colisionadores with [id: otras + [c]] }
+    }
     Movil(c) => i with { cuerpos: i.cuerpos with [id: c] }
     Sistema(nombre, valores) => {
         let nada: [int: ecs.Valores] = [:]

@@ -24,6 +24,8 @@ const materiales: [string: recursos.Material] = [
     "visor_eje_z": color("solido", 0.2, 0.3, 0.7),
     "visor_choque": color("encima", 0.3, 1.0, 0.45),
     "visor_sensor": color("encima", 0.35, 0.75, 1.0),
+    "visor_choque_apagado": color("encima", 0.1, 0.45, 0.2),
+    "visor_sensor_apagado": color("encima", 0.13, 0.32, 0.48),
     "visor_x": color("encima", 0.95, 0.25, 0.25),
     "visor_y": color("encima", 0.3, 0.9, 0.3),
     "visor_z": color("encima", 0.3, 0.5, 1.0),

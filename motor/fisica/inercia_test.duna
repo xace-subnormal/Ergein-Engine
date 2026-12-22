@@ -29,7 +29,30 @@ test "la inversa en el mundo gira con el cuerpo" {
     // acostada sobre x, el eje fácil de girar pasa de y a x
     let f = fisica.Capsula(0.2, 1.0)
     let i = inercia.propia(f, 2.0)
-    let m = inercia.inversa_mundo(f, 2.0, q.axis_angle(v3.K, PI / 2.0))
+    let m = inercia.al_mundo(inercia.inversa_junta([fisica.solido(f)], 2.0), q.axis_angle(v3.K, PI / 2.0))
     assert(cerca(m3.apply(m, v3.I), v3.I / i.y))
     assert(cerca(m3.apply(m, v3.J), v3.J / i.x))
+}
+
+fn caja(x: float, medio_x: float) fisica.Colisionador = fisica.solido(fisica.Caja(t.Vec3(medio_x, 0.5, 0.5))) with { centro: t.Vec3(x, 0.0, 0.0) }
+
+fn girar(m: t.Mat3[float], v: t.Vec3[float]) t.Vec3[float] = m3.apply(m, v)
+
+test "una caja partida en dos pesa y gira como la entera" {
+    let dos = [caja(-0.5, 0.5), caja(0.5, 0.5)]
+    assert(cerca(inercia.centro(dos), v3.ZERO))
+    let a = inercia.inversa_junta(dos, 12.0)
+    let b = inercia.inversa_junta([caja(0.0, 1.0)], 12.0)
+    assert(cerca(girar(a, v3.I), girar(b, v3.I)) and cerca(girar(a, v3.J), girar(b, v3.J)) and cerca(girar(a, v3.K), girar(b, v3.K)))
+}
+
+test "el centro de masa va hacia lo más grande, y un sensor no pesa" {
+    let cs = [caja(0.0, 1.5), caja(4.0, 0.5)]
+    assert(cerca(inercia.centro(cs), v3.I))
+    assert(cerca(inercia.centro(cs + [fisica.sensor(fisica.Esfera(9.0)) with { centro: v3.J * 50.0 }]), v3.I))
+}
+
+test "algo de un centímetro también gira" {
+    let i = inercia.inversa_junta([fisica.solido(fisica.Caja(v3.ONE * 0.005))], 0.001)
+    assert(abs(i.c0.x * inercia.propia(fisica.Caja(v3.ONE * 0.005), 0.001).x - 1.0) < 0.000001)
 }

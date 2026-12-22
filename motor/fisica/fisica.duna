@@ -11,15 +11,14 @@ type Forma {
     Capsula(r: float, medio: float)
 }
 
-// Con qué choca una entidad. Sin Cuerpo, es estática.
+// Una de las formas con las que choca una entidad. Sin Cuerpo, es estática.
 // friccion: 0 es hielo; entre dos superficies vale la media geométrica de las dos
 // sensor: no empuja ni lo empujan, solo avisa en Toques qué lo toca
-// centro: dónde está la forma, desde el origen del objeto y sin escalar. Con Cuerpo es
-// también su centro de masa
+// centro: dónde está la forma, desde el origen del objeto y sin escalar
 type Colisionador { forma: Forma, friccion: float, sensor: bool, centro: t.Vec3[float] }
 
 // Lo que hace que una entidad se mueva.
-// masa: con 0, ni los choques ni la gravedad la mueven, pero avanza con su vel y su
+// masa: se reparte entre sus formas según el volumen de cada una; los sensores no pesan. Con 0, ni los choques ni la gravedad la mueven, pero avanza con su vel y su
 //       giro y empuja a las demás (un ascensor, una puerta)
 // giro: velocidad angular, en radianes por segundo alrededor de cada eje del mundo
 // rebote: de 0 (no rebota) a 1 (vuelve con la misma velocidad); entre dos, el mayor
@@ -42,7 +41,7 @@ type Impulso { a: int, b: int, lugar: t.Vec3[float], normal: float, friccion: t.
 
 arena Fisica {
     data Cuerpos: [int: Cuerpo] = [:]
-    data Colisionadores: [int: Colisionador] = [:]
+    data Colisionadores: [int: []Colisionador] = [:]
     data Gravedad: t.Vec3[float] = t.Vec3(0.0, -9.8, 0.0)
     // por cada sensor que toca algo, las entidades que lo tocan, de menor a mayor
     data Toques: [int: []int] = [:]

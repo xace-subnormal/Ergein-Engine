@@ -26,9 +26,57 @@ private fn inversa(x: float) float = if x > 0.0 { 1.0 / x } else { 0.0 }
 
 const infinita: t.Mat3[float] = t.Mat3(v3.ZERO, v3.ZERO, v3.ZERO)
 
-// La inversa del tensor en los ejes del mundo: R * I⁻¹ * Rᵀ
-fn inversa_mundo(f: fisica.Forma, masa: float, rot: t.Quat[float]) t.Mat3[float] = {
-    let i = propia(f, masa)
+private fn volumen(f: fisica.Forma) float = match f {
+    Esfera(r) => 4.0 / 3.0 * PI * r * r * r
+    Caja(m) => 8.0 * m.x * m.y * m.z
+    Capsula(r, medio) => PI * r * r * (2.0 * medio + 4.0 / 3.0 * r)
+}
+
+// Las que pesan: los sensores no, salvo que no haya otra cosa
+private fn macizas(cs: []fisica.Colisionador) []fisica.Colisionador = {
+    let ms: []fisica.Colisionador = cs |> filter(c => not c.sensor)
+    if len(ms) > 0 { ms } else { cs }
+}
+
+// Qué parte de la masa lleva cada una. Donde dos se pisan, se cuenta dos veces
+private fn partes(cs: []fisica.Colisionador) []float = {
+    let total = cs |> map(c => volumen(c.forma)) |> sum
+    cs |> map(c => if total > 0.0 { volumen(c.forma) / total } else { 1.0 / float(len(cs)) })
+}
+
+// El centro de masa de varias formas ya escaladas
+fn centro(cs: []fisica.Colisionador) t.Vec3[float] = {
+    let ms = macizas(cs)
+    if len(ms) == 0 { v3.ZERO } else if len(ms) == 1 { ms[0].centro } else {
+        let ps = partes(ms)
+        fold(range(len(ms)), v3.ZERO, (a, k) => a + ms[k].centro * ps[k])
+    }
+}
+
+// La inversa del tensor de todas juntas, en los ejes del objeto. Los centros van desde el
+// centro de masa: lo que está lejos de él cuesta más girarlo (Steiner)
+fn inversa_junta(cs: []fisica.Colisionador, masa: float) t.Mat3[float] = {
+    let ms = macizas(cs)
+    let ps = partes(ms)
+    let cero = t.Mat3(v3.ZERO, v3.ZERO, v3.ZERO)
+    let i = fold(range(len(ms)), cero, (a, k) => {
+        let m = masa * ps[k]
+        let d = ms[k].centro
+        let i = propia(ms[k].forma, m) + v3.ONE * (m * v3.dot(d, d))
+        t.Mat3(a.c0 + t.Vec3(i.x, 0.0, 0.0) - d * (m * d.x), a.c1 + t.Vec3(0.0, i.y, 0.0) - d * (m * d.y), a.c2 + t.Vec3(0.0, 0.0, i.z) - d * (m * d.z))
+    })
+    // en algo chico los números son mínimos: se invierte agrandado
+    let s = max(i.c0.x, max(i.c1.y, i.c2.z))
+    if s <= 0.0 { infinita } else {
+        match m3.inverse(t.Mat3(i.c0 / s, i.c1 / s, i.c2 / s)) {
+            ok(r) => t.Mat3(r.c0 / s, r.c1 / s, r.c2 / s)
+            error(_) => m3.scaling(t.Vec3(inversa(i.c0.x), inversa(i.c1.y), inversa(i.c2.z)))
+        }
+    }
+}
+
+// En los ejes del mundo: R * I⁻¹ * Rᵀ
+fn al_mundo(inv: t.Mat3[float], rot: t.Quat[float]) t.Mat3[float] = {
     let r = q.to_m3(rot)
-    m3.mul(m3.mul(r, m3.scaling(t.Vec3(inversa(i.x), inversa(i.y), inversa(i.z)))), m3.transpose(r))
+    m3.mul(m3.mul(r, inv), m3.transpose(r))
 }

@@ -14,10 +14,10 @@ const cuadro: float = 1.0 / 60.0
 const piso: ecs.Transform = ecs.Transform(t.Vec3(0.0, -0.5, 0.0), q.I, t.Vec3(40.0, 1.0, 40.0))
 
 fn estatico(id: int, donde: ecs.Transform, col: fisica.Colisionador) paso.Item =
-paso.Item(id, donde, fisica.cuerpo(0.0), col, true)
+paso.item(id, donde, fisica.cuerpo(0.0), [col])
 
 fn item(id: int, donde: ecs.Transform, c: fisica.Cuerpo, col: fisica.Colisionador) paso.Item =
-paso.Item(id, donde, c, col, true)
+paso.item(id, donde, c, [col])
 
 fn con_piso() []paso.Item = [estatico(0, piso, fisica.solido(cubo))]
 
@@ -126,8 +126,8 @@ test "el resultado no depende de los cuadros por segundo" {
 // ------------------------------------------------ de los componentes a los items y de vuelta
 
 test "sin Cuerpo es estática y sin Transform no existe" {
-    let is = paso.items([0: piso, 1: ecs.en(v3.J), 2: ecs.en(v3.K)], [1: fisica.cuerpo(2.0), 9: fisica.cuerpo(1.0)], [0: fisica.solido(cubo)])
-    let quienes = is |> map(i => (i.id, i.choca))
+    let is = paso.items([0: piso, 1: ecs.en(v3.J), 2: ecs.en(v3.K)], [1: fisica.cuerpo(2.0), 9: fisica.cuerpo(1.0)], [0: [fisica.solido(cubo)]])
+    let quienes = is |> map(i => (i.id, len(i.cols) > 0))
     assert(quienes == [(0, true), (1, false)])
     assert(not paso.movible(is[0]))
     assert(paso.movible(is[1]))
@@ -136,7 +136,7 @@ test "sin Cuerpo es estática y sin Transform no existe" {
 test "al volver solo cambian las entidades con Cuerpo" {
     let ts = [0: piso, 1: ecs.en(v3.J), 2: ecs.en(v3.K)]
     let cs = [1: fisica.cuerpo(2.0)]
-    let is = cuadros(paso.items(ts, cs, [0: fisica.solido(cubo)]), g, 1)
+    let is = cuadros(paso.items(ts, cs, [0: [fisica.solido(cubo)]]), g, 1)
     assert(paso.transforms(ts, cs, is) == ts with [1: tr(is, 1)])
     assert(paso.cuerpos(cs, is) == [1: cuerpo(is, 1)])
     assert(tr(is, 1) != ecs.en(v3.J))
@@ -293,10 +293,50 @@ test "algo que cruza el sensor dentro de un solo cuadro también cuenta" {
 test "algo con el origen en la base se apoya en la base" {
     let ts = [0: piso, 1: ecs.en(t.Vec3(0.0, 2.0, 0.0))]
     let cs = [1: fisica.cuerpo(1.0)]
-    let cols = [0: fisica.solido(cubo), 1: fisica.solido(cubo) with { centro: t.Vec3(0.0, 0.5, 0.0) }]
+    let cols = [0: [fisica.solido(cubo)], 1: [fisica.solido(cubo) with { centro: t.Vec3(0.0, 0.5, 0.0) }]]
     let con = segundos(paso.items(ts, cs, cols), 3.0)
-    let sin = segundos(paso.items([0: piso, 1: ecs.en(t.Vec3(0.0, 2.5, 0.0))], cs, [0: fisica.solido(cubo), 1: fisica.solido(cubo)]), 3.0)
+    let sin = segundos(paso.items([0: piso, 1: ecs.en(t.Vec3(0.0, 2.5, 0.0))], cs, [0: [fisica.solido(cubo)], 1: [fisica.solido(cubo)]]), 3.0)
     let a = paso.transforms(ts, cs, con)[1] else ecs.sin_transform
     let b = paso.transforms(ts, cs, sin)[1] else ecs.sin_transform
     assert(abs(b.pos.y - a.pos.y - 0.5) < 0.001)
+}
+
+// ------------------------------------------------ 6. varias formas
+
+fn en(f: fisica.Colisionador, x: float, y: float) fisica.Colisionador = f with { centro: t.Vec3(x, y, 0.0) }
+fn tabla(x: float, y: float, ancho: float, alto: float) fisica.Colisionador = en(fisica.solido(fisica.Caja(t.Vec3(ancho / 2.0, alto / 2.0, 0.5))), x, y)
+
+// Una mesa con el origen en el piso: una tapa de 2 m a 1 m de alto, y dos patas
+fn mesa() []fisica.Colisionador = [tabla(0.0, 0.95, 2.0, 0.1), tabla(-0.9, 0.45, 0.1, 0.9), tabla(0.9, 0.45, 0.1, 0.9)]
+
+test "un objeto de varias formas se apoya sin que ellas choquen entre sí" {
+    let ts = [0: piso, 1: ecs.en(t.Vec3(0.0, 0.5, 0.0))]
+    let cs = [1: fisica.cuerpo(5.0)]
+    let fin = segundos(paso.items(ts, cs, [0: [fisica.solido(cubo)], 1: mesa()]), 3.0)
+    let donde = paso.transforms(ts, cs, fin)[1] else ecs.sin_transform
+    // al volver, la posición es la del origen del objeto y no la del centro de masa
+    assert(v3.length(donde.pos) < 0.02)
+    assert(v3.length(cuerpo(fin, 1).vel) < 0.001 and inclinacion(fin, 1) < 0.0001)
+}
+
+test "debajo de una mesa hay lugar" {
+    let bola = item(2, ecs.en(t.Vec3(0.0, 0.3, 0.0)), fisica.cuerpo(1.0), fisica.solido(fisica.Esfera(0.3)))
+    let fin = segundos(con_piso() + [paso.item(1, ecs.en(v3.ZERO), fisica.cuerpo(0.0), mesa()), bola], 1.0)
+    assert(v3.length(pos(fin, 2) - t.Vec3(0.0, 0.3, 0.0)) < 0.01)
+}
+
+test "lo que pesa más de un lado se cae para ese lado" {
+    // un poste con un brazo largo hacia +x
+    let grua = [tabla(0.0, 1.0, 0.2, 2.0), tabla(1.5, 1.9, 3.0, 0.2)]
+    let fin = segundos(con_piso() + [paso.item(1, ecs.en(v3.ZERO), fisica.cuerpo(5.0), grua)], 1.5)
+    assert(q.rotate(tr(fin, 1).rot, v3.J).x > 0.5)
+}
+
+test "un objeto puede tener un sensor además de lo sólido" {
+    let puerta = [tabla(0.0, 1.0, 1.0, 2.0), en(fisica.sensor(fisica.Esfera(2.0)), 0.0, 1.0)]
+    let cerca = item(2, ecs.en(t.Vec3(1.5, 0.5, 0.0)), fisica.cuerpo(1.0), fisica.solido(fisica.Esfera(0.5)))
+    let e = [paso.item(1, ecs.en(v3.ZERO), fisica.cuerpo(0.0), puerta), cerca]
+    assert(toques(e, cuadro) == [1: [2]])
+    // el sensor lo ve, pero no lo empuja
+    assert(paso.avanzar(e, nada, v3.ZERO, 0.0, cuadro).items[1].tr.pos == t.Vec3(1.5, 0.5, 0.0))
 }
