@@ -11,10 +11,15 @@ use "ecs.duna"
 //   distancia   metros detrás; 0 es en primera persona, y entonces el jugador no se dibuja
 //   alto        la altura a la que mira, desde el origen del jugador
 
-arena Seguir { data Altura: float = -1000000.0 }
+// Atraso: cuánto le falta a la cámara para llegar a la altura del jugador
+arena Seguir { data Atraso: float = 0.0 }
 
 private const radio: float = 0.2
 private const cada: float = 0.15
+
+// Al pasar un escalón el jugador cambia de altura de golpe, y la cámara lo alcanza de a poco.
+// En todo lo demás (saltos, caídas, ascensores) va exactamente con él
+fn atraso(antes: float, corrido: float, dt: float) float = min(max((antes + corrido) * exp(-18.0 * dt), -1.0), 1.0)
 
 fn mirando(m: jugador.Mirada) t.Quat[float] = q.mul(q.axis_angle(v3.J, m.vuelta), q.axis_angle(v3.I, m.baja))
 
@@ -30,8 +35,8 @@ fn alejar(is: []paso.Item, quien: int, ojos: t.Vec3[float], rot: t.Quat[float], 
 
 process seguir
     on     changed(Frame)
-    read   Frame, jugador.Mira, jugador.Quien, ecs.Miembros, fisica.Cuerpos, fisica.Colisionadores
-    update Altura, ecs.Transforms
+    read   Frame, jugador.Mira, jugador.Quien, ecs.Miembros, personaje.Estados, fisica.Cuerpos, fisica.Colisionadores
+    update Atraso, ecs.Transforms
     write  ecs.Oculta
 = {
     let ms = ecs.miembros(ecs.Miembros, "sigue")
@@ -42,9 +47,9 @@ process seguir
             error(_) => {}
             ok(tr) => {
                 let v = ms[id] else ecs.Valores([:])
-                // al subir un escalón el jugador salta de altura de golpe, y la cámara no
-                let y = if abs(tr.pos.y - Altura) > 1.0 { tr.pos.y } else { Altura + (tr.pos.y - Altura) * (1.0 - exp(-18.0 * Frame.dt)) }
-                Altura = y
+                let falta = atraso(Atraso, (personaje.Estados[jugador.Quien] else personaje.inicial).corrido, Frame.dt)
+                Atraso = falta
+                let y = tr.pos.y - falta
                 let ojos = t.Vec3(tr.pos.x, y + ecs.valor(v, "alto"), tr.pos.z)
                 let rot = mirando(jugador.Mira)
                 let distancia = ecs.valor(v, "distancia")

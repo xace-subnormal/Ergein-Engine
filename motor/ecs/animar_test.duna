@@ -3,11 +3,11 @@ use "ecs.duna"
 use "animar.duna"
 
 const hay: ecs.Papeles = ecs.Papeles(["quieto": "Idle", "camina": "Walk", "corre": "Run", "salta": "Jump"])
-const suelo: personaje.Estado = personaje.Estado(true, 0.0, false, 0.0)
+const suelo: personaje.Estado = personaje.Estado(true, 0.0, false, 0.0, 0.0)
 
 test "el papel sale de cómo se mueve" {
     assert(animar.papel_de(suelo, 0.0, hay) == "quieto" and animar.papel_de(suelo, 1.0, hay) == "camina" and animar.papel_de(suelo, 1.8, hay) == "corre")
-    let aire = personaje.Estado(false, 0.5, true, 0.0)
+    let aire = personaje.Estado(false, 0.5, true, 0.0, 0.0)
     assert(animar.papel_de(aire, 1.0, hay) == "salta")
     // sin las otras, camina
     let pocas = ecs.Papeles(["camina": "Walk"])

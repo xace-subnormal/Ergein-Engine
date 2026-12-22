@@ -116,3 +116,11 @@ test "la cámara se acerca si algo la tapa" {
     let z = camara.alejar(pared, 1, v3.J, q.I, 4.0).z
     assert(z > -1.31 and z < -1.0)
 }
+
+test "la cámara solo se atrasa con los escalones" {
+    assert(camara.atraso(0.0, 0.0, 0.016) == 0.0)
+    let sube = camara.atraso(0.0, 0.2, 0.016)
+    assert(sube > 0.1 and sube < 0.2)
+    let despues = fold(range(60), sube, (a, k) => camara.atraso(a, 0.0, 0.016))
+    assert(abs(despues) < 0.001)
+}

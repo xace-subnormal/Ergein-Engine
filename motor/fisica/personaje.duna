@@ -18,14 +18,15 @@ type Intencion { hacia: t.Vec3[float], salta: bool, mira: t.Vec3[float] }
 
 // apoyado: si está en el suelo; solo: cuántos segundos lleva sin él
 // subiendo: lo que falta para terminar de pasar sobre un escalón
-type Estado { apoyado: bool, solo: float, saltando: bool, subiendo: float }
+// corrido: cuántos metros subió o bajó de golpe en este cuadro, por un escalón
+type Estado { apoyado: bool, solo: float, saltando: bool, subiendo: float, corrido: float }
 
 arena Personajes {
     data Quiere: [int: Intencion] = [:]
     data Estados: [int: Estado] = [:]
 }
 
-const inicial: Estado = Estado(false, 1.0, false, 0.0)
+const inicial: Estado = Estado(false, 1.0, false, 0.0, 0.0)
 
 private const aire_debajo: float = 0.03         // a esta distancia ya se considera que pisa
 private const paso_alto: float = 0.02           // de a cuánto se buscan las alturas
@@ -160,9 +161,10 @@ fn mover(is: []paso.Item, yo: paso.Item, tr: ecs.Transform, a: Ajustes, quiere: 
         else if pisa { lleva.y - (propia.x * n.x + propia.z * n.z) / n.y - aire * 0.3 / dt }
         else { vel.y }
     let frente = de_frente(tr.rot, if v3.length(quiere.mira) > 0.05 { plano(quiere.mira) } else { quiero }, vueltas * dt)
-    Paso(tr with { pos: tr.pos + v3.J * (if salta { 0.0 } else { alto - baja }), rot: frente },
+    let corrido = if salta { 0.0 } else { alto - baja }
+    Paso(tr with { pos: tr.pos + v3.J * corrido, rot: frente },
         yo.cuerpo with { vel: t.Vec3(horizontal.x, vy, horizontal.z), sin_giro: true, sin_roce: true, sin_peso: apoyado and not salta },
-        Estado(apoyado and not salta, if apoyado and not salta { 0.0 } else { e.solo + dt }, salta or (e.saltando and not apoyado), if salta { 0.0 } else { subiendo }))
+        Estado(apoyado and not salta, if apoyado and not salta { 0.0 } else { e.solo + dt }, salta or (e.saltando and not apoyado), if salta { 0.0 } else { subiendo }, corrido))
     }
 }
 
