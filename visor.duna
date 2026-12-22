@@ -18,6 +18,7 @@
 //   1, 2, 3         mover, girar o escalar. Al escalar, el cubo del centro cambia los tres
 //                   ejes: arrastrar hacia la derecha agranda
 //   h               mostrar u ocultar con qué choca cada cosa (celeste: un sensor)
+//   n, m            atrasar o adelantar la hora, si la escena tiene; shift más rápido
 //   enter           abrir el objeto de lo elegido
 // En un objeto se edita su choque, en verde, y cambia en todas las escenas que lo usan:
 //   1, 3            mover su centro o cambiar sus medidas
@@ -64,7 +65,7 @@ type Cambio { nombre: string, campo: string, valor: t.Vec3[float] }
 
 arena Visor {
     data Texto: string = ""                 // el archivo como se leyó por última vez
-    data Celda: datos.Celda = datos.Celda([:], "", ecs.Ambiente(t.Vec3(0.4, 1.0, -0.6), graphics.rgb(25, 30, 45), 1.0, g.despejado))
+    data Celda: datos.Celda = datos.Celda([:], "", ecs.Ambiente(t.Vec3(0.4, 1.0, -0.6), graphics.rgb(25, 30, 45), 1.0, g.despejado, -1.0, 0.0))
     data Aviso: string = ""
     data Vista: gizmo.Vista = gizmo.Vista(t.Vec3(4.0, 5.0, -10.0), -0.35, -0.4)
     data Pivote: t.Vec3[float] = v3.ZERO    // alrededor de qué gira el botón central
@@ -74,6 +75,7 @@ arena Visor {
     data Mano: gizmo.Agarre = gizmo.suelto
     data Manija: int = -1                   // la que está bajo el ratón
     data Apretado: bool = false
+    data HoraAntes: float = -1.0            // la de antes de empezar a cambiarla; -1: quieta
     data Hechos: []Cambio = []              // los valores de antes, para deshacer
     data Tecleo: Entrada = Entrada(-1, "")
     data Pedida: Orden = Orden(0, Nada)
@@ -182,7 +184,9 @@ fn renglones(c: datos.Celda, elegido: string, modo: gizmo.Modo, p: t.Vec3[float]
     }
     let entrada = if e.eje < 0 { [] } else { ["{campo_de(modo)} {nombres_eje[e.eje]} = {e.texto}_"] }
     let malo = if aviso == "" { [] } else { lines(aviso) }
-    que + entrada + malo
+    let minutos = int(c.entorno.hora * 60.0 + 0.5) % 1440
+    let cuando = if c.entorno.hora < 0.0 { [] } else { ["hora {minutos / 60}:" + (if minutos % 60 < 10 { "0" } else { "" }) + str(minutos % 60)] }
+    que + cuando + entrada + malo
 }
 
 // ------------------------------------------------ procesos
@@ -235,7 +239,7 @@ process editar
 on     changed(Frame)
 read   Frame, Mouse, Keys, Args, Pedida, Tecleo, Modo, recursos.Medidas, recursos.Modelos, cargar.Fallas, recursos.Mallas, recursos.Materiales, recursos.Listo, objetos.Errores, objetos.Bases, objetos.Version
 write  Manija
-update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Aviso, Vista, Pivote, Orbita, Elegido, Faltan, Mano, Apretado, Hechos, Atendida, Hud
+update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Aviso, Vista, Pivote, Orbita, Elegido, Faltan, Mano, Apretado, HoraAntes, Hechos, Atendida, Hud
 = {
     var celda = Celda
     var aviso = Aviso
@@ -264,7 +268,7 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
     }
 
     // el archivo: con uno a medio escribir se sigue mostrando lo último que estaba bien
-    if mano.eje < 0 and Frame.number % 15 == 0 {
+    if mano.eje < 0 and HoraAntes < 0.0 and Frame.number % 15 == 0 {
         match read_file(ruta(Args)) {
             error(e) => { aviso = e }
             ok(texto) => {
@@ -427,10 +431,25 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
         }
     }
 
+    // la hora: cambia mientras se aprieta, y se guarda al soltar
+    let pasa = if abierto == "" and mano.eje < 0 and not Mouse.right { tecla(Keys, "m", "n") } else { 0.0 }
+    if pasa != 0.0 {
+        if celda.entorno.hora < 0.0 { aviso = "esta escena no tiene hora: en su entorno, cambia luz y fondo por hora" } else {
+            if HoraAntes < 0.0 { HoraAntes = celda.entorno.hora }
+            let cuanto = pasa * Frame.dt * (if lists.has(Keys, "shift") { 6.0 } else { 1.5 })
+            celda = celda with { entorno: ecs.a_la_hora(celda.entorno, celda.entorno.hora + cuanto) }
+        }
+    } else if HoraAntes >= 0.0 {
+        hechos = hechos + [Cambio("", "hora", v3.I * HoraAntes)]
+        guardar = [Cambio("", "hora", v3.I * celda.entorno.hora)]
+        HoraAntes = -1.0
+    }
+
     // se cambia el archivo de ahora, no el que se leyó antes: alguien pudo editarlo
     if len(guardar) > 0 {
         let c = guardar[0]
-        match celdas.cambiar(read_file(ruta(Args)) else "", c.nombre, c.campo, c.valor) {
+        let ahora = read_file(ruta(Args)) else ""
+        match if c.campo == "hora" { celdas.cambiar_hora(ahora, c.valor.x) } else { celdas.cambiar(ahora, c.nombre, c.campo, c.valor) } {
             error(e) => {
                 aviso = "no se guardó: {e}"
                 celda = Celda

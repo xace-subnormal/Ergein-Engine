@@ -6,6 +6,7 @@ use "motor/ecs/dibujo.duna"
 use "motor/fisica/fisica.duna"
 use "motor/datos/objetos.duna"
 use "juego/nivel.duna"
+use "motor/ecs/reloj.duna"
 // después de nivel: los dos escriben Transforms y corren en el orden de los use
 use "motor/fisica/paso.duna"
 
@@ -32,6 +33,7 @@ init {
     start objetos.vigilar
     start nivel.cargar_nivel
     start paso.simular
+    start reloj.avanzar
     start dibujo.dibujar
     start salir
 }

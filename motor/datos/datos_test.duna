@@ -13,7 +13,7 @@ fn bases() [string: datos.Base] = [
 fn en(base: string, x: float) datos.Referencia = datos.Referencia(base, ecs.en(t.Vec3(x, 0.0, 0.0)))
 
 fn celda(refs: [string: datos.Referencia]) datos.Celda =
-    datos.Celda(refs, "ojo", ecs.Ambiente(t.Vec3(0.0, 1.0, 0.0), i32(0), 1.0, g.despejado))
+    datos.Celda(refs, "ojo", ecs.Ambiente(t.Vec3(0.0, 1.0, 0.0), i32(0), 1.0, g.despejado, -1.0, 0.0))
 
 // Entidades, por orden alfabético: a = 0, b = 1, ojo = 2
 fn buena() datos.Celda = celda(["ojo": en("camara", 5.0), "b": en("caja", 2.0), "a": en("caja", 1.0)])

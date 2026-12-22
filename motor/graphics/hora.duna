@@ -1,0 +1,61 @@
+use "../avmath/types.duna" as t
+use graphics
+use math
+
+// La luz de cada hora, de 0 a 24. El sol sale a las 6 por el este (+x), pasa inclinado hacia
+// -z y se pone a las 18; de noche alumbra la luna, que hace el mismo camino 12 horas después
+
+// Cuánto se aparta el camino del sol de pasar justo por arriba, en grados
+const inclinacion: float = 30.0
+
+// La luz cambia a saltos de una décima de grado, que no se notan: entre uno y otro las
+// sombras ya dibujadas siguen sirviendo
+const saltos: float = 150.0             // por hora
+
+type Luz { hacia: t.Vec3[float], sol: t.Vec3[float], ambiente: t.Vec3[float], suelo: t.Vec3[float], fondo: i32 }
+
+// Cómo se ve con el sol a cierta altura: 1 justo arriba, 0 en el horizonte, menos de 0 de noche
+private type Momento { alto: float, sol: t.Vec3[float], ambiente: t.Vec3[float], suelo: t.Vec3[float], fondo: t.Vec3[float] }
+
+// De menor a mayor altura
+private const momentos: []Momento = [
+    Momento(-0.25, t.Vec3(2.6, 1.15, 0.45), t.Vec3(0.02, 0.028, 0.05), t.Vec3(0.008, 0.008, 0.012), t.Vec3(10.0, 14.0, 26.0)),
+    Momento(-0.05, t.Vec3(2.6, 1.15, 0.45), t.Vec3(0.06, 0.065, 0.11), t.Vec3(0.02, 0.018, 0.022), t.Vec3(70.0, 60.0, 85.0)),
+    Momento(0.05, t.Vec3(2.6, 1.15, 0.45), t.Vec3(0.15, 0.15, 0.22), t.Vec3(0.06, 0.045, 0.04), t.Vec3(215.0, 130.0, 85.0)),
+    Momento(0.25, t.Vec3(2.4, 1.8, 1.2), t.Vec3(0.22, 0.25, 0.33), t.Vec3(0.1, 0.085, 0.075), t.Vec3(200.0, 185.0, 175.0)),
+    Momento(0.7, t.Vec3(1.7, 1.6, 1.45), t.Vec3(0.24, 0.29, 0.37), t.Vec3(0.1, 0.095, 0.09), t.Vec3(150.0, 185.0, 215.0)),
+]
+
+private const luna: t.Vec3[float] = t.Vec3(0.1, 0.14, 0.24)
+
+// Entre 0 y 24: las 25 son la 1
+fn vuelta(h: float) float = h - floor(h / 24.0) * 24.0
+
+// Hacia dónde está el sol, también si está bajo el horizonte
+fn hacia_sol(h: float) t.Vec3[float] = {
+    let a = (h - 6.0) / 12.0 * math.pi
+    let i = math.radians(inclinacion)
+    t.Vec3(cos(a), sin(a) * cos(i), -sin(a) * sin(i))
+}
+
+private fn mezcla(a: t.Vec3[float], b: t.Vec3[float], x: float) t.Vec3[float] = a + (b - a) * x
+
+private fn momento(alto: float) Momento = {
+    let ultimo = momentos[len(momentos) - 1]
+    if alto <= momentos[0].alto { momentos[0] } else if alto >= ultimo.alto { ultimo } else {
+        let k = fold(range(len(momentos)), 0, (r, i) => if momentos[i].alto <= alto { i } else { r })
+        let a = momentos[k]
+        let b = momentos[k + 1]
+        let x = (alto - a.alto) / (b.alto - a.alto)
+        Momento(alto, mezcla(a.sol, b.sol, x), mezcla(a.ambiente, b.ambiente, x), mezcla(a.suelo, b.suelo, x), mezcla(a.fondo, b.fondo, x))
+    }
+}
+
+fn luz(h: float) Luz = {
+    let s = hacia_sol(floor(vuelta(h) * saltos + 0.5) / saltos)
+    let m = momento(s.y)
+    // en el horizonte no alumbra ninguno: así el paso del sol a la luna no se nota
+    let cuanto = min(abs(s.y) / 0.08, 1.0)
+    let color = if s.y >= 0.0 { m.sol } else { luna }
+    Luz(if s.y >= 0.0 { s } else { -s }, color * cuanto, m.ambiente, m.suelo, graphics.rgb(int(m.fondo.x), int(m.fondo.y), int(m.fondo.z)))
+}

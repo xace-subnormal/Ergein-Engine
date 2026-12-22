@@ -38,9 +38,15 @@ fn a_grados(r: t.Quat[float]) t.Vec3[float] = {
     redondear(t.Vec3(math.degrees(x), math.degrees(y), math.degrees(z)))
 }
 
-// La luz del lugar; lo que falta queda como en g.despejado. sol, ambiente y suelo son cuánta
-// luz de cada color, y pueden pasar de 1
-private const de_clima: []string = ["luz", "fondo", "sol", "ambiente", "suelo", "niebla", "altura_niebla", "exposicion", "adaptar"]
+// La luz del lugar, en "entorno". Hay dos formas de darla:
+//   "hora": 18.5     la de esa hora, de 0 a 24. Con "dia": 20 pasa sola al jugar, y un día
+//                    entero dura 20 minutos
+//   "luz", "fondo"   fija: hacia dónde está el sol, y el color del horizonte. Con sol, ambiente
+//                    y suelo, si no se quieren los de g.despejado: cuánta luz de cada color, y
+//                    pueden pasar de 1
+// Lo demás va con las dos, y lo que falta queda como en g.despejado
+private const de_la_hora: []string = ["luz", "fondo", "sol", "ambiente", "suelo"]
+private const de_clima: []string = de_la_hora + ["hora", "dia", "niebla", "altura_niebla", "exposicion", "adaptar"]
 
 private fn num_o(j: json.Json, clave: string, otro: float) !float = if json.has(j, clave) { json.get_num(j, clave) } else { otro }
 
@@ -51,6 +57,22 @@ private fn clima(j: json.Json) !g.Clima = {
         g.Clima(try vec_o(j, "sol", d.sol), try vec_o(j, "ambiente", d.ambiente), try vec_o(j, "suelo", d.suelo),
             try num_o(j, "niebla", d.niebla), try num_o(j, "altura_niebla", d.altura_niebla),
             try num_o(j, "exposicion", d.exposicion), try num_o(j, "adaptar", d.adaptar))
+    }
+}
+
+private fn ambiente(j: json.Json, aspecto: float) !ecs.Ambiente = {
+    let cl = try clima(j)
+    let dia = try num_o(j, "dia", 0.0)
+    if json.has(j, "hora") {
+        let h = try json.get_num(j, "hora")
+        let sobran = de_la_hora |> filter(k => json.has(j, k))
+        if h < 0.0 or h > 24.0 { error("entorno: hora va de 0 a 24, no {h}") }
+        else if dia < 0.0 { error("entorno: dia no puede ser negativo") }
+        else if len(sobran) > 0 { error("entorno: con hora sobra {sobran[0]}, que sale de ella") }
+        else { ecs.a_la_hora(ecs.Ambiente(v3.J, i32(0), aspecto, cl, h, dia), h) }
+    } else if json.has(j, "dia") { error("entorno: dia necesita una hora de partida") } else {
+        let f = try vec(j, "fondo")
+        ecs.Ambiente(try vec(j, "luz"), graphics.rgb(int(f.x), int(f.y), int(f.z)), aspecto, cl, -1.0, 0.0)
     }
 }
 
@@ -68,10 +90,7 @@ private fn leer_ref(j: json.Json) !datos.Referencia = {
 
 fn leer(texto: string, aspecto: float) !datos.Celda = {
     let j = try json.parse(texto)
-    let entorno = try json.get(j, "entorno")
-    let luz = try vec(entorno, "luz")
-    let f = try vec(entorno, "fondo")
-    let cl = try clima(entorno)
+    let entorno = try ambiente(try json.get(j, "entorno"), aspecto)
     let camara = try json.get_str(j, "camara")
     let rs = try json.get(j, "refs")
     let nada: json.Json = json.Null
@@ -81,7 +100,7 @@ fn leer(texto: string, aspecto: float) !datos.Celda = {
     if len(es) > 0 { error(join(es, "\n")) } else {
         let refs: [string: datos.Referencia] = fold(json.keys(rs), [:], (m, k) =>
             m with [k: leer_ref(json.get(rs, k) else nada) else datos.Referencia()])
-        datos.Celda(refs, camara, ecs.Ambiente(luz, graphics.rgb(int(f.x), int(f.y), int(f.z)), aspecto, cl))
+        datos.Celda(refs, camara, entorno)
     }
 }
 
@@ -123,4 +142,12 @@ fn cambiar(texto: string, nombre: string, campo: string, v: t.Vec3[float]) !stri
     let rs = try json.get(j, "refs")
     let r = try json.get(rs, nombre)
     escribir(con(j, "refs", con(rs, nombre, con(r, campo, json.numbers([v.x, v.y, v.z])))))
+}
+
+// La hora como se escribe: con 2 decimales
+fn redondear_hora(h: float) float = round(h * 100.0) / 100.0
+
+fn cambiar_hora(texto: string, h: float) !string = {
+    let j = try json.parse(texto)
+    escribir(con(j, "entorno", con(try json.get(j, "entorno"), "hora", json.Num(redondear_hora(h)))))
 }

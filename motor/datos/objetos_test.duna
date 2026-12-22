@@ -25,7 +25,7 @@ test "un objeto es su aspecto, su choque y sus sistemas" {
 test "cada entidad queda en los sistemas de su objeto, con los valores que no se escriben" {
     let camara = try objetos.leer(`{"sistemas": {"camara": {}}}`, conocidos)
     let refs = ["a": datos.Referencia("barril", ecs.sin_transform), "ojo": datos.Referencia("camara", ecs.sin_transform)]
-    let i = try datos.instanciar(datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0, g.despejado)),
+    let i = try datos.instanciar(datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0, g.despejado, -1.0, 0.0)),
         ["barril": try objetos.leer(barril, conocidos), "camara": camara])
     let ms = ecs.miembros(i.miembros, "gira")
     assert(keys(ms) == [0])

@@ -70,3 +70,25 @@ test "valor da lo escrito, y lo que falta" {
 test "redondear no deja -0.0" {
     assert(str(celdas.redondear(t.Vec3(-0.0, -0.0001, 0.30000000000000004))) == str(t.Vec3(0.0, 0.0, 0.3)))
 }
+
+fn con_entorno(e: string) string = `{"camara": "a", "entorno": ` + e + `, "refs": {}}`
+
+test "con hora, la luz sale de ella" {
+    let dia = celdas.leer(con_entorno(`{"hora": 12, "dia": 20, "niebla": 0.5}`), 1.0) else datos.Celda()
+    let noche = celdas.leer(con_entorno(`{"hora": 0}`), 1.0) else datos.Celda()
+    assert(dia.entorno.hora == 12.0 and dia.entorno.dia == 20.0 and dia.entorno.clima.niebla == 0.5)
+    assert(dia.entorno.clima.sol.x > noche.entorno.clima.sol.x * 5.0)
+    assert((celdas.leer(con_ref(buena), 1.0) else datos.Celda()).entorno.hora == -1.0)
+}
+
+test "una hora mal puesta es un error" {
+    assert(error_de(con_entorno(`{"hora": 25}`)) == "entorno: hora va de 0 a 24, no 25.0")
+    assert(error_de(con_entorno(`{"hora": 8, "fondo": [1, 2, 3]}`)) == "entorno: con hora sobra fondo, que sale de ella")
+    assert(error_de(con_entorno(`{"luz": [0, 1, 0], "fondo": [1, 2, 3], "dia": 5}`)) == "entorno: dia necesita una hora de partida")
+}
+
+test "cambiar la hora no toca lo demás" {
+    let texto = celdas.cambiar_hora(con_entorno(`{"hora": 8, "niebla": 0.5}`), 18.504) else ""
+    let c = celdas.leer(texto, 1.0) else datos.Celda()
+    assert(c.entorno.hora == 18.5 and c.entorno.clima.niebla == 0.5)
+}

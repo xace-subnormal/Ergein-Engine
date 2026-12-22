@@ -1,0 +1,37 @@
+use "../avmath/v3.duna"
+use "hora.duna"
+
+test "el sol sale por el este, sube y se pone" {
+    assert(hora.hacia_sol(6.0).x > 0.99)
+    assert(hora.hacia_sol(12.0).y > 0.8)
+    assert(hora.hacia_sol(18.0).x < -0.99)
+    assert(hora.hacia_sol(0.0).y < -0.8)
+}
+
+test "a toda hora la luz viene de arriba y mide 1" {
+    let malas = range(240) |> filter(i => {
+        let l = hora.luz(float(i) / 10.0)
+        l.hacia.y < -0.000001 or abs(v3.length(l.hacia) - 1.0) > 0.000001
+    })
+    let nada: []int = []
+    assert(malas == nada)
+}
+
+test "ni el amanecer ni el paso a la luna dan un salto" {
+    // de un salto al siguiente la luz cambia poco, en las 24 horas
+    let malas = range(3600) |> filter(i => {
+        let a = hora.luz(float(i) / hora.saltos)
+        let b = hora.luz(float(i + 1) / hora.saltos)
+        v3.length(a.sol - b.sol) > 0.1 or v3.length(a.ambiente - b.ambiente) > 0.01
+    })
+    let nada: []int = []
+    assert(malas == nada)
+    assert(v3.length(hora.luz(6.0).sol) < 0.001 and v3.length(hora.luz(18.0).sol) < 0.001)
+}
+
+test "entre saltos la luz es la misma, y el día da la vuelta" {
+    assert(hora.luz(10.0) == hora.luz(10.002))
+    assert(hora.luz(10.0) != hora.luz(10.01))
+    assert(hora.luz(25.0) == hora.luz(1.0))
+    assert(hora.vuelta(-1.0) == 23.0)
+}

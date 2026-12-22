@@ -2,13 +2,23 @@ use "../avmath/types.duna" as t
 use "../avmath/q.duna"
 use "../avmath/v3.duna"
 use "../graphics/types.duna" as g
+use "../graphics/hora.duna" as horas
 
 type Transform {pos: t.Vec3[float], rot: t.Quat[float], escala: t.Vec3[float]}
 // Con material "", malla es el nombre de un modelo
 type Visible {malla: string, material: string}
 type Camara {fov_y: float}
 // luz: hacia dónde está el sol; fondo: el color del horizonte
-type Ambiente { luz: t.Vec3[float], fondo: i32, aspecto: float, clima: g.Clima}
+// hora: de 0 a 24, o -1 si la luz no depende de ella; dia: cuántos minutos dura un día
+// entero al jugar, o 0 si la hora no pasa
+type Ambiente { luz: t.Vec3[float], fondo: i32, aspecto: float, clima: g.Clima, hora: float, dia: float }
+
+// El mismo lugar a otra hora
+fn a_la_hora(a: Ambiente, hora: float) Ambiente = {
+    let h = horas.vuelta(hora)
+    let l = horas.luz(h)
+    a with { hora: h, luz: l.hacia, fondo: l.fondo, clima: a.clima with { sol: l.sol, ambiente: l.ambiente, suelo: l.suelo } }
+}
 
 // Los valores de una entidad en un sistema: ["velocidad": 45.0]
 type Valores { de: [string: float] }
@@ -26,7 +36,7 @@ arena Mundo {
     // Quién pertenece a cada sistema del juego, con qué valores
     data Miembros: [string: [int: Valores]] = [:]
     data CamaraActiva: int = -1
-    data Entorno: Ambiente = Ambiente(t.Vec3(0.4, 1.0, -0.6), i32(0), 16.0 / 9.0, g.despejado)
+    data Entorno: Ambiente = Ambiente(t.Vec3(0.4, 1.0, -0.6), i32(0), 16.0 / 9.0, g.despejado, -1.0, 0.0)
 }
 
 //helpers
