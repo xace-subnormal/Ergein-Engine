@@ -6,7 +6,7 @@ use "dibujo.duna"
 const amb: ecs.Ambiente = ecs.Ambiente(t.Vec3(0.0, 1.0, 0.0), i32(0), 1.0, g.despejado, -1.0, 0.0)
 
 fn ts() [int: ecs.Transform] = [0: ecs.sin_transform, 1: ecs.sin_transform, 2: ecs.sin_transform]
-fn vs() [int: ecs.Visible] = [1: ecs.Visible("cubo", "gris"), 3: ecs.Visible("cubo", "gris")]
+fn vs() [int: ecs.Visible] = [1: ecs.Visible("cubo", "gris", "a"), 3: ecs.Visible("cubo", "gris", "b")]
 fn cs() [int: ecs.Camara] = [0: ecs.Camara(1.0)]
 
 test "solo se dibuja lo que tiene Visible y Transform" {

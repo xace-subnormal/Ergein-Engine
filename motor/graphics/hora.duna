@@ -38,9 +38,15 @@ fn hacia_sol(h: float) t.Vec3[float] = {
     t.Vec3(cos(a), sin(a) * cos(i), -sin(a) * sin(i))
 }
 
+// Cuánto pasó de las 12 horas de sol, o de las de luna, de 0 a 1. Sin hora, cualquiera: lo
+// horneado es para una sola dirección
+fn momento(h: float) float = if h < 0.0 { 0.25 } else { resto((h - 6.0) / 12.0) }
+
+private fn resto(x: float) float = x - floor(x)
+
 private fn mezcla(a: t.Vec3[float], b: t.Vec3[float], x: float) t.Vec3[float] = a + (b - a) * x
 
-private fn momento(alto: float) Momento = {
+private fn con_altura(alto: float) Momento = {
     let ultimo = momentos[len(momentos) - 1]
     if alto <= momentos[0].alto { momentos[0] } else if alto >= ultimo.alto { ultimo } else {
         let k = fold(range(len(momentos)), 0, (r, i) => if momentos[i].alto <= alto { i } else { r })
@@ -53,7 +59,7 @@ private fn momento(alto: float) Momento = {
 
 fn luz(h: float) Luz = {
     let s = hacia_sol(floor(vuelta(h) * saltos + 0.5) / saltos)
-    let m = momento(s.y)
+    let m = con_altura(s.y)
     // en el horizonte no alumbra ninguno: así el paso del sol a la luna no se nota
     let cuanto = min(abs(s.y) / 0.08, 1.0)
     let color = if s.y >= 0.0 { m.sol } else { luna }

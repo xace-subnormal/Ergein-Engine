@@ -2,10 +2,11 @@ use "../avmath/q.duna"
 use "../graphics/types.duna" as g
 use "../graphics/render.duna"
 use "../graphics/recursos.duna"
+use "../graphics/hora.duna" as horas
 use "ecs.duna"
 
 fn objeto(tr: ecs.Transform, v: ecs.Visible) g.Objeto = {
-        g.Objeto(v.malla, v.material, tr.pos, q.to_m3(tr.rot), tr.escala)
+        g.Objeto(v.malla, v.material, tr.pos, q.to_m3(tr.rot), tr.escala, v.referencia)
 }
 
 // Una luz donde está su objeto. La escala no la cambia
@@ -21,19 +22,19 @@ fn escena(ts: [int: ecs.Transform], vs: [int: ecs.Visible], cs: [int: ecs.Camara
     let objetos = vs
         |> filter(e => contains(ts, e.key))
         |> map(e => objeto(ts[e.key] else ecs.sin_transform, e.value))
-    g.Escena(g.Camara(tc.pos, q.to_m3(tc.rot), cc.fov_y), objetos, a.luz, a.fondo, luces(ts, ls), a.clima)
+    g.Escena(g.Camara(tc.pos, q.to_m3(tc.rot), cc.fov_y), objetos, a.luz, a.fondo, luces(ts, ls), a.clima, horas.momento(a.hora))
 }
 
 process dibujar
     on changed(Frame)
-    read  Frame, Time, ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas
+    read  Frame, Time, ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, recursos.Lugares
     write Drawing, Passes
     update render.Sombras, render.Con
 = {
     // mientras se carga el nivel no hay desde dónde mirar
     if ecs.CamaraActiva < 0 { Drawing = Canvas(ecs.Entorno.fondo, []) } else {
     let e = try escena(ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno)
-    let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas)
+    let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, recursos.Lugares)
     let nada: []Pass = []
     // con otros recursos, las texturas de sombra pueden ser otras: se dibujan de nuevo
     let c = render.cuadro(e, ecs.Entorno.aspecto, Time, r, if render.Con == recursos.Ubicacion { render.Sombras } else { nada })

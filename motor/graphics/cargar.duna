@@ -1,6 +1,7 @@
 use "recursos.duna"
 use "glsl.duna"
 use "mesh.duna"
+use "despliegue.duna"
 use "gltf.duna"
 use "modelos.duna"
 use lists
@@ -44,7 +45,7 @@ process cargar_basicos
     on start
     write recursos.Mallas
 = {
-    recursos.Mallas = ["cubo": mesh.cubo(), recursos.pantalla: mesh.cuadro()]
+    recursos.Mallas = ["cubo": despliegue.desplegar(mesh.cubo()), recursos.pantalla: mesh.cuadro()]
 }
 
 // ------------------------------------------------ modelos y texturas

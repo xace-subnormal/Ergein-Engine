@@ -9,6 +9,7 @@ type Objeto {
     pos: t.Vec3[float]
     rot: t.Mat3[float]
     escala: t.Vec3[float]
+    referencia: string      // con qué nombre buscar su luz horneada, o ""
 }
 
 // Una lámpara (cos_ext: -2, alumbra para todos lados) o un foco, que alumbra hacia dir en un
@@ -21,7 +22,8 @@ type Luz {
     alcance: float
     cos_int: float
     cos_ext: float
-    sombra: bool            // solo los focos
+    sombra: bool            // en tiempo real; solo los focos
+    canal: int              // el de su sombra horneada, o -1
 }
 
 // La luz de un lugar. sol, ambiente (del cielo) y suelo (lo que rebota): cuánta luz de cada
@@ -39,4 +41,5 @@ type Clima {
 
 const despejado: Clima = Clima(t.Vec3(1.7, 1.6, 1.45), t.Vec3(0.24, 0.29, 0.37), t.Vec3(0.1, 0.095, 0.09), 0.0, 10.0, 1.0, 0.3)
 
-type Escena { camara: Camara, objetos: []Objeto, luz: t.Vec3[float], fondo: i32, luces: []Luz, clima: Clima }
+// momento: qué parte pasó de las 12 horas de sol, o de las de luna, de 0 a 1.
+type Escena { camara: Camara, objetos: []Objeto, luz: t.Vec3[float], fondo: i32, luces: []Luz, clima: Clima, momento: float }

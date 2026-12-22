@@ -6,10 +6,12 @@ use "../motor/datos/datos.duna"
 use "../motor/datos/celdas.duna"
 use "../datos/materiales.duna"
 use "../motor/datos/objetos.duna"
+use "../motor/datos/estaticos.duna"
+use "../motor/graphics/horneado.duna"
 use "sistemas.duna"
 
 // dunac run demo.duna -- cueva   abre datos/referencias/cueva.json
-fn archivo(args: []string) string = "datos/referencias/" + (if len(args) > 0 { args[0] } else { "inicio" }) + ".json"
+fn escena(args: []string) string = if len(args) > 0 { args[0] } else { "inicio" }
 
 // Los objetos necesitan saber qué sistemas hay antes de leerse
 process preparar
@@ -22,18 +24,26 @@ process cargar_nivel
 on     when(recursos.Listo and objetos.Leidos)
 read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Modelos, Args
 update recursos.Materiales
-write  ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+write  recursos.LuzHorneada, recursos.Lugares, ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
 = {
     let es = objetos.Errores + datos.errores_bases(objetos.Bases, keys(recursos.Mallas), keys(materiales.todos), keys(recursos.Modelos))
     if len(es) > 0 { error(join(es, "\n")) }
-    let celda = try celdas.leer(try read_file(program_path(archivo(Args))), 960.0 / 540.0)
+    let celda = try celdas.leer(try read_file(program_path("datos/referencias/{escena(Args)}.json")), 960.0 / 540.0)
     let i = try datos.instanciar(celda, objetos.Bases)
     recursos.Materiales = modelos.unir(recursos.Materiales, materiales.todos)
     ecs.Transforms = i.transforms
     ecs.Visibles = i.visibles
     ecs.Camaras = i.camaras
     ecs.Miembros = i.miembros
-    ecs.Luces = i.luces
+    // sin luz horneada, o si es de cuando la escena era otra, queda la de tiempo real
+    let archivo = program_path(horneado.ruta(escena(Args)))
+    let guardada = if file_exists(archivo) { horneado.leer(try read_bytes(archivo)) else horneado.nada } else { horneado.nada }
+    let firma = estaticos.firma(celda, estaticos.piezas(celda, objetos.Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales), estaticos.lamparas(celda, objetos.Bases))
+    let luz = if guardada.firma == firma { guardada } else { horneado.nada }
+    if len(guardada.px) > 0 and len(luz.px) == 0 { print("la luz horneada quedó vieja: hay que hornear de nuevo en el visor") }
+    recursos.LuzHorneada = horneado.textura(luz)
+    recursos.Lugares = luz.lugares
+    ecs.Luces = estaticos.con_canales(i.luces, celda, luz.canales)
     ecs.CamaraActiva = i.camara
     ecs.Entorno = celda.entorno
     fisica.Colisionadores = i.colisionadores

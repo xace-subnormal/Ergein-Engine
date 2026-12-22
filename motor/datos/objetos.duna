@@ -123,7 +123,8 @@ private fn luz(v: [string: float]) g.Luz = {
         alcance: v["alcance"] else 0.0,
         cos_int: if foco { cos(math.radians(angulo * 0.35)) } else { 2.0 },
         cos_ext: if foco { cos(math.radians(angulo * 0.5)) } else { -2.0 },
-        sombra: (v["sombra"] else 0.0) != 0.0)
+        sombra: (v["sombra"] else 0.0) != 0.0,
+        canal: -1)
 }
 
 fn leer(texto: string, conocidos: [string: [string: float]]) !datos.Base = {

@@ -6,7 +6,7 @@ use "../graphics/hora.duna" as horas
 
 type Transform {pos: t.Vec3[float], rot: t.Quat[float], escala: t.Vec3[float]}
 // Con material "", malla es el nombre de un modelo
-type Visible {malla: string, material: string}
+type Visible {malla: string, material: string, referencia: string}
 type Camara {fov_y: float}
 // luz: hacia dónde está el sol; fondo: el color del horizonte
 // hora: de 0 a 24, o -1 si la luz no depende de ella; dia: cuántos minutos dura un día

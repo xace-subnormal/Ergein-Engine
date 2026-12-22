@@ -9,11 +9,11 @@ use "glsl.duna"
 const cam: g.Camara = g.Camara(v3.ZERO, m3.I, 1.0)
 
 fn lampara(x: float, y: float, z: float, alcance: float) g.Luz =
-    g.Luz(t.Vec3(x, y, z), v3.K, v3.ONE, alcance, 2.0, -2.0, true)
+    g.Luz(t.Vec3(x, y, z), v3.K, v3.ONE, alcance, 2.0, -2.0, true, -1)
 
 fn foco(z: float) g.Luz = lampara(0.0, 0.0, z, 10.0) with { cos_int: 0.95, cos_ext: 0.9 }
 
-fn escena(ls: []g.Luz) g.Escena = g.Escena(cam, [], v3.J, i32(0), ls, g.despejado)
+fn escena(ls: []g.Luz) g.Escena = g.Escena(cam, [], v3.J, i32(0), ls, g.despejado, 0.5)
 
 fn o() luces.Ojo = luces.ojo(cam, 1.0)
 

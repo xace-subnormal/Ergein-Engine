@@ -1,0 +1,109 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+
+// Saber si algo tapa el camino entre dos puntos, entre miles de triángulos: van en un árbol de
+// cajas, y un rayo solo mira las que cruza
+
+// La imagen de lo que tiene agujeros, como las hojas: por debajo de limite no hay nada
+type Corte { ancho: int, alto: int, px: []i32, limite: float }
+
+// a es una esquina, y u y v van de ella a las otras dos. ca, cb y cc: dónde caen en la imagen
+// de su corte, o -1 si es macizo
+type Triangulo { a: t.Vec3[float], u: t.Vec3[float], v: t.Vec3[float], ca: t.Vec2[float], cb: t.Vec2[float], cc: t.Vec2[float], corte: int }
+
+// Con n en 0 tiene dos ramas: el nodo que sigue, y el que está salto más allá
+private type Nodo { lo: t.Vec3[float], hi: t.Vec3[float], desde: int, n: int, salto: int }
+
+type Arbol { nodos: []Nodo, tris: []Triangulo, cortes: []Corte }
+
+type Rayo { o: t.Vec3[float], d: t.Vec3[float], inv: t.Vec3[float], tope: float }
+
+private fn menor(a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = t.Vec3(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z))
+private fn mayor(a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = t.Vec3(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z))
+
+private type Bulto { lo: t.Vec3[float], hi: t.Vec3[float], c: t.Vec3[float] }
+private type Rama { nodos: []Nodo, orden: []int }
+
+private fn bulto(x: Triangulo) Bulto = {
+    let lo = menor(x.a, menor(x.a + x.u, x.a + x.v))
+    let hi = mayor(x.a, mayor(x.a + x.u, x.a + x.v))
+    Bulto(lo, hi, (lo + hi) / 2.0)
+}
+
+private fn partir(bs: []Bulto, ks: []int, desde: int) Rama = {
+    let lo = fold(ks, bs[ks[0]].lo, (a, k) => menor(a, bs[k].lo))
+    let hi = fold(ks, bs[ks[0]].hi, (a, k) => mayor(a, bs[k].hi))
+    if len(ks) <= 4 { Rama([Nodo(lo, hi, desde, len(ks), 0)], ks) } else {
+        let c0 = fold(ks, bs[ks[0]].c, (a, k) => menor(a, bs[k].c))
+        let c1 = fold(ks, bs[ks[0]].c, (a, k) => mayor(a, bs[k].c))
+        let d = c1 - c0
+        let orden: []int = if d.x >= d.y and d.x >= d.z { sort_by(ks, k => bs[k].c.x) }
+            else if d.y >= d.z { sort_by(ks, k => bs[k].c.y) } else { sort_by(ks, k => bs[k].c.z) }
+        let m = len(orden) / 2
+        let a = partir(bs, orden[:m], desde)
+        let b = partir(bs, orden[m:], desde + m)
+        Rama([Nodo(lo, hi, 0, 0, len(a.nodos) + 1)] + a.nodos + b.nodos, a.orden + b.orden)
+    }
+}
+
+fn arbol(ts: []Triangulo, cortes: []Corte) Arbol = {
+    let nada: []Nodo = []
+    if len(ts) == 0 { Arbol(nada, ts, cortes) } else {
+        let bs: []Bulto = ts |> map(x => bulto(x))
+        let r = partir(bs, range(len(ts)) |> map(i => i), 0)
+        Arbol(r.nodos, r.orden |> map(k => ts[k]), cortes)
+    }
+}
+
+private fn inverso(x: float) float = if abs(x) < 1.0e-9 { 1.0e9 } else { 1.0 / x }
+
+// d mide 1
+fn rayo(o: t.Vec3[float], d: t.Vec3[float], tope: float) Rayo = Rayo(o, d, t.Vec3(inverso(d.x), inverso(d.y), inverso(d.z)), tope)
+
+private fn cruza(n: Nodo, r: Rayo) bool = {
+    let ax = (n.lo.x - r.o.x) * r.inv.x
+    let bx = (n.hi.x - r.o.x) * r.inv.x
+    let ay = (n.lo.y - r.o.y) * r.inv.y
+    let by = (n.hi.y - r.o.y) * r.inv.y
+    let az = (n.lo.z - r.o.z) * r.inv.z
+    let bz = (n.hi.z - r.o.z) * r.inv.z
+    let entra = max(max(min(ax, bx), min(ay, by)), max(min(az, bz), 0.0))
+    let sale = min(min(max(ax, bx), max(ay, by)), min(max(az, bz), r.tope))
+    entra <= sale * 1.0000001
+}
+
+private fn resto(x: float) float = x - floor(x)
+
+private fn hay_algo(c: Corte, u: float, v: float) bool = {
+    let i = min(int(resto(v) * float(c.alto)), c.alto - 1) * c.ancho + min(int(resto(u) * float(c.ancho)), c.ancho - 1)
+    float(255 - band(shr(int(c.px[i]), 24), 255)) / 255.0 >= c.limite
+}
+
+private fn da(a: Arbol, x: Triangulo, r: Rayo) bool = {
+    let h = v3.cross(r.d, x.v)
+    let det = v3.dot(x.u, h)
+    if abs(det) < 1.0e-14 { false } else {
+        let s = r.o - x.a
+        let p = v3.dot(s, h) / det
+        let k = v3.cross(s, x.u)
+        let q = v3.dot(r.d, k) / det
+        let lejos = v3.dot(x.v, k) / det
+        if p < 0.0 or q < 0.0 or p + q > 1.0 or lejos < 0.0001 or lejos > r.tope { false }
+        else if x.corte < 0 { true } else {
+            let w = 1.0 - p - q
+            hay_algo(a.cortes[x.corte], x.ca.x * w + x.cb.x * p + x.cc.x * q, x.ca.y * w + x.cb.y * p + x.cc.y * q)
+        }
+    }
+}
+
+private fn alguno(a: Arbol, i: int, hasta: int, r: Rayo) bool =
+    if i >= hasta { false } else if da(a, a.tris[i], r) { true } else { alguno(a, i + 1, hasta, r) }
+
+private fn toca(a: Arbol, i: int, r: Rayo) bool = {
+    let n = a.nodos[i]
+    if not cruza(n, r) { false }
+    else if n.n > 0 { alguno(a, n.desde, n.desde + n.n, r) }
+    else if toca(a, i + 1, r) { true } else { toca(a, i + n.salto, r) }
+}
+
+fn tapado(a: Arbol, r: Rayo) bool = if len(a.nodos) == 0 { false } else { toca(a, 0, r) }

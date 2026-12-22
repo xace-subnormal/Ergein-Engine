@@ -1,0 +1,96 @@
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../ecs/dibujo.duna"
+use "../graphics/types.duna" as g
+use "../graphics/recursos.duna"
+use "../graphics/mesh.duna"
+use "../graphics/horneado.duna"
+use "../graphics/hornear.duna"
+use "../graphics/rayos.duna"
+use "datos.duna"
+use hash
+use lists
+
+// Lo que no se mueve de una escena, que es lo que se hornea: los objetos sin sistemas, o que
+// solo tienen luz
+
+private fn quieta(p: datos.Parte) bool = match p {
+    Dibujo(_, _) => true
+    Modelo(_) => true
+    Luz(_) => true
+    Solido(_) => true
+    else => false
+}
+
+fn fijas(c: datos.Celda, bases: [string: datos.Base]) []string = keys(c.refs) |> filter(k => {
+    let b = bases[(c.refs[k] else datos.Referencia()).base] else datos.Base()
+    len(b.partes) > 0 and not lists.any(b.partes, p => not quieta(p))
+})
+
+private fn piezas_de(ps: []datos.Parte, modelos: [string: []recursos.Pieza]) []recursos.Pieza = {
+    let nada: []recursos.Pieza = []
+    fold(ps, nada, (r, p) => match p {
+        Dibujo(malla, material) => [recursos.Pieza(malla, material)]
+        Modelo(m) => modelos[m] else nada
+        else => r
+    })
+}
+
+private fn numero(m: recursos.Material, nombre: string) float = {
+    let v = m.valores[nombre] else [0.0]
+    v[0]
+}
+
+fn piezas(c: datos.Celda, bases: [string: datos.Base], modelos: [string: []recursos.Pieza], mallas: [string: mesh.Malla], materiales: [string: recursos.Material]) []hornear.Pieza = {
+    let nada: []hornear.Pieza = []
+    fold(fijas(c, bases), nada, (r, k) => {
+        let ref = c.refs[k] else datos.Referencia()
+        let ps = piezas_de((bases[ref.base] else datos.Base()).partes, modelos)
+        r + (range(len(ps))
+            |> map(i => hornear.Pieza(horneado.clave(k, i), mallas[ps[i].malla] else mesh.Malla(), materiales[ps[i].material] else recursos.Material(), -1,
+                ref.lugar.pos, q.to_m3(ref.lugar.rot), ref.lugar.escala))
+            |> filter(p => p.material.shader == recursos.superficie and not p.material.mezcla and numero(p.material, "parejo") < 0.5 and len(p.malla.uvs2) > 0))
+    })
+}
+
+fn lamparas(c: datos.Celda, bases: [string: datos.Base]) []hornear.Lampara = {
+    let nada: []hornear.Lampara = []
+    fold(fijas(c, bases), nada, (r, k) => {
+        let ref = c.refs[k] else datos.Referencia()
+        fold((bases[ref.base] else datos.Base()).partes, r, (ls, p) => match p {
+            Luz(l) => ls + [hornear.Lampara(k, dibujo.luz(ref.lugar, l))]
+            else => ls
+        })
+    })
+}
+
+// Cambia si cambia algo de lo que depende lo horneado. El color y la fuerza de una lámpara, no
+fn firma(c: datos.Celda, ps: []hornear.Pieza, ls: []hornear.Lampara) string = {
+    let sol = if c.entorno.hora >= 0.0 { "hora" } else { str(c.entorno.luz) }
+    let de_piezas = ps |> map(p => "{p.clave} {p.pos} {p.rot} {p.escala} {len(p.malla.posiciones)} {len(p.malla.indices)} {p.malla.posiciones[len(p.malla.posiciones) / 2]} {p.malla.lado} "
+        + str(numero(p.material, "corte")))
+    let de_lamparas = ls |> map(l => "{l.nombre} {l.luz.pos} {l.luz.dir} {l.luz.alcance} {l.luz.cos_ext}")
+    str(hash.fnv1a64_str(sol + "\n" + join(de_piezas, "\n") + "\n" + join(de_lamparas, "\n")))
+}
+
+// Con las imágenes de lo que tiene agujeros
+fn pedido(c: datos.Celda, ps: []hornear.Pieza, ls: []hornear.Lampara, texturas: [string: Texture]) hornear.Pedido = {
+    let nada: []rayos.Corte = []
+    let ks = unique(ps |> filter(p => numero(p.material, "corte") > 0.0 and contains(texturas, p.material.texturas[0])) |> map(p => p.material.texturas[0]))
+    let cortes = fold(ks, nada, (r, k) => {
+        let x = texturas[k] else horneado.vacia
+        r + [rayos.Corte(x.width, x.height, x.px, 0.5)]
+    })
+    let con_corte = ps |> map(p => p with { corte: if numero(p.material, "corte") > 0.0 { lists.index_of(ks, p.material.texturas[0]) } else { -1 } })
+    hornear.Pedido(firma(c, ps, ls), con_corte, ls, cortes, c.entorno.hora >= 0.0, c.entorno.luz)
+}
+
+// Las luces de la escena, con el canal que le tocó a cada una
+fn con_canales(ls: [int: g.Luz], c: datos.Celda, canales: [string: int]) [int: g.Luz] = {
+    let ids = datos.entidades(c)
+    fold(keys(canales), ls, (r, k) => match r[ids[k] else -1] {
+        ok(l) => r with [(ids[k] else -1): l with { canal: canales[k] else -1 }]
+        error(_) => r
+    })
+}

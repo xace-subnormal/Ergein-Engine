@@ -28,8 +28,8 @@ test "cada referencia es una entidad con lo de su base" {
 
 test "dos referencias de una base comparten todo menos el lugar" {
     let i = datos.instanciar(buena(), bases()) else datos.Instancia()
-    assert((i.visibles[0] else ecs.Visible()) == ecs.Visible("cubo", "rojo"))
-    assert((i.visibles[1] else ecs.Visible()) == ecs.Visible("cubo", "rojo"))
+    assert((i.visibles[0] else ecs.Visible()) == ecs.Visible("cubo", "rojo", "a"))
+    assert((i.visibles[1] else ecs.Visible()) == ecs.Visible("cubo", "rojo", "b"))
     assert((i.transforms[0] else ecs.sin_transform).pos.x == 1.0)
     assert((i.transforms[1] else ecs.sin_transform).pos.x == 2.0)
 }

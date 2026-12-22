@@ -1,0 +1,341 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "types.duna" as g
+use "recursos.duna"
+use "mesh.duna"
+use "despliegue.duna"
+use "horneado.duna"
+use "rayos.duna"
+use "luces.duna"
+use "hora.duna" as horas
+use math
+
+// Calcula la luz horneada: desde cada texel de cada superficie se lanzan rayos hacia el sol de
+// todo el día, hacia las lámparas y hacia los costados, para ver qué los tapa
+
+// Texels por metro. Si no entra todo, baja sola
+const densidad: float = 16.0
+const lado_maximo: int = 2048
+const lado_pieza: float = 1024.0
+
+const rayos_sol: int = 48               // cada 15 minutos; después se afina a menos de 2
+const rayos_ambiente: int = 24          // y se promedian con los de 16 texels vecinos
+const alcance_ambiente: float = 2.0     // metros
+const lejos_sol: float = 300.0
+private const separacion: float = 0.01  // de la superficie, para no chocar con ella misma
+
+type Pieza { clave: string, malla: mesh.Malla, material: recursos.Material, corte: int, pos: t.Vec3[float], rot: t.Mat3[float], escala: t.Vec3[float] }
+type Lampara { nombre: string, luz: g.Luz }
+
+// sol: la dirección, si la escena no tiene hora
+type Pedido { firma: string, piezas: []Pieza, lamparas: []Lampara, cortes: []rayos.Corte, con_hora: bool, sol: t.Vec3[float] }
+
+// ------------------------------------------------ canales
+
+// Dos lámparas que alcanzan un mismo punto no comparten canal; a la que no le queda ninguno, -1.
+// Primero las que alumbran para todos lados, que no tienen otra sombra, y de más a menos luz
+fn canales(ls: []Lampara) [string: int] = {
+    let orden = sort_by(ls, l => (if luces.es_foco(l.luz) { 1.0 } else { 0.0 }, -v3.length(l.luz.color) * l.luz.alcance))
+    let nada: [string: int] = [:]
+    fold(range(len(orden)), nada, (d, i) => {
+        let l = orden[i].luz
+        let libres = range(horneado.canales_luz) |> filter(c => (range(i)
+            |> filter(j => (d[orden[j].nombre] else -1) == c and v3.length(orden[j].luz.pos - l.pos) < orden[j].luz.alcance + l.alcance) |> count) == 0)
+        let todos: []int = libres
+        d with [orden[i].nombre: if len(todos) > 0 { todos[0] } else { -1 }]
+    })
+}
+
+// ------------------------------------------------ el lugar de cada pieza
+
+private type Reparto { lugares: []despliegue.Tam, tams: []despliegue.Tam, ancho: int, alto: int }
+
+private fn tam(p: Pieza, d: float) despliegue.Tam = {
+    let e = max(abs(p.escala.x), max(abs(p.escala.y), abs(p.escala.z)))
+    let l = p.malla.lado
+    // con menos del mínimo los recortes se mezclan un poco: solo si no queda otra
+    let k = min(max(d * e / max(p.malla.densidad, 1.0e-6), min(d / densidad * 2.0, 1.0)), lado_pieza / max(l.x, l.y))
+    despliegue.Tam(ceil(l.x * k), ceil(l.y * k))
+}
+
+private fn repartir(ps: []Pieza, d: float) !Reparto = {
+    let ts: []despliegue.Tam = ps |> map(p => tam(p, d))
+    let a = despliegue.acomodar(ts)
+    if a.ancho <= float(lado_maximo) and a.alto <= float(lado_maximo) { Reparto(a.lugares, ts, int(a.ancho), int(a.alto)) }
+    else if d < 0.05 { error("son demasiadas cosas para hornear en una escena") } else { repartir(ps, d * 0.8) }
+}
+
+// ------------------------------------------------ de la textura al mundo
+
+// Un triángulo en el mundo; ta, tb y tc: sus esquinas en la textura
+private type Cara {
+    a: t.Vec3[float], b: t.Vec3[float], c: t.Vec3[float]
+    na: t.Vec3[float], nb: t.Vec3[float], nc: t.Vec3[float]
+    ta: t.Vec2[float], tb: t.Vec2[float], tc: t.Vec2[float]
+}
+
+private fn al_mundo(p: Pieza, v: t.Vec3[float]) t.Vec3[float] = p.pos + m3.apply(p.rot, t.Vec3(v.x * p.escala.x, v.y * p.escala.y, v.z * p.escala.z))
+
+private fn normal(p: Pieza, i: int) t.Vec3[float] = if len(p.malla.normales) == 0 { v3.ZERO } else {
+    let n = p.malla.normales[i]
+    v3.normalize_or_zero(m3.apply(p.rot, t.Vec3(n.x / p.escala.x, n.y / p.escala.y, n.z / p.escala.z)))
+}
+
+private fn en_textura(m: mesh.Malla, i: int, l: despliegue.Tam, s: despliegue.Tam) t.Vec2[float] = t.Vec2(l.x + m.uvs2[i].x * s.x, l.y + m.uvs2[i].y * s.y)
+
+private fn caras(p: Pieza, l: despliegue.Tam, s: despliegue.Tam) []Cara = {
+    let m = p.malla
+    range(len(m.indices) / 3) |> map(k => {
+        let i = m.indices[k * 3]
+        let j = m.indices[k * 3 + 1]
+        let h = m.indices[k * 3 + 2]
+        Cara(al_mundo(p, m.posiciones[i]), al_mundo(p, m.posiciones[j]), al_mundo(p, m.posiciones[h]),
+            normal(p, i), normal(p, j), normal(p, h), en_textura(m, i, l, s), en_textura(m, j, l, s), en_textura(m, h, l, s))
+    })
+}
+
+private fn en_imagen(m: mesh.Malla, i: int, rep: []float) t.Vec2[float] = if len(m.uvs) == 0 { t.Vec2(0.0, 0.0) } else { t.Vec2(m.uvs[i].x * rep[0], m.uvs[i].y * rep[1]) }
+
+private fn triangulos(p: Pieza) []rayos.Triangulo = {
+    let m = p.malla
+    let rep = p.material.valores["repetir"] else [1.0, 1.0]
+    range(len(m.indices) / 3) |> map(k => {
+        let i = m.indices[k * 3]
+        let j = m.indices[k * 3 + 1]
+        let h = m.indices[k * 3 + 2]
+        let a = al_mundo(p, m.posiciones[i])
+        rayos.Triangulo(a, al_mundo(p, m.posiciones[j]) - a, al_mundo(p, m.posiciones[h]) - a, en_imagen(m, i, rep), en_imagen(m, j, rep), en_imagen(m, h, rep), p.corte)
+    })
+}
+
+private fn cruz2(a: t.Vec2[float], b: t.Vec2[float], c: t.Vec2[float]) float = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+
+// Un punto de un triángulo, en partes de b y de c, y a qué distancia está de él, en texels
+private type Punto { b: float, c: float, d: float }
+
+private fn en_borde(p: t.Vec2[float], a: t.Vec2[float], b: t.Vec2[float]) (float, float) = {
+    let u = t.Vec2(b.x - a.x, b.y - a.y)
+    let k = min(max(((p.x - a.x) * u.x + (p.y - a.y) * u.y) / max(u.x * u.x + u.y * u.y, 1.0e-12), 0.0), 1.0)
+    (k, hypot(a.x + u.x * k - p.x, a.y + u.y * k - p.y))
+}
+
+private fn punto(c: Cara, x: int, y: int) Punto = {
+    let p = t.Vec2(float(x) + 0.5, float(y) + 0.5)
+    let area = cruz2(c.ta, c.tb, c.tc)
+    let b = if abs(area) < 1.0e-9 { -1.0 } else { cruz2(c.ta, p, c.tc) / area }
+    let k = if abs(area) < 1.0e-9 { -1.0 } else { cruz2(c.ta, c.tb, p) / area }
+    if b >= 0.0 and k >= 0.0 and b + k <= 1.0 { Punto(b, k, 0.0) } else {
+        let (ab, d1) = en_borde(p, c.ta, c.tb)
+        let (ac, d2) = en_borde(p, c.ta, c.tc)
+        let (bc, d3) = en_borde(p, c.tb, c.tc)
+        if d1 <= d2 and d1 <= d3 { Punto(ab, 0.0, d1) } else if d2 <= d3 { Punto(0.0, ac, d2) } else { Punto(1.0 - bc, bc, d3) }
+    }
+}
+
+// Los texels que puede tocar una cara, contando los del borde
+private type Zona { x: int, y: int, ancho: int, alto: int }
+
+private fn zona(c: Cara, ancho: int, alto: int) Zona = {
+    let x0 = max(int(floor(min(c.ta.x, min(c.tb.x, c.tc.x)) - 1.5)), 0)
+    let y0 = max(int(floor(min(c.ta.y, min(c.tb.y, c.tc.y)) - 1.5)), 0)
+    let x1 = min(int(ceil(max(c.ta.x, max(c.tb.x, c.tc.x)) + 1.5)), ancho)
+    let y1 = min(int(ceil(max(c.ta.y, max(c.tb.y, c.tc.y)) + 1.5)), alto)
+    Zona(x0, y0, x1 - x0, y1 - y0)
+}
+
+private fn sumas(zs: []Zona, i: int, out: []int) []int =
+    if i >= len(zs) { out } else { sumas(zs, i + 1, out + [out[i] + zs[i].ancho * zs[i].alto]) }
+
+// El k con xs[k] <= i < xs[k + 1]
+private fn tramo(xs: []int, i: int, a: int, b: int) int = if a >= b { a } else {
+    let m = (a + b + 1) / 2
+    if xs[m] <= i { tramo(xs, i, m, b) } else { tramo(xs, i, a, m - 1) }
+}
+
+private type Toque { i: i32, cara: i32, clase: i32 }
+
+// Qué cara va en cada texel, o -1. La que lo cubre vale más que la que solo pasa cerca
+private fn cubrir(cs: []Cara, ancho: int, alto: int) []i32 = {
+    let zs: []Zona = cs |> map(c => zona(c, ancho, alto))
+    let desde = sumas(zs, 0, [0])
+    let toques: []Toque = range(desde[len(zs)]) |> map(j => {
+        let k = tramo(desde, j, 0, len(zs) - 1)
+        let z = zs[k]
+        let x = z.x + (j - desde[k]) % z.ancho
+        let y = z.y + (j - desde[k]) / z.ancho
+        let d = punto(cs[k], x, y).d
+        Toque(i32(y * ancho + x), i32(k), i32(if d <= 0.0 { 0 } else if d <= 0.75 { 1 } else if d <= 1.45 { 2 } else { 3 }))
+    })
+    let libre: []i32 = range(ancho * alto) |> map(i => i32(-1))
+    let lejos = fold(toques, libre, (q, x) => if int(x.clase) == 2 { q with [int(x.i): x.cara] } else { q })
+    let cerca = fold(toques, lejos, (q, x) => if int(x.clase) == 1 { q with [int(x.i): x.cara] } else { q })
+    fold(toques, cerca, (q, x) => if int(x.clase) == 0 { q with [int(x.i): x.cara] } else { q })
+}
+
+// ------------------------------------------------ un texel
+
+private type Lugar { p: t.Vec3[float], n: t.Vec3[float], cara: t.Vec3[float] }
+
+private fn lugar(c: Cara, x: int, y: int) Lugar = {
+    let k = punto(c, x, y)
+    let a = 1.0 - k.b - k.c
+    let suave = v3.normalize_or_zero(c.na * a + c.nb * k.b + c.nc * k.c)
+    let plana = v3.normalize_or_zero(v3.cross(c.b - c.a, c.c - c.a))
+    let cara = if v3.dot(plana, c.na + c.nb + c.nc) < 0.0 { -plana } else { plana }
+    Lugar(c.a * a + c.b * k.b + c.c * k.c + cara * separacion, if v3.length(suave) > 0.5 { suave } else { cara }, cara)
+}
+
+private fn sol_a(x: float) t.Vec3[float] = horas.hacia_sol(6.0 + x * 12.0)
+
+private fn ve_sol(a: rayos.Arbol, l: Lugar, d: t.Vec3[float]) bool = not rayos.tapado(a, rayos.rayo(l.p, d, lejos_sol))
+
+// En qué momento cambia, entre uno en que es como en a y otro en que no
+private fn afinar(r: rayos.Arbol, l: Lugar, a: float, b: float, en_a: bool, pasos: int) float = {
+    let m = (a + b) / 2.0
+    if pasos == 0 { m } else if ve_sol(r, l, sol_a(m)) == en_a { afinar(r, l, m, b, en_a, pasos - 1) } else { afinar(r, l, a, m, en_a, pasos - 1) }
+}
+
+// Cuándo da el sol: de desde a hasta, salvo de h0 a h1. Lo que no hay va al revés, de 1 a 0
+private type Dia { desde: float, hasta: float, h0: float, h1: float }
+
+private type Barrido { luz: bool, desde: int, primero: int, ultimo: int, h0: int, h1: int }
+
+private fn hora_de(k: int) float = (float(k) + 0.5) / float(rayos_sol)
+
+private fn dia(r: rayos.Arbol, l: Lugar, soles: []t.Vec3[float]) Dia = {
+    // cuando el sol está detrás de la superficie o en el horizonte da lo mismo: sigue como venía
+    let importan = fold(range(rayos_sol), 0, (m, k) => if soles[k].y > 0.03 and v3.dot(soles[k], l.cara) > 0.0 and v3.dot(soles[k], l.n) > 0.0 { bor(m, shl(1, k)) } else { m })
+    let dan = fold(range(rayos_sol), 0, (m, k) => if band(shr(importan, k), 1) == 1 and ve_sol(r, l, soles[k]) { bor(m, shl(1, k)) } else { m })
+    let primera = fold(range(rayos_sol), -1, (p, k) => if p < 0 and band(shr(importan, k), 1) == 1 { k } else { p })
+    let empieza = primera < 0 or band(shr(dan, primera), 1) == 1
+    // el hueco más largo, entre lo primero y lo último que da
+    let b = fold(range(rayos_sol), Barrido(empieza, 0, if empieza { 0 } else { -1 }, if empieza { 0 } else { -1 }, 0, 0), (b, k) => {
+        let luz = if band(shr(importan, k), 1) == 1 { band(shr(dan, k), 1) == 1 } else { b.luz }
+        if luz {
+            let hueco = not b.luz and b.primero >= 0 and k - b.desde > b.h1 - b.h0
+            Barrido(true, k, if b.primero < 0 { k } else { b.primero }, k, if hueco { b.desde } else { b.h0 }, if hueco { k } else { b.h1 })
+        } else { Barrido(false, if b.luz { k } else { b.desde }, b.primero, b.ultimo, b.h0, b.h1) }
+    })
+    if b.primero < 0 { Dia(1.0, 0.0, 1.0, 0.0) } else {
+        Dia(if b.primero == 0 { 0.0 } else { afinar(r, l, hora_de(b.primero - 1), hora_de(b.primero), false, 3) },
+            if b.ultimo == rayos_sol - 1 { 1.0 } else { afinar(r, l, hora_de(b.ultimo), hora_de(b.ultimo + 1), true, 3) },
+            if b.h1 == 0 { 1.0 } else { afinar(r, l, hora_de(b.h0 - 1), hora_de(b.h0), true, 3) },
+            if b.h1 == 0 { 0.0 } else { afinar(r, l, hora_de(b.h1 - 1), hora_de(b.h1), false, 3) })
+    }
+}
+
+// Hacia dónde van los rayos del ambiente, y hasta dónde llega cada uno: 16 juegos distintos
+private type Tanteo { d: t.Vec3[float], tope: float }
+
+private fn al_reves(i: int, k: float) float = if i == 0 { 0.0 } else { float(i % 2) * k + al_reves(i / 2, k / 2.0) }
+
+private fn tanteos() []Tanteo = range(16 * rayos_ambiente) |> map(j => {
+    let i = j % rayos_ambiente
+    let u = (float(i) + 0.5) / float(rayos_ambiente)
+    let a = 2.0 * math.pi * (al_reves(i, 0.5) + float(j / rayos_ambiente) / 16.0)
+    Tanteo(t.Vec3(sqrt(u) * cos(a), sqrt(u) * sin(a), sqrt(1.0 - u)), (float(i * 7 % rayos_ambiente) + 0.5) / float(rayos_ambiente) * alcance_ambiente)
+})
+
+private fn ambiente(r: rayos.Arbol, l: Lugar, ts: []Tanteo, juego: int) float = {
+    let e = luces.mirando(l.n)
+    let tapan = fold(range(rayos_ambiente), 0, (n, i) => {
+        let q = ts[juego * rayos_ambiente + i]
+        let d = m3.apply(e, q.d)
+        if v3.dot(d, l.cara) > 0.0 and rayos.tapado(r, rayos.rayo(l.p, d, q.tope)) { n + 1 } else { n }
+    })
+    1.0 - float(tapan) / float(rayos_ambiente)
+}
+
+// Una lámpara no es un punto: su sombra tiene el borde suave
+private const bulbo: []t.Vec3[float] = [t.Vec3(0.04, 0.04, 0.04), t.Vec3(-0.04, -0.04, 0.04), t.Vec3(-0.04, 0.04, -0.04), t.Vec3(0.04, -0.04, -0.04)]
+
+private type Brillo { luz: g.Luz, canal: int }
+
+private fn llega(r: rayos.Arbol, l: Lugar, b: Brillo) float = {
+    let d = b.luz.pos - l.p
+    // donde no alumbra da lo mismo, pero sin sombra el borde queda limpio
+    if v3.length(d) > b.luz.alcance or v3.dot(d, l.cara) <= 0.0 { 1.0 } else {
+        float(fold(range(len(bulbo)), 0, (n, i) => {
+            let q = d + bulbo[i]
+            let largo = v3.length(q)
+            if largo < 0.02 or not rayos.tapado(r, rayos.rayo(l.p, q / largo, largo - 0.01)) { n + 1 } else { n }
+        })) / float(len(bulbo))
+    }
+}
+
+private fn del_canal(r: rayos.Arbol, l: Lugar, bs: []Brillo, c: int) float = fold(bs, 1.0, (m, b) => if b.canal != c { m } else { min(m, llega(r, l, b)) })
+
+private type Texel { p: t.Vec3[f32], desde: f32, hasta: f32, h0: f32, h1: f32, ambiente: f32, l0: f32, l1: f32, l2: f32 }
+
+// ------------------------------------------------ todo junto
+
+private fn vecino(x: int, y: int, ancho: int, alto: int, cual: []i32) int =
+    if x < 0 or y < 0 or x >= ancho or y >= alto { -1 } else { int(cual[y * ancho + x]) }
+
+private fn lejos2(a: t.Vec3[f32], b: t.Vec3[f32]) float = {
+    let d = t.Vec3(float(a.x) - float(b.x), float(a.y) - float(b.y), float(a.z) - float(b.z))
+    v3.length2(d)
+}
+
+private type Medio { suma: float, n: int }
+
+// Lo que llega del ambiente, promediado con 16 vecinos que además están cerca en el mundo
+private fn emparejado(xs: []Texel, cual: []i32, ancho: int, alto: int, i: int) float = {
+    let yo = xs[int(cual[i])]
+    // lo que mide un texel, según el de al lado
+    let paso = fold(range(4), 1.0e9, (m, k) => {
+        let v = vecino(i % ancho + [1, -1, 0, 0][k], i / ancho + [0, 0, 1, -1][k], ancho, alto, cual)
+        let d = if v < 0 { 0.0 } else { lejos2(xs[v].p, yo.p) }
+        if d > 1.0e-9 { min(m, d) } else { m }
+    })
+    let m = fold(range(16), Medio(0.0, 0), (m, k) => {
+        let v = vecino(i % ancho - 1 + k % 4, i / ancho - 1 + k / 4, ancho, alto, cual)
+        if v < 0 { m } else if lejos2(xs[v].p, yo.p) > paso * 20.0 { m } else { Medio(m.suma + float(xs[v].ambiente), m.n + 1) }
+    })
+    m.suma / float(m.n)
+}
+
+private fn armar(ped: Pedido, rep: Reparto) horneado.Horneado = {
+    let ancho = rep.ancho
+    let alto = rep.alto
+    let sin_caras: []Cara = []
+    let cs = fold(range(len(ped.piezas)), sin_caras, (a, k) => a + caras(ped.piezas[k], rep.lugares[k], rep.tams[k]))
+    let sin_tris: []rayos.Triangulo = []
+    let r = rayos.arbol(fold(ped.piezas, sin_tris, (a, p) => a + triangulos(p)), ped.cortes)
+    let cubiertos = cubrir(cs, ancho, alto)
+    let usados: []int = range(ancho * alto) |> filter(i => int(cubiertos[i]) >= 0)
+    let libre: []i32 = range(ancho * alto) |> map(i => i32(-1))
+    let cual = fold(range(len(usados)), libre, (d, k) => d with [usados[k]: i32(k)])
+    let soles: []t.Vec3[float] = range(rayos_sol) |> map(k => sol_a(hora_de(k)))
+    let ts = tanteos()
+    let de_canal = canales(ped.lamparas)
+    let bs: []Brillo = ped.lamparas |> map(l => Brillo(l.luz, de_canal[l.nombre] else -1))
+    let sol = v3.normalize_or_zero(ped.sol)
+    let xs: []Texel = usados |> map(i => {
+        let l = lugar(cs[int(cubiertos[i])], i % ancho, i / ancho)
+        let d = if ped.con_hora { dia(r, l, soles) }
+            else if v3.dot(sol, l.cara) <= 0.0 or ve_sol(r, l, sol) { Dia(0.0, 1.0, 1.0, 0.0) } else { Dia(1.0, 0.0, 1.0, 0.0) }
+        Texel(t.Vec3(f32(l.p.x), f32(l.p.y), f32(l.p.z)), f32(d.desde), f32(d.hasta), f32(d.h0), f32(d.h1),
+            f32(ambiente(r, l, ts, i / ancho % 4 * 4 + i % ancho % 4)),
+            f32(del_canal(r, l, bs, 0)), f32(del_canal(r, l, bs, 1)), f32(del_canal(r, l, bs, 2)))
+    })
+    let px: []i32 = range(ancho * alto * 2) |> map(j => {
+        let i = j % (ancho * alto)
+        if int(cual[i]) < 0 { i32(0) } else {
+            let x = xs[int(cual[i])]
+            if j < ancho * alto {
+                horneado.color(float(x.desde), float(x.hasta), float(x.h0), float(x.h1))
+            } else {
+                horneado.color(emparejado(xs, cual, ancho, alto, i), float(x.l0), float(x.l1), float(x.l2))
+            }
+        }
+    })
+    let ninguno: [string: t.Vec4[float]] = [:]
+    let lugares = fold(range(len(ped.piezas)), ninguno, (d, k) => d with [ped.piezas[k].clave: t.Vec4(
+        rep.lugares[k].x / float(ancho), rep.lugares[k].y / float(alto * 2), rep.tams[k].x / float(ancho), rep.tams[k].y / float(alto * 2))])
+    horneado.Horneado(ped.firma, ancho, alto * 2, lugares, de_canal, px)
+}
+
+fn hornear(ped: Pedido) !horneado.Horneado =
+    if len(ped.piezas) == 0 { error("no hay nada fijo que hornear") } else { armar(ped, try repartir(ped.piezas, densidad)) }

@@ -1,6 +1,7 @@
 use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "mesh.duna"
+use "horneado.duna"
 use lists
 
 type Uniform {nombre: string, tamaño: int} //tamaño en floats
@@ -35,6 +36,7 @@ const lado_sombra: int = 2048
 
 const escena: string = "motor/escena"
 const texturas_sombra: []string = ["motor/sombra_cerca", "motor/sombra_lejos", "motor/sombra_focos"]
+const luz_horneada: string = "motor/horneada"
 const plano: string = "motor/plano"             // el relieve de lo que no tiene
 
 private const vacia: []i32 = []
@@ -70,6 +72,8 @@ arena Recursos {
     data Materiales: [string: Material] = [:]
     data Modelos: [string: []Pieza] = [:]
     data Medidas: [string: Limites] = [:]   // de cada malla
+    data LuzHorneada: Texture = horneado.vacia
+    data Lugares: [string: t.Vec4[float]] = [:]     // dónde está la luz horneada de cada pieza
     data Listo: bool = false                // ya se leyeron modelos/ y texturas/
     data Ubicacion: Index = Index([:], [:], [:])
 }
@@ -134,15 +138,21 @@ fn gpu(ms: [string: mesh.Malla], ss: [string: ShaderDef], ts: [string: Texture],
 )
 
 process subir
-    on changed(Mallas), changed(Shaders), changed(Texturas), changed(Listo)
-    read Mallas, Shaders, Texturas, Materiales, Listo
-    write Gpu, Medidas
+    on changed(Mallas), changed(Shaders), changed(Texturas), changed(LuzHorneada), changed(Listo)
+    read Mallas, Shaders, Texturas, LuzHorneada, Materiales, Listo
+    write Gpu
     update Ubicacion
 = {
     let es = errores(Mallas, Shaders, Materiales)
         + (if Listo { errores_texturas(Materiales, keys(Texturas)) } else { [] })
     if len(es) > 0 { print(join(es, "\n")) }
-    Ubicacion = Index(indices_de(Ubicacion.mallas, Mallas), indices_de(Ubicacion.shaders, Shaders), indices_de(Ubicacion.texturas, Texturas))
-    Gpu = gpu(Mallas, Shaders, Texturas, Ubicacion)
-    Medidas = fold(keys(Mallas), [:], (m, k) => m with [k: limites(Mallas[k] else mesh.Malla())])
+    let ts = Texturas with [luz_horneada: LuzHorneada]
+    Ubicacion = Index(indices_de(Ubicacion.mallas, Mallas), indices_de(Ubicacion.shaders, Shaders), indices_de(Ubicacion.texturas, ts))
+    Gpu = gpu(Mallas, Shaders, ts, Ubicacion)
 }
+
+process medir
+    on changed(Mallas)
+    read Mallas
+    write Medidas
+= fold(keys(Mallas), [:], (m, k) => m with [k: limites(Mallas[k] else mesh.Malla())])

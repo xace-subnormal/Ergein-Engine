@@ -1,0 +1,55 @@
+use "../avmath/types.duna" as t
+use "mesh.duna"
+use "despliegue.duna"
+
+fn area(a: t.Vec2[float], b: t.Vec2[float], c: t.Vec2[float], l: t.Vec2[float]) float =
+    abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) * l.x * l.y / 2.0
+
+test "un cubo queda en seis recortes del mismo tamaño" {
+    let c = despliegue.desplegar(mesh.cubo())
+    assert(len(c.posiciones) == 24 and len(c.uvs2) == 24 and len(c.indices) == 36)
+    let areas = range(12) |> map(k => area(c.uvs2[c.indices[k * 3]], c.uvs2[c.indices[k * 3 + 1]], c.uvs2[c.indices[k * 3 + 2]], c.lado))
+    assert(abs((areas |> max) - (areas |> min)) < 0.001)
+    assert(abs((areas |> max) - c.densidad * c.densidad / 2.0) < 0.001)
+    assert((c.uvs2 |> filter(u => u.x < 0.0 or u.x > 1.0 or u.y < 0.0 or u.y > 1.0) |> count) == 0)
+    assert((mesh.validar(c) else mesh.Malla()) == c)
+}
+
+test "los triángulos son los mismos de antes" {
+    let a = mesh.cubo()
+    let b = despliegue.desplegar(a)
+    let malos = range(36) |> filter(j => a.posiciones[a.indices[j]] != b.posiciones[b.indices[j]] or a.normales[a.indices[j]] != b.normales[b.indices[j]])
+    let nada: []int = []
+    assert(malos == nada)
+}
+
+test "un vértice compartido entre dos lados se reparte" {
+    // un cubo de 8 vértices
+    let ps = range(8) |> map(i => t.Vec3(float(i % 2), float(i / 2 % 2), float(i / 4)))
+    let m = despliegue.desplegar(mesh.Malla(posiciones: ps, indices: [0, 1, 3, 0, 3, 2, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4]))
+    assert(len(m.posiciones) == 12)
+}
+
+test "acomodar no pisa nada" {
+    let ts = range(40) |> map(i => despliegue.Tam(float(i * 7 % 13 + 1), float(i * 5 % 11 + 1)))
+    let a = despliegue.acomodar(ts)
+    let pisados = range(1600) |> filter(k => {
+        let i = k / 40
+        let j = k % 40
+        i < j and a.lugares[i].x < a.lugares[j].x + ts[j].x and a.lugares[j].x < a.lugares[i].x + ts[i].x
+            and a.lugares[i].y < a.lugares[j].y + ts[j].y and a.lugares[j].y < a.lugares[i].y + ts[i].y
+    })
+    let nada: []int = []
+    assert(pisados == nada)
+    assert((range(40) |> filter(i => a.lugares[i].x + ts[i].x > a.ancho or a.lugares[i].y + ts[i].y > a.alto) |> count) == 0)
+}
+
+test "si el modelo trae sus propias uvs2, valen, salvo que se pisen" {
+    let m = despliegue.desplegar(mesh.cubo())
+    let suya = m with { lado: t.Vec2(0.0, 0.0), densidad: 0.0 }
+    let a = despliegue.desplegar(suya)
+    assert(a.uvs2 == m.uvs2 and a.densidad > 0.0)
+    // todas las caras en el mismo lugar
+    let pisada = despliegue.desplegar(mesh.cubo() with { uvs2: mesh.cubo().uvs })
+    assert(pisada.uvs2 == m.uvs2)
+}

@@ -10,10 +10,15 @@ type Malla {
     uvs: []t.Vec2[float]
     colores: []t.Vec3[float]
     indices: []int
+    // dónde va su luz horneada; ver despliegue.duna. lado: cuántos texels mide como mínimo;
+    // densidad: cuántos tiene ahí cada unidad
+    uvs2: []t.Vec2[float]
+    lado: t.Vec2[float]
+    densidad: float
 }
 
-const layout: []int = [3, 3, 2, 3]
-const por_vertice: int = 11
+const layout: []int = [3, 3, 2, 3, 2]
+const por_vertice: int = 13
 
 private fn revisar_lista(nombre: string, cuantos: int, n: int) !int = if cuantos != 0 and cuantos != n {error("hay {cuantos} {nombre} para {n} vértices")} else {cuantos}
 
@@ -22,6 +27,7 @@ fn validar(m: Malla) !Malla = {
     try revisar_lista("normales", len(m.normales), n)
     try revisar_lista("uvs", len(m.uvs), n)
     try revisar_lista("colores", len(m.colores,), n)
+    try revisar_lista("uvs2", len(m.uvs2), n)
     let k = if len(m.indices) == 0 {n} else {len(m.indices)}
     if n == 0 {error("la malla no tiene vértices")}
     else if k % 3 !=0 {error("{k} no alcanza para triángulos enteros")}
@@ -38,6 +44,7 @@ private fn componente(m: Malla, i: int, k: int) float = {
     let n = o_si_no(m.normales, i, v3.ZERO)
     let uv = o_si_no(m.uvs, i, v2.ZERO)
     let c = o_si_no(m.colores, i, t.Vec3(1.0, 1.0, 1.0))
+    let w = o_si_no(m.uvs2, i, v2.ZERO)
     match k {
         0 => p.x
         1 => p.y
@@ -49,7 +56,9 @@ private fn componente(m: Malla, i: int, k: int) float = {
         7 => uv.y
         8 => c.x
         9 => c.y
-        else => c.z
+        10 => c.z
+        11 => w.x
+        else => w.y
     }
 }
 
@@ -70,12 +79,13 @@ fn transformar(m: Malla, mat: t.Mat4[float]) Malla = {
     }
 }
 
+// Lo desplegado se pierde: los lugares de una pisarían los de la otra
 fn unir(a: Malla, b: Malla) Malla = Malla(
-    a.posiciones + b.posiciones,
-    a.normales + b.normales,
-    a.uvs + b.uvs,
-    a.colores + b.colores,
-    a.indices + (b.indices |> map(i => i + len(a.posiciones)))
+    posiciones: a.posiciones + b.posiciones,
+    normales: a.normales + b.normales,
+    uvs: a.uvs + b.uvs,
+    colores: a.colores + b.colores,
+    indices: a.indices + (b.indices |> map(i => i + len(a.posiciones)))
 )
 
 type Cara {n: t.Vec3[float], u: t.Vec3[float], v: t.Vec3[float]}

@@ -79,9 +79,9 @@ fn entidades(c: Celda) [string: int] = {
     range(len(ks)) |> fold([:], (m, i) => m with [ks[i]: i])
 }
 
-private fn poner(i: Instancia, id: int, p: Parte) Instancia = match p {
-    Dibujo(malla, material) => i with { visibles: i.visibles with [id: ecs.Visible(malla, material)] }
-    Modelo(m) => i with { visibles: i.visibles with [id: ecs.Visible(m, "")] }
+private fn poner(i: Instancia, id: int, referencia: string, p: Parte) Instancia = match p {
+    Dibujo(malla, material) => i with { visibles: i.visibles with [id: ecs.Visible(malla, material, referencia)] }
+    Modelo(m) => i with { visibles: i.visibles with [id: ecs.Visible(m, "", referencia)] }
     Ojo(fov_y) => i with { camaras: i.camaras with [id: ecs.Camara(fov_y)] }
     Luz(l) => i with { luces: i.luces with [id: l] }
     Solido(c) => i with { colisionadores: i.colisionadores with [id: c] }
@@ -106,6 +106,6 @@ fn armar(c: Celda, bases: [string: Base]) Instancia = {
         let r = c.refs[k] else Referencia()
         let id = ids[k] else -1
         let con_lugar = acc with { transforms: acc.transforms with [id: r.lugar] }
-        fold((bases[r.base] else Base()).partes, con_lugar, (i, p) => poner(i, id, p))
+        fold((bases[r.base] else Base()).partes, con_lugar, (i, p) => poner(i, id, k, p))
     })
 }

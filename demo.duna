@@ -29,6 +29,7 @@ init {
     start cargar.importar
     start cargar.incorporar
     start recursos.subir
+    start recursos.medir
     start nivel.preparar
     start objetos.vigilar
     start nivel.cargar_nivel

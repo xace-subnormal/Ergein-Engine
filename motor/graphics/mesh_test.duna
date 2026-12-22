@@ -9,11 +9,11 @@ test "el cubo es válido" {
     assert(len(c.indices) == 36)
 }
 
-test "to_gpu empaqueta 11 valores por vértice" {
+test "to_gpu empaqueta 13 valores por vértice" {
     let g = mesh.to_gpu(mesh.cubo()) else Mesh([], [], [])
-    assert(len(g.vertices) == 24 * 11)
+    assert(len(g.vertices) == 24 * 13)
     assert(len(g.indices) == 36)
-    assert(g.attributes == [3, 3, 2, 3])
+    assert(g.attributes == [3, 3, 2, 3, 2])
 }
 
 test "lo que falta se rellena: el color es blanco" {

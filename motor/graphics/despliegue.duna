@@ -1,0 +1,133 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "mesh.duna"
+
+// Le da a cada superficie de una malla su propio lugar en un rectángulo (uvs2), para hornearle
+// luz. Los triángulos vecinos que miran hacia el mismo lado de los seis van juntos en un
+// recorte, visto desde ese lado
+
+type Tam { x: float, y: float }
+type Acomodo { lugares: []Tam, ancho: float, alto: float }
+
+private type Estante { lugares: []Tam, x: float, y: float, alto: float, ancho: float }
+
+// Por filas, de lo más alto a lo más bajo
+private fn estantes(ts: []Tam, orden: []int, ancho: float) Acomodo = {
+    let nada: []Tam = []
+    let e = fold(orden, Estante(nada, 0.0, 0.0, 0.0, 0.0), (e, i) => {
+        let s = ts[i]
+        if e.x > 0.0 and e.x + s.x > ancho { Estante(e.lugares + [Tam(0.0, e.y + e.alto)], s.x, e.y + e.alto, s.y, max(e.ancho, s.x)) }
+        else { Estante(e.lugares + [Tam(e.x, e.y)], e.x + s.x, e.y, max(e.alto, s.y), max(e.ancho, e.x + s.x)) }
+    })
+    Acomodo(e.lugares, e.ancho, e.y + e.alto)
+}
+
+// Dónde va cada rectángulo para ocupar poco y sin que uno pise a otro
+fn acomodar(ts: []Tam) Acomodo = {
+    let orden: []int = sort_by(range(len(ts)) |> map(i => i), i => -ts[i].y)
+    let lado = sqrt(ts |> map(s => s.x * s.y) |> sum)
+    let mayor = ts |> map(s => s.x) |> max
+    let pruebas = [1.0, 1.1, 1.25, 1.5, 2.0] |> map(k => estantes(ts, orden, ceil(max(lado * k, mayor))))
+    let mejor = fold(pruebas, pruebas[0], (m, a) => if a.ancho * a.alto + abs(a.ancho - a.alto) * 0.01 < m.ancho * m.alto + abs(m.ancho - m.alto) * 0.01 { a } else { m })
+    let donde = fold(range(len(orden)), ts, (r, k) => r with [orden[k]: mejor.lugares[k]])
+    Acomodo(donde, mejor.ancho, mejor.alto)
+}
+
+// Hacia cuál de los seis lados mira más
+private fn lado_de(n: t.Vec3[float]) int = {
+    let a = t.Vec3(abs(n.x), abs(n.y), abs(n.z))
+    if a.x >= a.y and a.x >= a.z { if n.x < 0.0 { 1 } else { 0 } }
+    else if a.y >= a.z { if n.y < 0.0 { 3 } else { 2 } }
+    else { if n.z < 0.0 { 5 } else { 4 } }
+}
+
+private fn plana(p: t.Vec3[float], lado: int) t.Vec2[float] =
+    if lado < 2 { t.Vec2(p.z, p.y) } else if lado < 4 { t.Vec2(p.x, p.z) } else { t.Vec2(p.x, p.y) }
+
+private type Tres { a: int, b: int, c: int }
+
+// Une lo que comparte un triángulo hasta que nada cambia: cada nodo termina con el menor de los suyos
+private fn juntar(et: []int, ts: []Tres) []int = {
+    let pasada = fold(ts, et, (e, x) => {
+        let m = min(e[x.a], min(e[x.b], e[x.c]))
+        e with [x.a: m, x.b: m, x.c: m]
+    })
+    let saltos: []int = range(len(pasada)) |> map(i => pasada[pasada[i]])
+    if saltos == et { et } else { juntar(saltos, ts) }
+}
+
+private type Marco { x0: float, y0: float, x1: float, y1: float }
+
+private fn elegidos[T](xs: []T, ks: []int) []T = if len(xs) == 0 { xs } else { ks |> map(k => xs[k]) }
+
+// Texels libres alrededor de cada recorte, para que uno no se mezcle con otro
+private const margen: float = 1.5
+
+private fn area2(a: t.Vec2[float], b: t.Vec2[float], c: t.Vec2[float]) float = abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2.0
+
+private const lado_propio: float = 256.0
+
+// Si el modelo trae su segundo juego de UV, y no se sale de la imagen ni se pisa, vale ese
+private fn propio(m: mesh.Malla) !mesh.Malla = {
+    let n = len(m.indices) / 3
+    let fuera = m.uvs2 |> filter(u => u.x < 0.0 or u.x > 1.0 or u.y < 0.0 or u.y > 1.0) |> count
+    let en_imagen = range(n) |> map(k => area2(m.uvs2[m.indices[k * 3]], m.uvs2[m.indices[k * 3 + 1]], m.uvs2[m.indices[k * 3 + 2]])) |> sum
+    let ps = m.posiciones
+    let en_mundo = range(n) |> map(k => v3.length(v3.cross(ps[m.indices[k * 3 + 1]] - ps[m.indices[k * 3]], ps[m.indices[k * 3 + 2]] - ps[m.indices[k * 3]])) / 2.0) |> sum
+    if fuera > 0 or en_imagen > 1.0 or en_imagen < 0.01 or en_mundo <= 0.0 { error("no sirven para hornear") }
+    else { m with { lado: t.Vec2(lado_propio, lado_propio), densidad: lado_propio * sqrt(en_imagen / en_mundo) } }
+}
+
+fn desplegar(m: mesh.Malla) mesh.Malla = if len(m.uvs2) == 0 or len(m.indices) == 0 { cortar(m) } else { propio(m) else cortar(m) }
+
+private fn cortar(m: mesh.Malla) mesh.Malla = {
+    let is: []int = if len(m.indices) == 0 { range(len(m.posiciones)) |> map(i => i) } else { m.indices }
+    let n = len(is) / 3
+    if n == 0 { m } else {
+        let ps = m.posiciones
+        let lados: []int = range(n) |> map(k => lado_de(v3.cross(ps[is[k * 3 + 1]] - ps[is[k * 3]], ps[is[k * 3 + 2]] - ps[is[k * 3]])))
+        // dos vértices en el mismo punto son el mismo, aunque la malla los repita
+        let nada: [(int, int, int): int] = [:]
+        let puntos: [](int, int, int) = ps |> map(p => (int(round(p.x * 10000.0)), int(round(p.y * 10000.0)), int(round(p.z * 10000.0))))
+        let numero = fold(puntos, nada, (d, p) => d with [p: d[p] else len(d)])
+        let cual: []int = puntos |> map(p => numero[p] else 0)
+        let nodos: []Tres = range(n) |> map(k => Tres(cual[is[k * 3]] * 6 + lados[k], cual[is[k * 3 + 1]] * 6 + lados[k], cual[is[k * 3 + 2]] * 6 + lados[k]))
+        let raices = juntar(range(len(numero) * 6) |> map(i => i), nodos)
+        let sin: [int: int] = [:]
+        let recortes = fold(nodos, sin, (d, x) => d with [raices[x.a]: d[raices[x.a]] else len(d)])
+        let recorte: []int = nodos |> map(x => recortes[raices[x.a]] else 0)
+        let vacios: []Marco = range(len(recortes)) |> map(i => Marco(1.0e30, 1.0e30, -1.0e30, -1.0e30))
+        let marcos = fold(range(n * 3), vacios, (r, j) => {
+            let p = plana(ps[is[j]], lados[j / 3])
+            let c = recorte[j / 3]
+            let a = r[c]
+            r with [c: Marco(min(a.x0, p.x), min(a.y0, p.y), max(a.x1, p.x), max(a.y1, p.y))]
+        })
+        // cuántos texels por unidad: los justos para que los márgenes no se coman el lugar
+        let area = marcos |> map(a => (a.x1 - a.x0) * (a.y1 - a.y0)) |> sum
+        let lado = min(max(16.0 * sqrt(float(len(marcos))), 32.0), 512.0)
+        let s = lado * 0.7 / max(sqrt(area), 1.0e-6)
+        let todo = acomodar(marcos |> map(a => Tam(ceil((a.x1 - a.x0) * s) + 2.0 * margen, ceil((a.y1 - a.y0) * s) + 2.0 * margen)))
+        // un vértice que está en dos recortes se repite
+        let de: [(int, int): int] = [:]
+        let nuevos = fold(range(n * 3), de, (d, j) => d with [(is[j], recorte[j / 3]): d[(is[j], recorte[j / 3])] else len(d)])
+        let pares = sort_by(nuevos |> map(e => (e.key.0, e.key.1, e.value)), x => x.2)
+        let de_donde: []int = pares |> map(x => x.0)
+        // el lado de cada recorte, de cualquiera de sus triángulos
+        let ceros: []int = range(len(marcos)) |> map(i => 0)
+        let mira = fold(range(n), ceros, (r, k) => r with [recorte[k]: lados[k]])
+        mesh.Malla(
+            posiciones: elegidos(ps, de_donde),
+            normales: elegidos(m.normales, de_donde),
+            uvs: elegidos(m.uvs, de_donde),
+            colores: elegidos(m.colores, de_donde),
+            indices: range(n * 3) |> map(j => nuevos[(is[j], recorte[j / 3])] else 0),
+            uvs2: pares |> map(x => {
+                let p = plana(ps[x.0], mira[x.1])
+                let l = todo.lugares[x.1]
+                t.Vec2((l.x + margen + (p.x - marcos[x.1].x0) * s) / todo.ancho, (l.y + margen + (p.y - marcos[x.1].y0) * s) / todo.alto)
+            }),
+            lado: t.Vec2(todo.ancho, todo.alto),
+            densidad: s)
+    }
+}

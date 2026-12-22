@@ -5,6 +5,7 @@ in vec3 n;
 in vec2 coord;
 in vec3 c;
 in vec4 en_pantalla;
+in vec3 donde;
 uniform vec4 color;
 uniform vec3 emision;
 uniform float corte;
@@ -20,6 +21,7 @@ uniform sampler2D texture3;
 uniform sampler2D texture4;
 uniform sampler2D texture5;
 uniform sampler2D texture6;
+uniform sampler2D texture7;
 out vec4 salida;
 #incluir comun.glsl
 #incluir luz.glsl
@@ -59,6 +61,26 @@ float pasa(sampler2D mapa, vec2 uv, float z, vec2 desde, vec2 hasta) {
     return total / 9.0;
 }
 
+// Lo horneado, ver motor/graphics/horneado.duna: si a esta hora le da el sol
+float da_el_sol(vec4 h) {
+    const float w = 1.5 / 255.0;
+    float m = suelo.w;
+    float da = (h.x < w ? 1.0 : smoothstep(h.x - w, h.x + w, m)) * (h.y > 1.0 - w ? 1.0 : 1.0 - smoothstep(h.y - w, h.y + w, m));
+    if (h.w > h.z) da *= 1.0 - smoothstep(h.z - w, h.z + w, m) * (1.0 - smoothstep(h.w - w, h.w + w, m));
+    return h.y > h.x ? da : 0.0;
+}
+
+// Se mezcla el resultado de los 4 texels y no sus horas: entre dos huecos distintos no hay otro
+float sol_horneado() {
+    if (donde.z < 0.5) return 1.0;
+    vec2 t = donde.xy * vec2(textureSize(texture7, 0)) - 0.5;
+    ivec2 b = ivec2(floor(t));
+    vec2 f = fract(t);
+    return mix(mix(da_el_sol(texelFetch(texture7, b, 0)), da_el_sol(texelFetch(texture7, b + ivec2(1, 0), 0)), f.x),
+        mix(da_el_sol(texelFetch(texture7, b + ivec2(0, 1), 0)), da_el_sol(texelFetch(texture7, b + ivec2(1, 1), 0)), f.x), f.y);
+}
+
+// Donde no llegan las sombras en tiempo real siguen las horneadas
 float sombra_del_sol(vec3 ng, float nl) {
     if (sol.w < 0.5) return 1.0;
     // se mira un poco afuera de la superficie, más si la luz llega de costado
@@ -69,9 +91,9 @@ float sombra_del_sol(vec3 ng, float nl) {
     }
     vec3 b = (sombra_sol[1] * vec4(p + ng * (0.06 + 0.12 * lado), 1.0)).xyz;
     float borde = max(abs(b.x), abs(b.y));
-    if (borde > 0.98) return 1.0;
+    if (borde > 0.98) return sol_horneado();
     float s = pasa(texture5, vec2(b.x, -b.y) * 0.5 + 0.5, b.z * 0.5 + 0.4996, vec2(0.0), vec2(textureSize(texture5, 0) - 1));
-    return mix(s, 1.0, smoothstep(0.85, 0.98, borde));
+    return borde < 0.85 ? s : mix(s, sol_horneado(), smoothstep(0.85, 0.98, borde));
 }
 
 float sombra_del_foco(int k, vec3 ng, float alcance) {
@@ -82,7 +104,7 @@ float sombra_del_foco(int k, vec3 ng, float alcance) {
     return pasa(texture6, (casilla + uv) * 0.5, q.w / alcance - 0.002, casilla * lado, (casilla + 1.0) * lado - 1.0);
 }
 
-vec3 de_luz(int i, Material m, vec3 n, vec3 ng, vec3 v, float nv) {
+vec3 de_luz(int i, Material m, vec3 n, vec3 ng, vec3 v, float nv, vec3 canales) {
     vec4 a = luces[i * 3];
     vec3 d = a.xyz - p;
     float d2 = dot(d, d);
@@ -94,12 +116,15 @@ vec3 de_luz(int i, Material m, vec3 n, vec3 ng, vec3 v, float nv) {
     // cae con el cuadrado de la distancia, y llega justo a 0 en su alcance
     float corta = 1.0 - r * r;
     float cuanta = corta * corta / max(d2, 0.01);
-    float sombra = floor((e.w + 2.0) / 4.0);
-    float afuera = e.w - 4.0 * sombra;
+    float cuales = floor((e.w + 2.0) / 4.0);
+    float afuera = e.w - 4.0 * cuales;
+    int canal = int(cuales) / 5;
+    int sombra = int(cuales) % 5;
+    if (canal > 0 && sombra == 0) cuanta *= canales[canal - 1];
     if (afuera > -1.5) {
         cuanta *= smoothstep(afuera, b.w, dot(-l, e.xyz));
         if (cuanta <= 0.0) return vec3(0.0);
-        if (sombra > 0.5) cuanta *= sombra_del_foco(int(sombra) - 1, ng, a.w);
+        if (sombra > 0) cuanta *= sombra_del_foco(sombra - 1, ng, a.w);
     }
     return reflejar(m, n, v, nv, l) * b.rgb * cuanta;
 }
@@ -148,6 +173,8 @@ void main() {
         float me = metal * orm.b;
         Material m = Material(tinte * (1.0 - me), mix(vec3(0.04), tinte, me), a * a, a * 0.5);
 
+        vec4 fija = donde.z > 0.5 ? textureLod(texture7, donde.xy + vec2(0.0, 0.5), 0.0) : vec4(1.0);
+
         float nl = dot(nn, sol.xyz);
         total = nl > 0.0 ? reflejar(m, nn, v, nv, sol.xyz) * sol_color.rgb * sombra_del_sol(ng, max(dot(ng, sol.xyz), 0.0)) : vec3(0.0);
 
@@ -162,7 +189,7 @@ void main() {
             while (bits != 0u) {
                 uint uno = bits & (~bits + 1u);
                 bits ^= uno;
-                total += de_luz(g * 24 + int(log2(float(uno)) + 0.5), m, nn, ng, v, nv);
+                total += de_luz(g * 24 + int(log2(float(uno)) + 0.5), m, nn, ng, v, nv, fija.yzw);
             }
         }
 
@@ -175,7 +202,7 @@ void main() {
         vec4 k = r * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
         float a004 = min(k.x * k.x, exp2(-9.28 * nv)) * k.x + k.y;
         vec2 ab = vec2(-1.04, 1.04) * a004 + k.zw;
-        total += (m.difuso * mate + (m.f0 * ab.x + ab.y) * espejo) * mix(1.0, orm.r, oclusion) + propia;
+        total += (m.difuso * mate + (m.f0 * ab.x + ab.y) * espejo) * mix(1.0, orm.r, oclusion) * fija.x + propia;
     }
     salida = vec4(codificar(con_niebla(total, p)) + ruido(gl_FragCoord.xy) / 255.0, base.a);
 }

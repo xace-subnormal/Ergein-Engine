@@ -6,11 +6,11 @@ layout(std140) uniform Luces {
     vec4 sol;               // hacia el sol; w: 1 si da sombra
     vec4 sol_color;         // w: densidad de la niebla
     vec4 ambiente;          // la luz que baja del cielo; w: a qué altura la niebla baja a un tercio
-    vec4 suelo;             // la que rebota del piso
+    vec4 suelo;             // la que rebota del piso; w: qué parte pasó de las horas de sol, o de luna
     vec4 fondo;             // el color del horizonte
     mat4 sombra_sol[2];     // cerca y lejos
     mat4 sombra_foco[4];
-    vec4 luces[144];        // de a 3: (posición, alcance) (color, cos interior) (dirección, cos exterior + 4 * sombra)
+    vec4 luces[144];        // de a 3: (posición, alcance) (color, cos interior) (dirección, cos exterior + 4 * (sombra + 5 * canal))
     vec4 zonas[72];         // 16 x 9 zonas de la pantalla: 2 máscaras de 24 luces cada una
     vec4 franjas[16];       // 32 franjas de distancia, igual
 };

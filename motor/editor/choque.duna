@@ -64,7 +64,7 @@ fn siguiente(clase: string) string = match clase {
 private fn linea(a: t.Vec3[float], b: t.Vec3[float], grosor: float, material: string) g.Objeto = {
     let d = v3.normalize_or_zero(b - a)
     let u = v3.normalize_or_zero(v3.cross(d, if abs(d.y) < 0.9 { v3.J } else { v3.I }))
-    g.Objeto("cubo", material, (a + b) / 2.0, t.Mat3(d, u, v3.cross(d, u)), t.Vec3(v3.length(b - a) + grosor, grosor, grosor))
+    g.Objeto("cubo", material, (a + b) / 2.0, t.Mat3(d, u, v3.cross(d, u)), t.Vec3(v3.length(b - a) + grosor, grosor, grosor), "")
 }
 
 private const lados: int = 24

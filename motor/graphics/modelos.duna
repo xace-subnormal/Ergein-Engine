@@ -1,6 +1,7 @@
 use "../avmath/types.duna" as t
 use "recursos.duna"
 use "mesh.duna"
+use "despliegue.duna"
 use "gltf.duna"
 use "jpeg.duna"
 use png
@@ -67,7 +68,7 @@ private fn uno(a: Archivo) !Cargado = {
         })
         let ks = range(len(m.piezas)) |> map(i => i)
         Cargado(
-            fold(ks, [:], (d, i) => d with ["{n}/{i}": m.piezas[i].malla]),
+            fold(ks, [:], (d, i) => d with ["{n}/{i}": despliegue.desplegar(m.piezas[i].malla)]),
             fold(ks, [:], (d, i) => d with ["{n}/{i}": material(n, mats[i])]),
             fold(texs, [:], (d, x) => d with [x.0: x.1]),
             [n: ks |> map(i => recursos.Pieza("{n}/{i}", "{n}/{i}"))],

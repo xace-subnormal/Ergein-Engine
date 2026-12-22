@@ -1,0 +1,31 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "rayos.duna"
+
+const cero: t.Vec2[float] = t.Vec2(0.0, 0.0)
+
+// Una hoja de 1 × 1 en el piso, con su esquina en x, z
+fn hoja(x: float, z: float, corte: int) rayos.Triangulo =
+    rayos.Triangulo(t.Vec3(x, 0.0, z), v3.I, v3.K, cero, t.Vec2(1.0, 0.0), t.Vec2(0.0, 1.0), corte)
+
+fn abajo(x: float, z: float, tope: float) rayos.Rayo = rayos.rayo(t.Vec3(x, 1.0, z), -v3.J, tope)
+
+test "entre cien triángulos, da en el que está debajo" {
+    let nada: []rayos.Corte = []
+    let a = rayos.arbol(range(100) |> map(i => hoja(float(i % 10) * 2.0, float(i / 10) * 2.0, -1)), nada)
+    let malos = range(100) |> filter(i => {
+        let x = float(i % 10) * 2.0
+        let z = float(i / 10) * 2.0
+        not rayos.tapado(a, abajo(x + 0.2, z + 0.2, 5.0)) or rayos.tapado(a, abajo(x + 0.9, z + 0.9, 5.0)) or rayos.tapado(a, abajo(x + 0.2, z + 0.2, 0.5))
+    })
+    let ninguno: []int = []
+    assert(malos == ninguno)
+}
+
+test "por un agujero de la imagen el rayo pasa" {
+    // la mitad izquierda es invisible: la transparencia va en el byte alto
+    let c = rayos.Corte(2, 1, [i32(-16777216), i32(0)], 0.5)
+    let a = rayos.arbol([hoja(0.0, 0.0, 0)], [c])
+    assert(not rayos.tapado(a, abajo(0.2, 0.2, 5.0)))
+    assert(rayos.tapado(a, abajo(0.7, 0.1, 5.0)))
+}

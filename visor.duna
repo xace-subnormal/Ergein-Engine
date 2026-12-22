@@ -19,6 +19,8 @@
 //                   ejes: arrastrar hacia la derecha agranda
 //   h               mostrar u ocultar con qué choca cada cosa (celeste: un sensor)
 //   n, m            atrasar o adelantar la hora, si la escena tiene; shift más rápido
+//   b               hornear la luz de lo que no se mueve: oclusión, y sombras de las lámparas
+//                   y del sol a lo lejos. Si después algo cambia, hay que repetirlo
 //   enter           abrir el objeto de lo elegido
 // En un objeto se edita su choque, en verde, y cambia en todas las escenas que lo usan:
 //   1, 3            mover su centro o cambiar sus medidas
@@ -39,6 +41,10 @@ use "motor/editor/gizmo.duna"
 use "motor/editor/escena.duna"
 use "motor/editor/choque.duna"
 use "motor/datos/objetos.duna"
+use "motor/datos/estaticos.duna"
+use "motor/graphics/hora.duna" as horas
+use "motor/graphics/horneado.duna"
+use "motor/graphics/hornear.duna"
 use "motor/fisica/fisica.duna"
 use "juego/sistemas.duna"
 use "datos/materiales.duna"
@@ -62,6 +68,9 @@ type Orden { n: int, que: Pedido }
 type Antes { objeto: string, choca: bool, choque: fisica.Colisionador }
 
 type Cambio { nombre: string, campo: string, valor: t.Vec3[float] }
+
+// Lo que salió del pedido n; el 0 es leer lo que ya estaba guardado
+type Horno { n: int, falla: string, luz: horneado.Horneado, archivo: []u8 }
 
 arena Visor {
     data Texto: string = ""                 // el archivo como se leyó por última vez
@@ -90,12 +99,15 @@ arena Visor {
     data Previos: []Antes = []              // para deshacer en los objetos
     data VerChoques: bool = false
     data Hud: []string = []
+    data PedidosHorno: int = 0
+    data Horneada: Horno = Horno(-1, "", horneado.nada, [])
+    data Vigente: bool = false              // si lo horneado es de la escena como está ahora
+    data EstadoHorno: string = ""
 }
 
-fn ruta(args: []string) string = {
-    let celda = if len(args) > 0 and args[0] != "objeto" { args[0] } else { "inicio" }
-    program_path("datos/referencias/{celda}.json")
-}
+fn escena_de(args: []string) string = if len(args) > 0 and args[0] != "objeto" { args[0] } else { "inicio" }
+
+fn ruta(args: []string) string = program_path("datos/referencias/{escena_de(args)}.json")
 
 fn ruta_objeto(nombre: string) string = program_path("{objetos.carpeta}/{nombre}.json")
 
@@ -203,7 +215,7 @@ write recursos.Materiales, objetos.Conocidos
 process teclear
 on     each(Key)
 read   Key
-update Tecleo, Pedida, Modo, VerChoques
+update Tecleo, Pedida, Modo, VerChoques, PedidosHorno
 = {
     let e = Tecleo
     if e.eje < 0 {
@@ -218,6 +230,7 @@ update Tecleo, Pedida, Modo, VerChoques
         if Key == "backspace" { Pedida = Orden(Pedida.n + 1, Volver) }
         if Key == "f" { Pedida = Orden(Pedida.n + 1, Formar) }
         if Key == "g" { Pedida = Orden(Pedida.n + 1, Ajustar) }
+        if Key == "b" { PedidosHorno = PedidosHorno + 1 }
         if Key == "h" { VerChoques = not VerChoques }
         if Key == "esc" { exit() }
     } else {
@@ -496,9 +509,60 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
     if hud != Hud { Hud = hud }
 }
 
+// En su propio hilo: mientras calcula se puede seguir mirando y editando
+process hornear_escena
+on     start, changed(PedidosHorno)
+read   PedidosHorno, Args, Celda, Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales, cargar.Importado
+write  Horneada
+background
+= {
+    let archivo = program_path(horneado.ruta(escena_de(Args)))
+    if PedidosHorno == 0 {
+        if file_exists(archivo) {
+            match horneado.leer(read_bytes(archivo) else []) {
+                ok(h) => { Horneada = Horno(0, "", h, []) }
+                error(e) => { Horneada = Horno(0, "luz horneada: {e}", horneado.nada, []) }
+            }
+        } else { Horneada = Horno(0, "", horneado.nada, []) }
+    } else {
+        let ps = estaticos.piezas(Celda, Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales)
+        match hornear.hornear(estaticos.pedido(Celda, ps, estaticos.lamparas(Celda, Bases), cargar.Importado.texturas)) {
+            error(e) => { Horneada = Horno(PedidosHorno, "no se horneó: {e}", horneado.nada, []) }
+            ok(h) => { Horneada = Horno(PedidosHorno, "", h, horneado.escribir(h)) }
+        }
+    }
+}
+
+process poner_horneada
+on     changed(Horneada)
+read   Horneada, Args
+write  recursos.LuzHorneada
+= {
+    recursos.LuzHorneada = horneado.textura(Horneada.luz)
+    if len(Horneada.archivo) > 0 {
+        make_dir(program_path(horneado.carpeta))
+        write_bytes(program_path(horneado.ruta(escena_de(Args))), Horneada.archivo)
+    }
+}
+
+process revisar_horneada
+on     changed(Frame)
+read   Frame, Horneada, PedidosHorno, Celda, Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales
+update Vigente, EstadoHorno
+= {
+    let hay = len(Horneada.luz.px) > 0
+    if Frame.number % 10 == 0 {
+        Vigente = hay and Horneada.luz.firma == estaticos.firma(Celda, estaticos.piezas(Celda, Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales), estaticos.lamparas(Celda, Bases))
+    }
+    let estado = if Horneada.n < PedidosHorno { "horneando la luz..." }
+        else if Horneada.falla != "" { Horneada.falla }
+        else if hay and not Vigente { "la luz horneada quedó vieja: b para hornear de nuevo" } else { "" }
+    if estado != EstadoHorno { EstadoHorno = estado }
+}
+
 process dibujar
 on    changed(Frame)
-read  Frame, Time, Bases, Abierto, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion
+read  Frame, Time, Bases, Abierto, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, Horneada, Vigente
 write Drawing, Passes
 update render.Sombras, render.Con
 = {
@@ -523,8 +587,9 @@ update render.Sombras, render.Con
     }
     let objetos_ = escena.referencias(celda, Bases) + escena.grilla() + choques + elegido + manijas
     let armada = datos.armar(celda, Bases)
-    let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo, dibujo.luces(armada.transforms, armada.luces), Celda.entorno.clima)
-    let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas)
+    let luz = if Vigente and Abierto == "" { Horneada.luz } else { horneado.nada }
+    let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo, dibujo.luces(armada.transforms, estaticos.con_canales(armada.luces, celda, luz.canales)), Celda.entorno.clima, horas.momento(Celda.entorno.hora))
+    let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, luz.lugares)
     let nada_: []Pass = []
     let c = render.cuadro(e, pantalla.ancho / pantalla.alto, Time, r, if render.Con == recursos.Ubicacion { render.Sombras } else { nada_ })
     Passes = c.pases
@@ -534,11 +599,12 @@ update render.Sombras, render.Con
 }
 
 process escribir_hud
-on    changed(Hud)
-read  Hud
+on    changed(Hud), changed(EstadoHorno)
+read  Hud, EstadoHorno
 write Screen
 = {
-    let ts = range(len(Hud)) |> map(i => graphics.text(Hud[i], 12, 12 + i * 20, 2, graphics.white))
+    let renglones_ = Hud + (if EstadoHorno == "" { [] } else { [EstadoHorno] })
+    let ts = range(len(renglones_)) |> map(i => graphics.text(renglones_[i], 12, 12 + i * 20, 2, graphics.white))
     Screen = range(ancho * alto) |> map(k => {
         let y = k / ancho
         let i = (y - 12) / 20
@@ -566,8 +632,12 @@ init {
     start cargar.importar on error continue
     start cargar.incorporar
     start recursos.subir
+    start recursos.medir
     start teclear
     start editar on error continue
+    start hornear_escena on error continue
+    start poner_horneada
+    start revisar_horneada on error continue
     start dibujar on error continue
     start escribir_hud
 }

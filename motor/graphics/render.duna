@@ -5,6 +5,7 @@ use "../avmath/m4.duna"
 use "types.duna" as g
 use "recursos.duna"
 use "luces.duna"
+use "horneado.duna"
 use lists
 
 // Un cuadro se dibuja en tres tiempos: las sombras, solo si algo cambió; la escena, en la
@@ -18,6 +19,7 @@ type Contexto {
     ubicacion: recursos.Index
     modelos: [string: []recursos.Pieza]
     medidas: [string: recursos.Limites]
+    lugares: [string: t.Vec4[float]]
 }
 
 // Las sombras que ya están dibujadas, y con qué recursos
@@ -41,9 +43,12 @@ private fn valor(u: recursos.Uniform, motor: [string: []f32], mat: recursos.Mate
     motor[u.nombre] else a_f32(mat.valores[u.nombre] else [])
 }
 
+private fn clave(o: g.Objeto, i: int) string = if o.referencia == "" { "" } else { horneado.clave(o.referencia, i) }
+
 // Un modelo se dibuja pieza por pieza; lo demás es una sola
-fn partes(o: g.Objeto, modelos: [string: []recursos.Pieza]) []g.Objeto = if o.material != "" { [o] } else {
-    (modelos[o.malla] else []) |> map(p => o with { malla: p.malla, material: p.material })
+fn partes(o: g.Objeto, modelos: [string: []recursos.Pieza]) []g.Objeto = if o.material != "" { [o with { referencia: clave(o, 0) }] } else {
+    let ps = modelos[o.malla] else []
+    range(len(ps)) |> map(i => o with { malla: ps[i].malla, material: ps[i].material, referencia: clave(o, i) })
 }
 
 private fn textura(ts: [string: int], nombre: string) int = ts[nombre] else (ts[recursos.falta] else 0)
@@ -52,7 +57,13 @@ private fn textura(ts: [string: int], nombre: string) int = ts[nombre] else (ts[
 
 private fn matriz(o: g.Objeto) []f32 = m4.to_f32(m4.model(o.pos, o.rot, o.escala))
 
-private const por_copia: []int = [4, 4, 4, 4]
+// La matriz, y el lugar de su luz horneada: esquina y tamaño, todo 0 si no tiene
+private const por_copia: []int = [4, 4, 4, 4, 4]
+
+private fn copia(o: g.Objeto, r: Contexto) []f32 = {
+    let l = r.lugares[o.referencia] else t.Vec4(0.0, 0.0, 0.0, 0.0)
+    matriz(o) + [f32(l.x), f32(l.y), f32(l.z), f32(l.w)]
+}
 
 // shader "": el del material. os: con la misma malla y el mismo material
 private fn trazo(os: []g.Objeto, shader: string, motor: [string: []f32], r: Contexto) ![]Draw = {
@@ -62,7 +73,7 @@ private fn trazo(os: []g.Objeto, shader: string, motor: [string: []f32], r: Cont
     let cual = try r.ubicacion.shaders[nombre]
     let malla = try r.ubicacion.mallas[os[0].malla]
     let vacio: []f32 = []
-    let luz = if lists.any(def.uniformes, u => u.nombre == "Luces") { recursos.texturas_sombra } else { [] }
+    let luz = if lists.any(def.uniformes, u => u.nombre == "Luces") { recursos.texturas_sombra + [recursos.luz_horneada] } else { [] }
     let texturas = mat.texturas + luz |> map(n => textura(r.ubicacion.texturas, n))
     let mezcla = if mat.mezcla { 1 } else { 0 }
     // un shader con `uniform mat4 modelo` dibuja de a uno; los demás reciben las copias juntas
@@ -75,7 +86,7 @@ private fn trazo(os: []g.Objeto, shader: string, motor: [string: []f32], r: Cont
     } else {
         [Draw(shader: cual, mesh: malla, textures: texturas, blend: mezcla,
             values: def.uniformes |> fold(vacio, (acc, u) => acc + valor(u, motor, mat)),
-            instances: fold(os, vacio, (acc, o) => acc + matriz(o)), per_instance: por_copia)]
+            instances: fold(os, vacio, (acc, o) => acc + copia(o, r)), per_instance: por_copia)]
     }
 }
 

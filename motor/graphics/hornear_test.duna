@@ -1,0 +1,81 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "types.duna" as g
+use "recursos.duna"
+use "mesh.duna"
+use "despliegue.duna"
+use "horneado.duna"
+use "hornear.duna"
+use "rayos.duna"
+
+fn pieza(nombre: string, pos: t.Vec3[float], escala: t.Vec3[float]) hornear.Pieza =
+    hornear.Pieza(nombre, despliegue.desplegar(mesh.cubo()), recursos.liso(v3.ONE, 0.5, 0.0), -1, pos, m3.I, escala)
+
+fn lampara(nombre: string, x: float, alcance: float) hornear.Lampara =
+    hornear.Lampara(nombre, g.Luz(t.Vec3(x, 1.5, 0.0), v3.K, v3.ONE, alcance, 2.0, -2.0, false, -1))
+
+fn pedido(ps: []hornear.Pieza, ls: []hornear.Lampara) hornear.Pedido = {
+    let nada: []rayos.Corte = []
+    hornear.Pedido("f", ps, ls, nada, true, v3.J)
+}
+
+// Un piso, y un muro hacia el este que tapa el sol de la mañana
+fn escena() horneado.Horneado = hornear.hornear(pedido(
+    [pieza("piso", t.Vec3(0.0, -0.5, 0.0), t.Vec3(4.0, 1.0, 4.0)), pieza("muro", t.Vec3(0.5, 1.0, 0.0), t.Vec3(0.2, 2.0, 4.0))],
+    [lampara("a", -1.5, 4.0)])) else horneado.nada
+
+fn esquina(m: mesh.Malla, s: float) t.Vec2[float] = fold(range(24), t.Vec2(0.0, 0.0), (r, k) =>
+    if m.normales[k].y > 0.5 and m.posiciones[k].x * s > 0.0 and m.posiciones[k].z * s > 0.0 { m.uvs2[k] } else { r })
+
+// Un canal, de 0 a 255, en el punto x, z de arriba del piso
+fn en_piso(h: horneado.Horneado, x: float, z: float, mitad: int, canal: int) int = {
+    let m = despliegue.desplegar(mesh.cubo())
+    let l = h.lugares["piso"] else t.Vec4(0.0, 0.0, 0.0, 0.0)
+    // de las esquinas de arriba sale dónde cae cualquier punto
+    let a = esquina(m, -1.0)
+    let b = esquina(m, 1.0)
+    let u = l.x + (a.x + (b.x - a.x) * (x / 4.0 + 0.5)) * l.z
+    let v = l.y + (a.y + (b.y - a.y) * (z / 4.0 + 0.5)) * l.w + float(mitad) * 0.5
+    let c = int(h.px[int(v * float(h.alto)) * h.ancho + int(u * float(h.ancho))])
+    if canal == 3 { 255 - band(shr(c, 24), 255) } else { band(shr(c, 16 - canal * 8), 255) }
+}
+
+test "detrás de un muro el sol llega más tarde" {
+    let h = escena()
+    // a un metro del muro de 2 m, el sol pasa por encima cuando está a unos 60 grados
+    let sombra = en_piso(h, -0.6, 0.0, 0, 0)
+    assert(sombra > 60 and sombra < 125)
+    assert(en_piso(h, -0.6, 0.0, 0, 1) == 255)
+    // del otro lado da desde temprano, y se va antes
+    assert(en_piso(h, 1.6, 0.0, 0, 0) < 10)
+    assert(en_piso(h, 1.6, 0.0, 0, 1) < 200)
+}
+
+test "en un rincón llega menos luz del ambiente" {
+    let h = escena()
+    assert(en_piso(h, 0.35, 0.0, 1, 0) < 180)
+    assert(en_piso(h, -1.9, 0.0, 1, 0) > 240)
+}
+
+test "el muro le tapa la lámpara a lo que tiene detrás" {
+    let h = escena()
+    assert((h.canales["a"] else -9) == 0)
+    assert(en_piso(h, -1.0, 0.0, 1, 1) == 255)
+    assert(en_piso(h, 1.2, 0.0, 1, 1) == 0)
+    assert(en_piso(h, 1.2, 0.0, 1, 2) == 255)
+}
+
+test "las lámparas que se cruzan van en canales distintos, y las que no, comparten" {
+    let c = hornear.canales([lampara("a", 0.0, 2.0), lampara("b", 1.0, 2.0), lampara("c", 2.0, 2.0), lampara("d", 1.0, 1.9), lampara("e", 50.0, 2.0)])
+    let d: []int = ["a", "b", "c", "d", "e"] |> map(k => c[k] else -9)
+    assert(d[0] != d[1] and d[1] != d[2] and d[0] != d[2])
+    assert(d[3] == -1 and d[4] == 0)
+}
+
+test "el archivo devuelve lo mismo que se guardó" {
+    let h = escena()
+    assert((horneado.leer(horneado.escribir(h)) else horneado.nada) == h)
+    let b = horneado.escribir(h)
+    assert(match horneado.leer(b[:len(b) - 5]) { ok(_) => false, error(_) => true })
+}

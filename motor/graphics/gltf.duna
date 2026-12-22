@@ -281,6 +281,7 @@ private fn primitiva(d: Doc, p: json.Json, mundo: t.Mat4[float], hs: []t.Mat4[fl
     let (pos, _) = try atributo(d, attrs, "POSITION")
     let (nor, _) = try atributo(d, attrs, "NORMAL")
     let (uv, _) = try atributo(d, attrs, "TEXCOORD_0")
+    let (uv2, _) = try atributo(d, attrs, "TEXCOORD_1")
     let (col, cn) = try atributo(d, attrs, "COLOR_0")
     let (js, _) = try atributo(d, attrs, "JOINTS_0")
     let (ws, _) = try atributo(d, attrs, "WEIGHTS_0")
@@ -311,6 +312,7 @@ private fn primitiva(d: Doc, p: json.Json, mundo: t.Mat4[float], hs: []t.Mat4[fl
                 v3.normalize_or_zero(reflejar(m3.apply(m, en3(nor, src[k]))))
             }),
             uvs: src |> map(i => if len(uv) < (i + 1) * 2 { t.Vec2(0.0, 0.0) } else { t.Vec2(uv[i * 2], uv[i * 2 + 1]) }),
+            uvs2: (if len(uv2) < n * 2 { [] } else { src }) |> map(i => t.Vec2(uv2[i * 2], uv2[i * 2 + 1])),
             colores: src |> map(i => if cn < 3 or len(col) < (i + 1) * cn { v3.ONE } else { srgb3(t.Vec3(col[i * cn], col[i * cn + 1], col[i * cn + 2])) }),
             indices: if planas { range(len(src)) |> map(k => k) } else { orden })
     }
@@ -369,6 +371,7 @@ private fn juntar(ms: []mesh.Malla) mesh.Malla = {
         normales: fold(ms, [], (a, m) => a + m.normales),
         uvs: fold(ms, [], (a, m) => a + m.uvs),
         colores: fold(ms, [], (a, m) => a + m.colores),
+        uvs2: if (ms |> filter(m => len(m.uvs2) == 0) |> count) > 0 { [] } else { fold(ms, [], (a, m) => a + m.uvs2) },
         indices: fold(range(len(ms)), [], (a, k) => a + (ms[k].indices |> map(i => i + desde[k]))))
 }
 

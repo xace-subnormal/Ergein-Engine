@@ -1,0 +1,87 @@
+use "../avmath/types.duna" as t
+use json
+
+// La luz horneada de una escena: lo que se calculó una vez, en el visor, para lo que no se
+// mueve. Cada superficie tiene su lugar en una textura con dos mitades, y cada texel guarda
+//   arriba   a qué hora le empieza a dar el sol y a qué hora termina, y desde cuándo y hasta
+//            cuándo algo lo tapa en el medio; de 0 a 1 van las 12 horas de sol, o las de luna.
+//            Si nunca le da, o nada lo tapa, va al revés: de 1 a 0
+//   abajo    cuánto lo alcanza la luz del ambiente, y cuánto, tres lámparas: sus canales
+
+const carpeta: string = "datos/horneado"
+const canales_luz: int = 3
+
+type Horneado {
+    // de qué escena salió: si algo fijo cambió, ya no sirve
+    firma: string
+    ancho: int
+    alto: int
+    lugares: [string: t.Vec4[float]]        // de cada pieza: esquina y tamaño, de 0 a 1
+    canales: [string: int]                  // de cada lámpara
+    px: []i32
+}
+
+private const sin_px: []i32 = []
+const nada: Horneado = Horneado("", 0, 0, [:], [:], sin_px)
+
+// La que se usa cuando no hay
+const vacia: Texture = Texture(1, 2, [i32(0), i32(0)], true)
+
+fn textura(h: Horneado) Texture = if len(h.px) == 0 { vacia } else { Texture(h.ancho, h.alto, h.px, true) }
+
+// Un objeto puede tener varias piezas
+fn clave(referencia: string, pieza: int) string = "{referencia}/{pieza}"
+
+fn ruta(escena: string) string = "{carpeta}/{escena}.luz"
+
+private fn a_byte(x: float) int = min(max(int(x * 255.0 + 0.5), 0), 255)
+
+// Cuatro valores de 0 a 1 en un color; la opacidad va al revés en el byte alto
+fn color(r: float, g: float, b: float, a: float) i32 = {
+    let alto = 255 - a_byte(a)
+    i32((if alto > 127 { alto - 256 } else { alto }) * 16777216 + a_byte(r) * 65536 + a_byte(g) * 256 + a_byte(b))
+}
+
+// ------------------------------------------------ el archivo: una línea de JSON y los píxeles
+
+private const marca: string = "horneado 1"
+
+fn escribir(h: Horneado) []u8 = {
+    let cabeza: json.Json = json.Obj([
+        "marca": json.Str(marca), "firma": json.Str(h.firma), "ancho": json.Num(float(h.ancho)), "alto": json.Num(float(h.alto)),
+        "lugares": json.Obj(fold(keys(h.lugares), [:], (m, k) => {
+            let l = h.lugares[k] else t.Vec4(0.0, 0.0, 0.0, 0.0)
+            m with [k: json.numbers([l.x, l.y, l.z, l.w])]
+        })),
+        "canales": json.Obj(fold(keys(h.canales), [:], (m, k) => m with [k: json.Num(float(h.canales[k] else -1))]))
+    ])
+    let cuerpo: []u8 = range(len(h.px) * 4) |> map(i => u8(band(shr(int(h.px[i / 4]), i % 4 * 8), 255)))
+    bytes(json.format(cabeza) + "\n") + cuerpo
+}
+
+private fn fin_de_linea(b: []u8, i: int) int = if i >= len(b) or int(b[i]) == 10 { i } else { fin_de_linea(b, i + 1) }
+
+private fn numero(j: json.Json, i: int) float = json.as_num(json.at(j, i) else json.Null) else 0.0
+
+fn leer(b: []u8) !Horneado = {
+    let n = fin_de_linea(b, 0)
+    let j = try json.parse(try from_bytes(b[:n]))
+    let ancho = try json.get_int(j, "ancho")
+    let alto = try json.get_int(j, "alto")
+    if (json.get_str(j, "marca") else "") != marca { error("lo hizo otra versión del visor: hay que hornear de nuevo") }
+    else if ancho < 1 or alto < 1 or len(b) - n - 1 != ancho * alto * 4 { error("el archivo está cortado: hay que hornear de nuevo") } else {
+        let ls = try json.get(j, "lugares")
+        let cs = try json.get(j, "canales")
+        let nulo: json.Json = json.Null
+        let lugares: [string: t.Vec4[float]] = fold(json.keys(ls), [:], (m, k) => {
+            let v = json.get(ls, k) else nulo
+            m with [k: t.Vec4(numero(v, 0), numero(v, 1), numero(v, 2), numero(v, 3))]
+        })
+        let canales: [string: int] = fold(json.keys(cs), [:], (m, k) => m with [k: json.get_int(cs, k) else -1])
+        Horneado(try json.get_str(j, "firma"), ancho, alto, lugares, canales, range(ancho * alto) |> map(i => {
+            let o = n + 1 + i * 4
+            let a = int(b[o + 3])
+            i32((if a > 127 { a - 256 } else { a }) * 16777216 + int(b[o + 2]) * 65536 + int(b[o + 1]) * 256 + int(b[o]))
+        }))
+    }
+}
