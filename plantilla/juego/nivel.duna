@@ -1,5 +1,6 @@
 use "../motor/graphics/recursos.duna"
 use "../motor/graphics/modelos.duna"
+use "../motor/graphics/esqueleto.duna"
 use "../motor/ecs/ecs.duna"
 use "../motor/fisica/fisica.duna"
 use "../motor/datos/datos.duna"
@@ -26,17 +27,19 @@ write objetos.Conocidos, objetos.Descritos
 // Une el contenido (datos/) con el motor: datos/ usa los tipos del motor, y el motor no conoce datos/
 process cargar_nivel
 on     when(recursos.Listo and objetos.Leidos)
-read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Modelos, Args
+read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Modelos, recursos.Animaciones, Args
 update recursos.Materiales
-write  recursos.LuzHorneada, recursos.Lugares, ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+write  recursos.LuzHorneada, recursos.Lugares, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
 = {
     let es = objetos.Errores + datos.errores_bases(objetos.Bases, keys(recursos.Mallas), keys(materiales.todos), keys(recursos.Modelos))
+        + datos.errores_animaciones(objetos.Bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).clips)]))
     if len(es) > 0 { error(join(es, "\n")) }
     let celda = try celdas.leer(try read_file(program_path("datos/referencias/{escena(Args)}.json")), 960.0 / 540.0)
     let i = try datos.instanciar(celda, objetos.Bases)
     recursos.Materiales = modelos.unir(recursos.Materiales, materiales.todos)
     ecs.Transforms = i.transforms
     ecs.Visibles = i.visibles
+    ecs.Animados = i.animados
     ecs.Camaras = i.camaras
     ecs.Miembros = i.miembros
     // sin luz horneada, o si es de cuando la escena era otra, queda la de tiempo real

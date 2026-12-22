@@ -6,11 +6,11 @@ use "datos.duna"
 
 fn bases() [string: datos.Base] = [
     "caja": datos.Base([datos.Dibujo("cubo", "rojo")]),
-    "camara": datos.Base([datos.Ojo(1.0)]),
-    "farol": datos.Base([datos.Dibujo("cubo", "rojo"), datos.Ojo(2.0)]),
+    "camara": datos.Base([datos.sistema("camara", ["fov": 60.0])]),
+    "farol": datos.Base([datos.Dibujo("cubo", "rojo"), datos.sistema("camara", ["fov": 60.0])]),
 ]
 
-fn en(base: string, x: float) datos.Referencia = datos.Referencia(base, ecs.en(t.Vec3(x, 0.0, 0.0)))
+fn en(base: string, x: float) datos.Referencia = datos.en(base, ecs.en(t.Vec3(x, 0.0, 0.0)))
 
 fn celda(refs: [string: datos.Referencia]) datos.Celda =
     datos.Celda(refs, "ojo", ecs.Ambiente(t.Vec3(0.0, 1.0, 0.0), i32(0), 1.0, g.despejado, -1.0, 0.0))
@@ -40,11 +40,11 @@ test "una base puede tener varias partes" {
     assert(len(i.camaras) == 1)
 }
 
-test "Solido y Movil llegan a la física" {
+test "el choque y la masa llegan a la física" {
     let forma = fisica.solido(fisica.Esfera(1.0))
     let bs = bases() with [
         "roca": datos.Base([datos.Solido(forma)]),
-        "pelota": datos.Base([datos.Solido(forma), datos.Movil(fisica.cuerpo(2.0))]),
+        "pelota": datos.Base([datos.Solido(forma), datos.sistema("fisica", ["masa": 2.0])]),
     ]
     // a = 0, b = 1, ojo = 2
     let i = datos.instanciar(celda(["ojo": en("camara", 0.0), "a": en("roca", 0.0), "b": en("pelota", 0.0)]), bs) else datos.Instancia()
@@ -60,13 +60,30 @@ test "una referencia a una base que no existe" {
     assert(m == "referencia x: no existe la base barril")
 }
 
-test "la cámara tiene que existir y tener Ojo" {
+test "la cámara tiene que existir y estar en su sistema" {
     assert(datos.errores_celda(celda(["a": en("caja", 0.0)]), bases()) == ["celda: no existe la referencia ojo, que es su cámara"])
-    assert(datos.errores_celda(celda(["ojo": en("caja", 0.0)]), bases()) == ["celda: la cámara ojo usa la base caja, que no tiene Ojo"])
+    assert(datos.errores_celda(celda(["ojo": en("caja", 0.0)]), bases()) == ["celda: la cámara ojo usa la base caja, que no está en el sistema camara"])
 }
 
 test "una base con malla y material que no existen" {
     assert(len(datos.errores_bases(bases(), ["cubo"], ["rojo"], [])) == 0)
     let malas = ["caja": datos.Base([datos.Dibujo("esfera", "oro")])]
     assert(datos.errores_bases(malas, ["cubo"], ["rojo"], []) == ["base caja: no existe la malla esfera", "base caja: no existe el material oro"])
+}
+
+test "una referencia cambia solo los valores que dice, y solo en ella" {
+    let bs = bases() with ["farol": datos.Base([datos.sistema("luz", ["alcance": 5.0, "rojo": 1.0, "fuerza": 2.0]), datos.sistema("gira", ["velocidad": 1.0])])]
+    let otra = datos.Referencia("farol", ecs.sin_transform, ["luz": ["alcance": 12.0]])
+    // a = 0, b = 1, ojo = 2
+    let i = try datos.instanciar(celda(["a": otra, "b": en("farol", 0.0), "ojo": en("camara", 0.0)]), bs)
+    assert((try i.luces[0]).alcance == 12.0 and (try i.luces[1]).alcance == 5.0)
+    assert((try i.luces[0]).color == (try i.luces[1]).color)
+    let mal = datos.Referencia("farol", ecs.sin_transform, ["luz": ["largo": 1.0], "fisica": ["masa": 1.0]])
+    let es = datos.errores_celda(celda(["a": mal, "ojo": en("camara", 0.0)]), bs)
+    assert(es == ["referencia a: farol no está en el sistema fisica", "referencia a: el sistema luz no tiene largo; tiene alcance, fuerza, rojo"])
+}
+
+test "un personaje sin choque o sin física se avisa" {
+    let b = datos.Base([datos.sistema("personaje", [:]), datos.sistema("fisica", [:])])
+    assert(len(datos.errores_bases(["yo": b], [], [], [])) == 1)
 }

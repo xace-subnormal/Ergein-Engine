@@ -15,10 +15,14 @@ type Malla {
     uvs2: []t.Vec2[float]
     lado: t.Vec2[float]
     densidad: float
+    // en una malla que se anima: qué cuatro huesos mueven cada vértice, y cuánto cada uno
+    huesos: []t.Vec4[float]
+    pesos: []t.Vec4[float]
 }
 
 const layout: []int = [3, 3, 2, 3, 2]
 const por_vertice: int = 13
+const layout_huesos: []int = [3, 3, 2, 3, 2, 4, 4]
 
 private fn revisar_lista(nombre: string, cuantos: int, n: int) !int = if cuantos != 0 and cuantos != n {error("hay {cuantos} {nombre} para {n} vértices")} else {cuantos}
 
@@ -28,6 +32,8 @@ fn validar(m: Malla) !Malla = {
     try revisar_lista("uvs", len(m.uvs), n)
     try revisar_lista("colores", len(m.colores,), n)
     try revisar_lista("uvs2", len(m.uvs2), n)
+    try revisar_lista("huesos", len(m.huesos), n)
+    try revisar_lista("pesos", len(m.pesos), len(m.huesos))
     let k = if len(m.indices) == 0 {n} else {len(m.indices)}
     if n == 0 {error("la malla no tiene vértices")}
     else if k % 3 !=0 {error("{k} no alcanza para triángulos enteros")}
@@ -58,15 +64,21 @@ private fn componente(m: Malla, i: int, k: int) float = {
         9 => c.y
         10 => c.z
         11 => w.x
-        else => w.y
+        12 => w.y
+        else => {
+            let h = if k < 17 { m.huesos[i] } else { m.pesos[i] }
+            [h.x, h.y, h.z, h.w][(k - 13) % 4]
+        }
     }
 }
 
 fn to_gpu(m: Malla) !Mesh = {
     let v = try validar(m)
+    let con_huesos = len(v.huesos) > 0
+    let cada = if con_huesos { por_vertice + 8 } else { por_vertice }
     Mesh(
-        range(len(v.posiciones) * por_vertice) |> map(k => f32(componente(v, k / por_vertice, k % por_vertice))),
-        layout,
+        range(len(v.posiciones) * cada) |> map(k => f32(componente(v, k / cada, k % cada))),
+        if con_huesos { layout_huesos } else { layout },
         v.indices |> map(i => i32(i))
     )
 }
@@ -116,3 +128,30 @@ fn cuadro() Malla = Malla(
     normales: esquinas |> map(e => -v3.K),
     indices: patron
 )
+
+// Un muñeco de 1.8 m con el origen en los pies, para probar un personaje sin modelo: una
+// cápsula, y una punta que dice cuál es su frente (+z)
+fn persona() Malla = {
+    let lados = 16
+    let filas = 13
+    let radio = 0.3
+    let normal = range((filas + 1) * (lados + 1)) |> map(k => {
+        let a = float(k % (lados + 1)) * 2.0 * PI / float(lados)
+        // media esfera abajo y media arriba: las dos filas del medio son la cintura
+        let f = k / (lados + 1)
+        let b = (if f <= filas / 2 { float(f) / 6.0 - 1.0 } else { float(f - 7) / 6.0 }) * PI / 2.0
+        t.Vec3(cos(b) * sin(a), sin(b), cos(b) * cos(a))
+    })
+    let normales: []t.Vec3[float] = normal
+    let cuerpo = Malla(
+        posiciones: range(len(normales)) |> map(k => normales[k] * radio + v3.J * (if k / (lados + 1) <= filas / 2 { radio } else { 1.8 - radio })),
+        normales: normales,
+        uvs: normales |> map(n => t.Vec2(0.0, 0.0)),
+        indices: range(filas * lados * 6) |> map(k => {
+            let c = k / 6
+            let i = c / lados * (lados + 1) + c % lados
+            i + [0, 1, lados + 2, 0, lados + 2, lados + 1][k % 6]
+        }))
+    let c = cubo()
+    unir(cuerpo, c with { posiciones: c.posiciones |> map(p => t.Vec3(p.x * 0.12, p.y * 0.12 + 1.5, p.z * 0.25 + 0.3)) })
+}

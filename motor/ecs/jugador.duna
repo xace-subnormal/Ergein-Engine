@@ -1,0 +1,53 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../fisica/personaje.duna"
+use "ecs.duna"
+use lists
+
+// El sistema "jugador": el ratón mira y el teclado mueve a ese personaje.
+//   w a s d   caminar      shift   correr      espacio   saltar
+
+// vuelta: hacia dónde se mira, en radianes alrededor de y; baja: cuánto hacia abajo
+type Mirada { vuelta: float, baja: float }
+
+arena Jugador {
+    data Mira: Mirada = Mirada(0.0, 0.25)
+    data Quien: int = -1
+}
+
+private const tope: float = 1.45
+
+fn frente(m: Mirada) t.Vec3[float] = t.Vec3(sin(m.vuelta), 0.0, cos(m.vuelta))
+
+fn girar(m: Mirada, dx: float, dy: float) Mirada = Mirada(m.vuelta + dx, min(max(m.baja + dy, -tope), tope))
+
+private fn tecla(ks: []string, mas: string, menos: string) float =
+    (if lists.has(ks, mas) { 1.0 } else { 0.0 }) - (if lists.has(ks, menos) { 1.0 } else { 0.0 })
+
+fn intencion(m: Mirada, ks: []string, corre: float) personaje.Intencion = {
+    let f = frente(m)
+    let derecha = v3.cross(v3.J, f)
+    let hacia = v3.normalize_or_zero(f * tecla(ks, "w", "s") + derecha * tecla(ks, "d", "a"))
+    personaje.Intencion(hacia * (if lists.has(ks, "shift") { corre } else { 1.0 }), lists.has(ks, "space"), v3.ZERO)
+}
+
+process controlar
+    on     changed(Frame)
+    read   Frame, Mouse, Keys, ecs.Miembros
+    update Mira, Quien, personaje.Quiere
+= {
+    let ms = ecs.miembros(ecs.Miembros, "jugador")
+    if len(ms) > 0 {
+        let id = keys(ms)[0]
+        let v = ms[id] else ecs.Valores([:])
+        if Quien != id {
+            Quien = id
+            capture_mouse(true)
+        }
+        let k = 0.003 * ecs.valor(v, "sensibilidad")
+        let m = girar(Mira, Mouse.dx * k, Mouse.dy * k)
+        if m != Mira { Mira = m }
+        personaje.Quiere = personaje.Quiere with [id: intencion(m, Keys, ecs.valor(v, "corre"))]
+    }
+}

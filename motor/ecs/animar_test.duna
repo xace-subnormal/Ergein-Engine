@@ -1,0 +1,29 @@
+use "../fisica/personaje.duna"
+use "ecs.duna"
+use "animar.duna"
+
+const hay: ecs.Papeles = ecs.Papeles(["quieto": "Idle", "camina": "Walk", "corre": "Run", "salta": "Jump"])
+const suelo: personaje.Estado = personaje.Estado(true, 0.0, false, 0.0)
+
+test "el papel sale de cómo se mueve" {
+    assert(animar.papel_de(suelo, 0.0, hay) == "quieto" and animar.papel_de(suelo, 1.0, hay) == "camina" and animar.papel_de(suelo, 1.8, hay) == "corre")
+    let aire = personaje.Estado(false, 0.5, true, 0.0)
+    assert(animar.papel_de(aire, 1.0, hay) == "salta")
+    // sin las otras, camina
+    let pocas = ecs.Papeles(["camina": "Walk"])
+    assert(animar.papel_de(aire, 1.8, pocas) == "camina")
+}
+
+test "al cambiar de papel se funden, y de caminar a correr sigue el paso" {
+    let m = animar.Marcha("camina", 0.5, "camina", 0.0, 1.0)
+    let r = animar.avanzar(m, "corre", 2.0, 1.0, true, 1.0, 0.0)
+    assert(r.papel == "corre" and r.x == 1.0 and r.antes == "camina" and r.x_antes == 0.5 and r.mezcla == 0.0)
+    assert(animar.avanzar(r, "corre", 2.0, 2.0, true, 1.0, 0.5).mezcla == 1.0)
+    assert(animar.avanzar(m, "quieto", 2.0, 1.0, true, 1.0, 0.0).x == 0.0)
+}
+
+test "una repite y la otra queda en el final" {
+    let m = animar.Marcha("salta", 0.9, "quieto", 0.0, 1.0)
+    assert(abs(animar.avanzar(m, "salta", 1.0, 1.0, true, 1.0, 0.3).x - 0.2) < 0.000001)
+    assert(animar.avanzar(m, "salta", 1.0, 1.0, false, 1.0, 0.3).x == 1.0)
+}

@@ -4,19 +4,23 @@ use "../avmath/m3.duna"
 use "../avmath/m4.duna"
 use "../avmath/q.duna"
 use "mesh.duna"
+use "esqueleto.duna"
 use base64
 use json
+use lists
 
 // Lee modelos glTF 2.0 (.glb o .gltf) y los deja en los tipos del motor. Todo es puro:
-// quien llama lee los archivos. El modelo sale quieto, en su pose de reposo y en una
-// malla por material: los nodos y el esqueleto ya vienen aplicados a los vértices.
+// quien llama lee los archivos. El modelo sale en su pose de reposo y en una malla por
+// material: los nodos y el esqueleto ya vienen aplicados a los vértices. Si trae animaciones,
+// sale también su esqueleto, y otra copia de cada malla sin aplicarle nada.
 //
 // La lectura de accesores y contenedores está adaptada de gltf, de duna-engine v0.1.0
 // (https://github.com/xace-subnormal/duna-engine).
 // Copyright 2026 xace-subnormal and the Duna contributors. Licencia Apache-2.0.
-// Cambios: tipos propios, sin animaciones, nodos horneados, nombres en español.
+// Cambios: tipos propios, nodos horneados, nombres en español.
 
-type Pieza { malla: mesh.Malla, material: int }
+// viva: la que mueven los huesos; vacía si el modelo no tiene animaciones
+type Pieza { malla: mesh.Malla, material: int, viva: mesh.Malla }
 
 // textura y brillo (la textura de la emisión): posiciones en Modelo.texturas, o -1.
 // Los colores están en sRGB, como los de un material escrito a mano
@@ -39,7 +43,7 @@ type Material {
 // Los bytes de la imagen, sin decodificar
 type Textura { nombre: string, bytes: []u8, suave: bool }
 
-type Modelo { piezas: []Pieza, materiales: []Material, texturas: []Textura }
+type Modelo { piezas: []Pieza, materiales: []Material, texturas: []Textura, esqueleto: esqueleto.Esqueleto }
 
 private const comun: Material = Material(t.Vec4(1.0, 1.0, 1.0, 1.0), -1, v3.ZERO, -1, 0.0, false, false, 0.0, 0.8, -1, false, -1, 1.0)
 
@@ -220,16 +224,71 @@ private fn subir(ms: []t.Mat4[float], padres: []int, i: int, abajo: t.Mat4[float
     else { subir(ms, padres, padres[i], m, pasos + 1) }
 }
 
-private fn mundos(j: json.Json) ![](t.Mat4[float], int) = {
+private fn padres_de(j: json.Json) ![]int = {
     let ns = items(j, "nodes")
     let n = len(ns)
     let pares = fold(range(n), [], (acc, i) => acc + (hijos(ns[i]) |> map(c => (c, i))))
     if (pares |> filter(p => p.0 < 0 or p.0 >= n) |> count) > 0 { error("un nodo tiene un hijo que no existe") } else {
         let sueltos: []int = range(n) |> map(i => -1)
-        let padres = fold(pares, sueltos, (acc, p) => acc with [p.0: p.1])
-        let ms = ns |> map(x => propia(x))
-        range(n) |> map(i => try subir(ms, padres, i, m4.I, 0))
+        fold(pares, sueltos, (acc, p) => acc with [p.0: p.1])
     }
+}
+
+private fn mundos(j: json.Json) ![](t.Mat4[float], int) = {
+    let padres = try padres_de(j)
+    let ms = items(j, "nodes") |> map(x => propia(x))
+    range(len(ms)) |> map(i => try subir(ms, padres, i, m4.I, 0))
+}
+
+// ------------------------------------------------ animaciones
+
+private fn nodo(n: json.Json, padre: int) esqueleto.Nodo = {
+    let p = numeros(n, "translation")
+    let r = numeros(n, "rotation")
+    let s = numeros(n, "scale")
+    esqueleto.Nodo(padre,
+        if len(p) == 3 { t.Vec3(p[0], p[1], p[2]) } else { v3.ZERO },
+        if len(r) == 4 { q.normalize(t.Quat(t.Vec3(r[0], r[1], r[2]), r[3])) } else { q.I },
+        if len(s) == 3 { t.Vec3(s[0], s[1], s[2]) } else { v3.ONE },
+        len(numeros(n, "matrix")) == 16, propia(n))
+}
+
+private fn canal(d: Doc, muestras: []json.Json, c: json.Json, nodos: int) !esqueleto.Canal = {
+    let a = objeto(c, "target")
+    let k = entero(c, "sampler", -1)
+    let i = entero(a, "node", -1)
+    let que = match texto(a, "path") { "translation" => 0, "rotation" => 1, "scale" => 2, else => -1 }
+    if k < 0 or k >= len(muestras) or i >= nodos { error("una animación mueve algo que no existe") } else {
+        let modo = match texto(muestras[k], "interpolation") { "STEP" => 1, "CUBICSPLINE" => 2, else => 0 }
+        let (ts, _) = try accesor(d, entero(muestras[k], "input", -1))
+        let (vs, _) = try accesor(d, entero(muestras[k], "output", -1))
+        let hacen_falta = len(ts) * (if que == 1 { 4 } else { 3 }) * (if modo == 2 { 3 } else { 1 })
+        if que >= 0 and (len(ts) == 0 or len(vs) < hacen_falta) { error("a una animación le faltan datos") }
+        else { esqueleto.Canal(i, que, modo, ts, vs) }
+    }
+}
+
+private fn animacion(d: Doc, a: json.Json, nodos: int) !esqueleto.Animacion = {
+    let muestras = items(a, "samplers")
+    // sin nodo, o si cambia la forma de la cara (weights), no se usa
+    let cs = items(a, "channels") |> map(c => try canal(d, muestras, c, nodos)) |> filter(c => c.nodo >= 0 and c.que >= 0)
+    let canales: []esqueleto.Canal = cs
+    esqueleto.Animacion(fold(canales, 0.0, (m, c) => max(m, c.tiempos[len(c.tiempos) - 1])), canales)
+}
+
+private fn hondura(padres: []int, i: int, n: int) int = if padres[i] < 0 { n } else { hondura(padres, padres[i], n + 1) }
+
+// Los huesos de cada esqueleto, uno tras otro, y después los nodos con malla y sin esqueleto,
+// que se mueven enteros
+private fn huesos_vivos(d: Doc, sueltos: []int) ![]esqueleto.Hueso = {
+    let nada: []esqueleto.Hueso = []
+    let de_pieles = items(d.j, "skins") |> map(k => {
+        let js = items(k, "joints") |> map(x => json.as_int(x) else 0)
+        let sin: []float = []
+        let inv = if json.has(k, "inverseBindMatrices") { (try accesor(d, entero(k, "inverseBindMatrices", 0))).0 } else { sin }
+        range(len(js)) |> map(i => esqueleto.Hueso(js[i], if len(inv) < (i + 1) * 16 { m4.I } else { m4_de(inv, i * 16) }))
+    })
+    fold(de_pieles, nada, (acc, hs) => acc + hs) + (sueltos |> map(i => esqueleto.Hueso(i, m4.I)))
 }
 
 // ------------------------------------------------ mallas
@@ -276,7 +335,14 @@ private fn mezcla_de(hs: []t.Mat4[float], js: []float, ws: []float, i: int) t.Ma
     }
 }
 
-private fn primitiva(d: Doc, p: json.Json, mundo: t.Mat4[float], hs: []t.Mat4[float]) !mesh.Malla = {
+// Que sumen 1; sin ninguno, vale el primer hueso
+private fn pesos_de(ws: []float, i: int, con_huesos: bool) t.Vec4[float] = {
+    let total = if con_huesos { ws[i * 4] + ws[i * 4 + 1] + ws[i * 4 + 2] + ws[i * 4 + 3] } else { 0.0 }
+    if total <= 0.0 { t.Vec4(1.0, 0.0, 0.0, 0.0) } else { t.Vec4(ws[i * 4], ws[i * 4 + 1], ws[i * 4 + 2], ws[i * 4 + 3]) / total }
+}
+
+// viva: los vértices como vienen, con sus huesos contados desde ese; -1: ya puestos en su lugar
+private fn primitiva(d: Doc, p: json.Json, mundo: t.Mat4[float], hs: []t.Mat4[float], viva: int) !mesh.Malla = {
     let attrs = try json.get(p, "attributes")
     let (pos, _) = try atributo(d, attrs, "POSITION")
     let (nor, _) = try atributo(d, attrs, "NORMAL")
@@ -296,25 +362,32 @@ private fn primitiva(d: Doc, p: json.Json, mundo: t.Mat4[float], hs: []t.Mat4[fl
         // un reflejo, el de x o el de una escala negativa, da vuelta los triángulos
         let al_reves = m3.det(m4.to_m3(mundo)) >= 0.0 or con_huesos
         let orden = if al_reves { range(len(tris)) |> map(k => tris[k / 3 * 3 + [0, 2, 1][k % 3]]) } else { tris }
-        let matriz_de = (range(if con_huesos { n } else { 0 })) |> map(i => mezcla_de(hs, js, ws, i))
-        let ps = range(n) |> map(i => reflejar(m4.transform_point(if con_huesos { matriz_de[i] } else { mundo }, en3(pos, i))))
+        let aplica = con_huesos and viva < 0
+        let lugar = if viva < 0 { mundo } else { m4.I }
+        let matriz_de = (range(if aplica { n } else { 0 })) |> map(i => mezcla_de(hs, js, ws, i))
+        let ps = range(n) |> map(i => reflejar(m4.transform_point(if aplica { matriz_de[i] } else { lugar }, en3(pos, i))))
         // sin normales, cada cara lleva la suya y no comparte vértices
         let planas = len(nor) < n * 3
         let src = if planas { orden } else { range(n) |> map(i => i) }
-        let nm = m3.normal_matrix(m4.to_m3(mundo))
+        let nm = m3.normal_matrix(m4.to_m3(lugar))
+        let desde = float(viva)
         mesh.Malla(
             posiciones: src |> map(i => ps[i]),
             normales: range(len(src)) |> map(k => if planas {
                 let a = ps[src[k / 3 * 3]]
                 v3.normalize_or_zero(v3.cross(ps[src[k / 3 * 3 + 1]] - a, ps[src[k / 3 * 3 + 2]] - a))
             } else {
-                let m = if con_huesos { m3.normal_matrix(m4.to_m3(matriz_de[src[k]])) } else { nm }
+                let m = if aplica { m3.normal_matrix(m4.to_m3(matriz_de[src[k]])) } else { nm }
                 v3.normalize_or_zero(reflejar(m3.apply(m, en3(nor, src[k]))))
             }),
             uvs: src |> map(i => if len(uv) < (i + 1) * 2 { t.Vec2(0.0, 0.0) } else { t.Vec2(uv[i * 2], uv[i * 2 + 1]) }),
             uvs2: (if len(uv2) < n * 2 { [] } else { src }) |> map(i => t.Vec2(uv2[i * 2], uv2[i * 2 + 1])),
             colores: src |> map(i => if cn < 3 or len(col) < (i + 1) * cn { v3.ONE } else { srgb3(t.Vec3(col[i * cn], col[i * cn + 1], col[i * cn + 2])) }),
-            indices: if planas { range(len(src)) |> map(k => k) } else { orden })
+            indices: if planas { range(len(src)) |> map(k => k) } else { orden },
+            huesos: (if viva < 0 { [] } else { src }) |> map(i => if con_huesos {
+                t.Vec4(js[i * 4] + desde, js[i * 4 + 1] + desde, js[i * 4 + 2] + desde, js[i * 4 + 3] + desde)
+            } else { t.Vec4(desde, 0.0, 0.0, 0.0) }),
+            pesos: (if viva < 0 { [] } else { src }) |> map(i => pesos_de(ws, i, con_huesos)))
     }
 }
 
@@ -372,6 +445,8 @@ private fn juntar(ms: []mesh.Malla) mesh.Malla = {
         uvs: fold(ms, [], (a, m) => a + m.uvs),
         colores: fold(ms, [], (a, m) => a + m.colores),
         uvs2: if (ms |> filter(m => len(m.uvs2) == 0) |> count) > 0 { [] } else { fold(ms, [], (a, m) => a + m.uvs2) },
+        huesos: fold(ms, [], (a, m) => a + m.huesos),
+        pesos: fold(ms, [], (a, m) => a + m.pesos),
         indices: fold(range(len(ms)), [], (a, k) => a + (ms[k].indices |> map(i => i + desde[k]))))
 }
 
@@ -395,9 +470,27 @@ fn leer(src: []u8, otros: [](string, []u8)) !Modelo = {
             k >= 0 and k < len(mallas) and (raices |> filter(r => r == ms[i].1) |> count) > 0
         })
         let sueltas = fold(visibles, [], (acc, i) => acc + (items(mallas[entero(ns[i], "mesh", 0)], "primitives") |> map(p => (i, p))))
-        let armadas = sueltas |> map(x => Pieza(
-            try primitiva(d, x.1, ms[x.0].0, try huesos(d, entero(ns[x.0], "skin", -1), ms)),
-            entero(x.1, "material", -1)))
+        let animadas = items(j, "animations")
+        let sin_piel = visibles |> filter(i => entero(ns[i], "skin", -1) < 0)
+        // en qué hueso empieza cada esqueleto; el último número es donde empiezan los sueltos
+        let desde = fold(items(j, "skins"), [0], (acc, k) => acc + [acc[len(acc) - 1] + len(items(k, "joints"))])
+        let armadas = sueltas |> map(x => {
+            let piel = entero(ns[x.0], "skin", -1)
+            let hs = try huesos(d, piel, ms)
+            let primero = if piel >= 0 { desde[piel] } else { desde[len(desde) - 1] + lists.index_of(sin_piel, x.0) }
+            Pieza(try primitiva(d, x.1, ms[x.0].0, hs, -1), entero(x.1, "material", -1),
+                if len(animadas) == 0 { mesh.Malla() } else { try primitiva(d, x.1, ms[x.0].0, hs, primero) })
+        })
+        let padres = try padres_de(j)
+        let quieto = esqueleto.Esqueleto([], [], [], [:])
+        let esq = if len(animadas) == 0 { quieto } else {
+            let as_ = animadas |> map(a => try animacion(d, a, len(ns)))
+            esqueleto.Esqueleto(
+                range(len(ns)) |> map(i => nodo(ns[i], padres[i])),
+                sort_by(range(len(ns)), i => hondura(padres, i, 0)),
+                try huesos_vivos(d, sin_piel),
+                fold(range(len(as_)), [:], (m, i) => m with [(if texto(animadas[i], "name") == "" { "animacion_{i + 1}" } else { texto(animadas[i], "name") }): as_[i]]))
+        }
         let mats = items(j, "materials") |> map(m => material(m))
         if len(armadas) == 0 { error("no tiene ninguna malla") }
         else if (armadas |> filter(p => p.material >= len(mats)) |> count) > 0 { error("una malla usa un material que no existe") }
@@ -405,9 +498,10 @@ fn leer(src: []u8, otros: [](string, []u8)) !Modelo = {
             // el último material es el de las mallas que no traen ninguno
             let con_material = armadas |> map(p => if p.material < 0 { p with { material: len(mats) } } else { p })
             Modelo(
-                group_by(con_material, p => p.material) |> map(g => Pieza(juntar(g.value |> map(p => p.malla)), g.key)),
+                group_by(con_material, p => p.material) |> map(g => Pieza(juntar(g.value |> map(p => p.malla)), g.key, juntar(g.value |> map(p => p.viva)))),
                 mats + [comun],
-                items(j, "textures") |> map(x => try textura(d, x, otros)))
+                items(j, "textures") |> map(x => try textura(d, x, otros)),
+                esq)
         }
     }
 }

@@ -107,7 +107,7 @@ fn fila(is: []Item, vs: []Vel, ms: []Masa, x: Choque) Fila = {
         m1: masa_efectiva(ms[c.a], ms[c.b], ra, rb, t1),
         m2: masa_efectiva(ms[c.a], ms[c.b], ra, rb, t2),
         meta: if vn < -vel_rebote { -rebote * vn } else { 0.0 },
-        friccion: sqrt(x.fa.friccion * x.fb.friccion),
+        friccion: if a.cuerpo.sin_roce or b.cuerpo.sin_roce { 0.0 } else { sqrt(x.fa.friccion * x.fb.friccion) },
         hondo: c.hondo)
 }
 
@@ -226,7 +226,7 @@ fn subpaso(is: []Item, antes: []fisica.Impulso, gravedad: t.Vec3[float], h: floa
     let de_sensor = todos |> filter(x => x.fa.sensor or x.fb.sensor)
     let choques = todos |> filter(x => not x.fa.sensor and not x.fb.sensor)
     let ms = is |> map(i => masa(i))
-    let vs = is |> map(i => Vel(if movible(i) { i.cuerpo.vel + gravedad * h } else { i.cuerpo.vel }, i.cuerpo.giro))
+    let vs = is |> map(i => Vel(if movible(i) and not i.cuerpo.sin_peso { i.cuerpo.vel + gravedad * h } else { i.cuerpo.vel }, i.cuerpo.giro))
     let fs = choques |> map(x => fila(is, vs, ms, x))
     let nuevas = resolver(fs, ms, vs, previos(fs, is, antes))
     let extra = separar(fs, ms, h)

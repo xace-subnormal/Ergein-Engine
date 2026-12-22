@@ -37,6 +37,7 @@
 //   1, 2, 3         mover su centro, inclinarla o cambiar sus medidas
 //   f               cambiar de clase: caja, esfera, cápsula
 //   g               ajustarla al tamaño del modelo, sin inclinación
+//   v               ver las animaciones de su modelo, una por una; arriba sale cómo se llaman
 //   backspace       volver a la escena
 use "motor/avmath/types.duna" as t
 use "motor/avmath/v3.duna"
@@ -57,6 +58,7 @@ use "motor/datos/estaticos.duna"
 use "motor/graphics/hora.duna" as horas
 use "motor/graphics/horneado.duna"
 use "motor/graphics/hornear.duna"
+use "motor/graphics/esqueleto.duna"
 use "motor/fisica/fisica.duna"
 use "juego/sistemas.duna"
 use "juego/bases.duna" as descritos
@@ -76,7 +78,7 @@ const nombres_eje: []string = ["x", "y", "z"]
 type Entrada { eje: int, texto: string }
 
 // Lo que el teclado pide; n distingue un pedido del siguiente
-type Pedido { Nada, Poner(modo: gizmo.Modo, eje: int, valor: float), Siguiente, Deshacer, Abrir, Volver, Formar, Ajustar, Otra, Agregar, Quitar, Colocar, Salir }
+type Pedido { Nada, Poner(modo: gizmo.Modo, eje: int, valor: float), Siguiente, Deshacer, Abrir, Volver, Formar, Ajustar, Otra, Agregar, Quitar, Colocar, Salir, Animar }
 type Orden { n: int, que: Pedido }
 
 // Con qué chocaba un objeto antes de un cambio, y cuál de sus formas estaba elegida
@@ -115,8 +117,9 @@ arena Visor {
     data Previos: []Antes = []              // para deshacer en los objetos
     data Forma: int = 0                     // la elegida, de las del objeto abierto
     data VerChoques: bool = false
+    data Clip: int = -1                     // qué animación del objeto abierto se ve, o -1
     // lo que se está por colocar; sin base, nada
-    data Paleta: datos.Referencia = datos.Referencia("", ecs.sin_transform)
+    data Paleta: datos.Referencia = datos.en("", ecs.sin_transform)
     data Nota: string = ""                  // la respuesta a la última tecla
     data Hud: []string = []
     data PedidosHorno: int = 0
@@ -138,7 +141,7 @@ fn revisar(texto: string, bases: [string: datos.Base]) !datos.Celda = {
 }
 
 fn lugar_de(c: datos.Celda, nombre: string) ecs.Transform =
-    (c.refs[nombre] else datos.Referencia("", ecs.sin_transform)).lugar
+    (c.refs[nombre] else datos.en("", ecs.sin_transform)).lugar
 
 fn con_lugar(c: datos.Celda, nombre: string, tr: ecs.Transform) datos.Celda = match c.refs[nombre] {
     error(_) => c
@@ -155,7 +158,7 @@ fn valor_de(tr: ecs.Transform, m: gizmo.Modo) t.Vec3[float] = match m {
 }
 
 // Un objeto solo, en el origen, como si fuera una escena
-fn de_objeto(c: datos.Celda, nombre: string) datos.Celda = datos.Celda([nombre: datos.Referencia(nombre, ecs.sin_transform)], "", c.entorno)
+fn de_objeto(c: datos.Celda, nombre: string) datos.Celda = datos.Celda([nombre: datos.en(nombre, ecs.sin_transform)], "", c.entorno)
 
 fn choques_en(bases: [string: datos.Base], nombre: string) []fisica.Colisionador = objetos.choques_de(bases[nombre] else datos.Base())
 
@@ -175,6 +178,22 @@ fn con_choques(bases: [string: datos.Base], nombre: string, cs: []fisica.Colisio
 fn con_choque(bases: [string: datos.Base], nombre: string, forma: int, c: fisica.Colisionador) [string: datos.Base] = {
     let cs = choques_en(bases, nombre)
     con_choques(bases, nombre, if forma >= len(cs) { cs + [c] } else { cs with [forma: c] })
+}
+
+fn modelo_de(b: datos.Base) string = fold(b.partes, "", (m, p) => match p { Modelo(n) => n, else => m })
+
+fn clips_de(es: [string: esqueleto.Poses], bases: [string: datos.Base], nombre: string) []string =
+    keys((es[modelo_de(bases[nombre] else datos.Base())] else esqueleto.Poses()).clips)
+
+// La pose de esa animación a los x segundos, repitiéndose
+fn pose_de(e: esqueleto.Poses, clip: int, x: float) []f32 = {
+    let ks = keys(e.clips)
+    let quieta: []f32 = []
+    if clip < 0 or clip >= len(ks) { quieta } else {
+        let c = e.clips[ks[clip]] else esqueleto.Clip()
+        let k = f32(float(esqueleto.cuadro(c, if c.dura > 0.0 { x - floor(x / c.dura) * c.dura } else { 0.0 })))
+        [k, k, f32(1.0), f32(0.0)]
+    }
 }
 
 // Entre qué puntos está el objeto; sin modelo, un cubo de medio metro
@@ -206,7 +225,7 @@ fn volar(v: gizmo.Vista, m: MouseState, ks: []string, dt: float) gizmo.Vista = i
     gizmo.girar_vista(v with { pos: v.pos + d * vel }, m.dx * 0.004, -m.dy * 0.004)
 }
 
-fn renglones_objeto(bases: [string: datos.Base], nombre: string, textos: [string: string], forma: int, modo: gizmo.Modo, e: Entrada, aviso: string) []string = {
+fn renglones_objeto(bases: [string: datos.Base], nombre: string, textos: [string: string], clips: []string, clip: int, forma: int, modo: gizmo.Modo, e: Entrada, aviso: string) []string = {
     let ss = objetos.sistemas_de(bases[nombre] else datos.Base())
     let campo = match modo { Mover => "centro", Girar => "giro", Escalar => "medidas" }
     let cuantas = len(choques_en(bases, nombre))
@@ -218,9 +237,10 @@ fn renglones_objeto(bases: [string: datos.Base], nombre: string, textos: [string
                 "{campo}  x {fixed(p.x, 3)}  y {fixed(p.y, 3)}  z {fixed(p.z, 3)}"]
         }
     }
+    let anima = if len(clips) == 0 { [] } else if clip < 0 or clip >= len(clips) { ["tiene {len(clips)} animaciones: v para verlas"] } else { ["animación {clip + 1} de {len(clips)}: {clips[clip]}"] }
     let entrada = if e.eje < 0 { [] } else { ["{campo} {nombres_eje[e.eje]} = {e.texto}_"] }
     let malo = if aviso == "" { [] } else { lines(aviso) }
-    ["objeto {nombre}" + (if not contains(descritos.todos, nombre) { "" } else if contains(textos, nombre) { " (del código, con cambios en su archivo)" } else { " (del código)" }), "sistemas: " + (if len(ss) == 0 { "ninguno" } else { join(ss, ", ") })] + que + entrada + malo
+    ["objeto {nombre}" + (if not contains(descritos.todos, nombre) { "" } else if contains(textos, nombre) { " (del código, con cambios en su archivo)" } else { " (del código)" }), "sistemas: " + (if len(ss) == 0 { "ninguno" } else { join(ss, ", ") })] + que + anima + entrada + malo
 }
 
 fn renglones(c: datos.Celda, elegido: string, modo: gizmo.Modo, p: t.Vec3[float], e: Entrada, aviso: string) []string = {
@@ -228,11 +248,16 @@ fn renglones(c: datos.Celda, elegido: string, modo: gizmo.Modo, p: t.Vec3[float]
         ["{elegido} ({(c.refs[elegido] else datos.Referencia()).base})",
             "{campo_de(modo)}  x {fixed(p.x, 3)}  y {fixed(p.y, 3)}  z {fixed(p.z, 3)}"]
     }
+    let cambios = (c.refs[elegido] else datos.Referencia()).cambios
+    let suyos = keys(cambios) |> map(s => {
+        let v = cambios[s] else [:]
+        "solo en este: {s} " + join(keys(v) |> map(k => "{k} {v[k] else 0.0}"), ", ")
+    })
     let entrada = if e.eje < 0 { [] } else { ["{campo_de(modo)} {nombres_eje[e.eje]} = {e.texto}_"] }
     let malo = if aviso == "" { [] } else { lines(aviso) }
     let minutos = int(c.entorno.hora * 60.0 + 0.5) % 1440
     let cuando = if c.entorno.hora < 0.0 { [] } else { ["hora {minutos / 60}:" + (if minutos % 60 < 10 { "0" } else { "" }) + str(minutos % 60)] }
-    que + cuando + entrada + malo
+    que + suyos + cuando + entrada + malo
 }
 
 // ------------------------------------------------ procesos
@@ -270,6 +295,7 @@ update Tecleo, Pedida, Modo, VerChoques, PedidosHorno
         if Key == "r" { Pedida = Orden(Pedida.n + 1, Quitar) }
         if Key == "b" { PedidosHorno = PedidosHorno + 1 }
         if Key == "h" { VerChoques = not VerChoques }
+        if Key == "v" { Pedida = Orden(Pedida.n + 1, Animar) }
         if Key == "p" { Pedida = Orden(Pedida.n + 1, Colocar) }
         if Key == "esc" { Pedida = Orden(Pedida.n + 1, Salir) }
     } else {
@@ -289,9 +315,9 @@ update Tecleo, Pedida, Modo, VerChoques, PedidosHorno
 
 process editar
 on     changed(Frame)
-read   Frame, Mouse, Keys, Args, Pedida, Tecleo, Modo, recursos.Medidas, recursos.Modelos, cargar.Fallas, recursos.Mallas, recursos.Materiales, recursos.Listo, objetos.Errores, objetos.Bases, objetos.Version, objetos.Textos
+read   Frame, Mouse, Keys, Args, Pedida, Tecleo, Modo, recursos.Medidas, recursos.Modelos, recursos.Animaciones, cargar.Fallas, recursos.Mallas, recursos.Materiales, recursos.Listo, objetos.Errores, objetos.Bases, objetos.Version, objetos.Textos
 write  Manija
-update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Forma, Paleta, Nota, Texto, Celda, Aviso, Vista, Pivote, Orbita, Elegido, Faltan, Mano, Apretado, HoraAntes, Hechos, Atendida, Hud
+update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Forma, Clip, Paleta, Nota, Texto, Celda, Aviso, Vista, Pivote, Orbita, Elegido, Faltan, Mano, Apretado, HoraAntes, Hechos, Atendida, Hud
 = {
     var celda = Celda
     var aviso = Aviso
@@ -318,6 +344,7 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Forma, Paleta, N
     var abrir = ""
     if recursos.Listo and Frame.number % 15 == 0 {
         Faltan = datos.errores_bases(bases, keys(recursos.Mallas), keys(recursos.Materiales), keys(recursos.Modelos))
+            + datos.errores_animaciones(bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).clips)]))
     }
     if not Empezado and recursos.Listo {
         Empezado = true
@@ -354,17 +381,24 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Forma, Paleta, N
                     let ks = if abierto == "" and paleta.base == "" { keys(celda.refs) } else { keys(bases) }
                     let cual = if abierto != "" { abierto } else if paleta.base != "" { paleta.base } else { elegido }
                     let nuevo = if atras { anterior(ks, cual) } else { siguiente(ks, cual) }
-                    if abierto != "" { abrir = nuevo } else if paleta.base != "" { paleta = datos.Referencia(nuevo, ecs.sin_transform) } else { elegido = nuevo }
+                    if abierto != "" { abrir = nuevo } else if paleta.base != "" { paleta = datos.en(nuevo, ecs.sin_transform) } else { elegido = nuevo }
+                }
+            }
+            Animar => {
+                if abierto != "" {
+                    let n = len(clips_de(recursos.Animaciones, bases, abierto))
+                    Clip = if Clip + 1 >= n { -1 } else { Clip + 1 }
+                    if n == 0 { Nota = "su modelo no trae animaciones" }
                 }
             }
             Colocar => {
                 if abierto == "" and mano.eje < 0 and len(bases) > 0 {
                     // empieza por el objeto de lo elegido
-                    let base = (celda.refs[elegido] else datos.Referencia("", ecs.sin_transform)).base
-                    paleta = datos.Referencia(if paleta.base != "" { "" } else if contains(bases, base) { base } else { keys(bases)[0] }, ecs.sin_transform)
+                    let base = (celda.refs[elegido] else datos.en("", ecs.sin_transform)).base
+                    paleta = datos.en(if paleta.base != "" { "" } else if contains(bases, base) { base } else { keys(bases)[0] }, ecs.sin_transform)
                 }
             }
-            Salir => { if paleta.base != "" { paleta = datos.Referencia("", ecs.sin_transform) } else { exit() } }
+            Salir => { if paleta.base != "" { paleta = datos.en("", ecs.sin_transform) } else { exit() } }
             Abrir => {
                 if paleta.base != "" { pone = true }
                 else if abierto == "" and mano.eje < 0 {
@@ -494,6 +528,7 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Forma, Paleta, N
             if abierto == "" { VistaEscena = Vista }
             abierto = abrir
             forma = 0
+            Clip = -1
             Vista = choque.encuadrar(limites_objeto(bases, abrir, recursos.Medidas, recursos.Modelos))
         } else { aviso = "no existe el objeto {abrir}" }
     }
@@ -636,7 +671,7 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Forma, Paleta, N
     let vivo = valor_de(lugar_de(celda, elegido), modo)
     let v = if mano.eje >= 0 { vivo } else { celdas.valor(Texto, elegido, campo_de(modo)) else vivo }
     let avisos = join([aviso, Nota] + objetos.Errores + cargar.Fallas + Faltan |> filter(x => x != ""), "\n")
-    let hud = if abierto != "" { renglones_objeto(bases, abierto, objetos.Textos, forma, modo, Tecleo, avisos) } else if paleta.base != "" { renglones_paleta(keys(bases), paleta.base) + (if avisos == "" { [] } else { lines(avisos) }) } else { renglones(celda, elegido, modo, v, Tecleo, avisos) }
+    let hud = if abierto != "" { renglones_objeto(bases, abierto, objetos.Textos, clips_de(recursos.Animaciones, bases, abierto), Clip, forma, modo, Tecleo, avisos) } else if paleta.base != "" { renglones_paleta(keys(bases), paleta.base) + (if avisos == "" { [] } else { lines(avisos) }) } else { renglones(celda, elegido, modo, v, Tecleo, avisos) }
     if hud != Hud { Hud = hud }
 }
 
@@ -693,7 +728,7 @@ update Vigente, EstadoHorno
 
 process dibujar
 on    changed(Frame)
-read  Frame, Time, Bases, Abierto, Forma, Paleta, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, Horneada, Vigente
+read  Frame, Time, Bases, Abierto, Forma, Clip, recursos.Animaciones, Paleta, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, Horneada, Vigente
 write Drawing, Passes
 update render.Sombras, render.Con
 = {
@@ -719,11 +754,14 @@ update render.Sombras, render.Con
             error(_) => nada
         }
     }
-    let objetos_ = escena.referencias(celda, Bases) + escena.grilla() + choques + elegido + manijas
+    let modelo = if Abierto == "" { "" } else { modelo_de(Bases[Abierto] else datos.Base()) }
+    let pose = pose_de(recursos.Animaciones[modelo] else esqueleto.Poses(), Clip, Time)
+    let suyos = escena.referencias(celda, Bases) |> map(o => if len(pose) > 0 and o.malla == modelo and o.material == "" { o with { pose: pose } } else { o })
+    let objetos_ = suyos + escena.grilla() + choques + elegido + manijas
     let armada = datos.armar(celda, Bases)
     let luz = if Vigente and Abierto == "" { Horneada.luz } else { horneado.nada }
     let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo, dibujo.luces(armada.transforms, estaticos.con_canales(armada.luces, celda, luz.canales)), Celda.entorno.clima, horas.momento(Celda.entorno.hora))
-    let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, luz.lugares)
+    let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, luz.lugares, recursos.Animaciones)
     let nada_: []Pass = []
     let c = render.cuadro(e, pantalla.ancho / pantalla.alto, Time, r, if render.Con == recursos.Ubicacion { render.Sombras } else { nada_ })
     Passes = c.pases

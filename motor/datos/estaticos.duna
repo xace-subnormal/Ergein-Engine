@@ -18,7 +18,7 @@ use lists
 private fn quieta(p: datos.Parte) bool = match p {
     Dibujo(_, _) => true
     Modelo(_) => true
-    Luz(_) => true
+    Sistema(nombre, _) => nombre == "luz"
     Solido(_) => true
     else => false
 }
@@ -58,8 +58,8 @@ fn lamparas(c: datos.Celda, bases: [string: datos.Base]) []hornear.Lampara = {
     let nada: []hornear.Lampara = []
     fold(fijas(c, bases), nada, (r, k) => {
         let ref = c.refs[k] else datos.Referencia()
-        fold((bases[ref.base] else datos.Base()).partes, r, (ls, p) => match p {
-            Luz(l) => ls + [hornear.Lampara(k, dibujo.luz(ref.lugar, l))]
+        fold(datos.propia(ref, bases).partes, r, (ls, p) => match p {
+            Sistema(nombre, v) => if nombre == "luz" { ls + [hornear.Lampara(k, dibujo.luz(ref.lugar, datos.luz(v.de)))] } else { ls }
             else => ls
         })
     })

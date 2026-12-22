@@ -29,7 +29,7 @@ test "lo que se pone queda apoyado, también girado y escalado" {
 }
 
 test "cada uno lleva un nombre que no está" {
-    let r = datos.Referencia("arbol", ecs.sin_transform)
+    let r = datos.en("arbol", ecs.sin_transform)
     assert(colocar.nombre_nuevo([:], "arbol") == "arbol")
     assert(colocar.nombre_nuevo(["arbol": r, "arbol_2": r], "arbol") == "arbol_3")
 }

@@ -10,15 +10,17 @@ use "objetos.duna"
 //   update instancias.Pedidos
 //   instancias.Pedidos = instancias.Pedidos + [instancias.poner("bala", ecs.en(p))]
 //   instancias.Pedidos = instancias.Pedidos + [instancias.Quitar(id)]
+// Con otros valores que los de su objeto, o ya en movimiento:
+//   instancias.Poner(datos.Referencia("bala", ecs.en(p), ["luz": ["alcance": 9.0]]), vel)
 // Da igual si el objeto se describió en el código o en un archivo
 
 type Pedido {
     // vel: con qué velocidad empieza, si tiene física
-    Poner(objeto: string, lugar: ecs.Transform, vel: t.Vec3[float])
+    Poner(que: datos.Referencia, vel: t.Vec3[float])
     Quitar(id: int)
 }
 
-fn poner(objeto: string, lugar: ecs.Transform) Pedido = Poner(objeto, lugar, v3.ZERO)
+fn poner(objeto: string, lugar: ecs.Transform) Pedido = Poner(datos.en(objeto, lugar), v3.ZERO)
 
 arena Instancias {
     data Pedidos: []Pedido = []
@@ -29,15 +31,16 @@ arena Instancias {
 type Cambio { i: datos.Instancia, proximo: int, fallas: []string }
 
 private fn uno(c: Cambio, p: Pedido, bases: [string: datos.Base]) Cambio = match p {
-    Poner(objeto, lugar, vel) => match bases[objeto] {
-        error(_) => c with { fallas: c.fallas + ["no se puede poner {objeto}: no existe ese objeto"] }
+    Poner(que, vel) => match bases[que.base] {
+        error(_) => c with { fallas: c.fallas + ["no se puede poner {que.base}: no existe ese objeto"] }
         ok(b) => {
-            let i = datos.agregar(c.i, c.proximo, "", lugar, b)
+            let malos = datos.errores_cambios("al poner", que, b)
+            let i = datos.agregar(c.i, c.proximo, "", que.lugar, datos.propia(que, bases))
             let con_vel = match i.cuerpos[c.proximo] {
                 ok(cuerpo) => i with { cuerpos: i.cuerpos with [c.proximo: cuerpo with { vel: vel }] }
                 error(_) => i
             }
-            c with { i: con_vel, proximo: c.proximo + 1 }
+            c with { i: con_vel, proximo: c.proximo + 1, fallas: c.fallas + malos }
         }
     }
     Quitar(id) =>
@@ -57,13 +60,14 @@ fn aplicar(i: datos.Instancia, proximo: int, ps: []Pedido, bases: [string: datos
 unsafe process atender
     on     changed(Frame)
     read   objetos.Bases, ecs.CamaraActiva
-    update Pedidos, Proximo, ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+    update Pedidos, Proximo, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
 = {
     if len(Pedidos) > 0 and ecs.CamaraActiva >= 0 {
-        let c = aplicar(datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva),
+        let c = aplicar(datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva),
             Proximo, Pedidos, objetos.Bases)
         ecs.Transforms = c.i.transforms
         ecs.Visibles = c.i.visibles
+        ecs.Animados = c.i.animados
         ecs.Camaras = c.i.camaras
         ecs.Luces = c.i.luces
         ecs.Miembros = c.i.miembros

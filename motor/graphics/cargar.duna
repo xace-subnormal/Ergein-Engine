@@ -38,14 +38,17 @@ process cargar_shaders
         glsl.incluir(try read_file(path.join(carpeta, "{n}.vert")), comunes),
         glsl.incluir(try read_file(path.join(carpeta, "{n}.frag")), comunes)
     )))
-    recursos.Shaders = pares |> fold([:], (m, p) => m with [p.0: p.1])
+    recursos.Shaders = pares |> fold([:], (m, p) => {
+        let con = m with [p.0: glsl.quieto(p.1)]
+        if glsl.tiene_huesos(p.1) { con with ["{p.0}{recursos.viva}": glsl.con_huesos(p.1)] } else { con }
+    })
 }
 
 process cargar_basicos
     on start
     write recursos.Mallas
 = {
-    recursos.Mallas = ["cubo": despliegue.desplegar(mesh.cubo()), recursos.pantalla: mesh.cuadro()]
+    recursos.Mallas = ["cubo": despliegue.desplegar(mesh.cubo()), "persona": mesh.persona(), recursos.pantalla: mesh.cuadro()]
 }
 
 // ------------------------------------------------ modelos y texturas
@@ -101,7 +104,7 @@ process importar
 process incorporar
     on changed(Vuelta)
     read Vuelta, Importado
-    update recursos.Mallas, recursos.Materiales, recursos.Texturas, recursos.Modelos
+    update recursos.Mallas, recursos.Materiales, recursos.Texturas, recursos.Modelos, recursos.Animaciones
     write recursos.Listo, Fallas
 = {
     if Vuelta > 0 {
@@ -109,6 +112,7 @@ process incorporar
         recursos.Materiales = modelos.unir(recursos.Materiales, Importado.materiales)
         recursos.Texturas = modelos.unir(recursos.Texturas, Importado.texturas)
         recursos.Modelos = modelos.unir(recursos.Modelos, Importado.modelos)
+        recursos.Animaciones = modelos.unir(recursos.Animaciones, Importado.animaciones)
         recursos.Listo = true
         Fallas = Importado.fallas
         if len(Importado.fallas) > 0 { print(join(Importado.fallas, "\n")) }

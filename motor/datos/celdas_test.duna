@@ -96,9 +96,10 @@ test "cambiar la hora no toca lo demás" {
 
 test "poner una referencia y quitarla deja el archivo como estaba" {
     let antes = try celdas.cambiar(con_ref(buena), "a", "pos", v3.ONE)
-    let r = datos.Referencia("arbol", ecs.Transform(t.Vec3(1.0, 2.0, 3.0), celdas.de_grados(v3.J * 30.0), v3.ONE))
+    let r = datos.Referencia("arbol", ecs.Transform(t.Vec3(1.0, 2.0, 3.0), celdas.de_grados(v3.J * 30.0), v3.ONE), ["luz": ["alcance": 12.0]])
     let con = try celdas.poner(antes, "nuevo", celdas.como_texto(r))
     let leida = try (try celdas.leer(con, 1.0)).refs["nuevo"]
+    assert(leida.cambios == r.cambios)
     assert(leida.base == "arbol" and v3.length(leida.lugar.pos - r.lugar.pos) < 0.001)
     assert(contains(celdas.como_texto(r), "giro") and not contains(celdas.como_texto(r), "escala"))
     assert(try celdas.quitar(con, "nuevo") == antes)

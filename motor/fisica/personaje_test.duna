@@ -1,0 +1,118 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "fisica.duna"
+use "../ecs/jugador.duna"
+use "personaje.duna"
+use "paso.duna"
+use "../ecs/camara.duna"
+
+const cuadro: float = 1.0 / 60.0
+const a: personaje.Ajustes = personaje.Ajustes(4.0, 1.0, 0.35, 0.64, 0.3)       // hasta 50 grados
+const capsula: fisica.Colisionador = fisica.Colisionador(fisica.Capsula(0.3, 0.6), 0.5, false, t.Vec3(0.0, 0.9, 0.0), q.I)
+
+type Mundo { ts: [int: ecs.Transform], cs: [int: fisica.Cuerpo], cols: [int: []fisica.Colisionador], e: personaje.Estado, imp: []fisica.Impulso, alto: float }
+
+fn caja(x: float, y: float, ancho: float, alto: float) (ecs.Transform, fisica.Colisionador) =
+    (ecs.en(t.Vec3(x, y, 0.0)), fisica.solido(fisica.Caja(t.Vec3(ancho / 2.0, alto / 2.0, 3.0))))
+
+// Un piso con la cara de arriba en y = 0, el personaje (id 1) en el origen y lo demás desde el 2
+fn mundo(cosas: [](ecs.Transform, fisica.Colisionador)) Mundo = {
+    let piso = caja(0.0, -0.5, 60.0, 1.0)
+    let base = Mundo([0: piso.0, 1: ecs.sin_transform], [1: fisica.cuerpo(70.0)], [0: [piso.1], 1: [capsula]], personaje.inicial, [], 0.0)
+    fold(range(len(cosas)), base, (m, i) => m with { ts: m.ts with [i + 2: cosas[i].0], cols: m.cols with [i + 2: [cosas[i].1]] })
+}
+
+fn seguir(m0: Mundo, hacia: t.Vec3[float], salta: bool, segundos: float) Mundo = fold(range(int(segundos * 60.0)), m0, (m, k) => {
+    let is = paso.items(m.ts, m.cs, m.cols)
+    let yo = (is |> filter(i => i.id == 1))[0]
+    let p = personaje.mover(is, yo, m.ts[1] else ecs.sin_transform, a, personaje.Intencion(hacia, salta, v3.ZERO), m.e, 9.8, cuadro)
+    let ts = m.ts with [1: p.tr]
+    let cs = m.cs with [1: p.cuerpo]
+    let r = paso.avanzar(paso.items(ts, cs, m.cols), m.imp, t.Vec3(0.0, -9.8, 0.0), 0.0, cuadro)
+    let ts2 = paso.transforms(ts, cs, r.items)
+    Mundo(ts2, paso.cuerpos(cs, r.items), m.cols, p.estado, r.impulsos, max(m.alto, (ts2[1] else ecs.sin_transform).pos.y))
+})
+
+fn donde(m: Mundo) t.Vec3[float] = (m.ts[1] else ecs.sin_transform).pos
+
+fn rampa(grados: float) (ecs.Transform, fisica.Colisionador) = {
+    let r = grados * PI / 180.0
+    // la cara de arriba pasa por (1, 0)
+    let c = t.Vec3(1.0, 0.0, 0.0) + t.Vec3(cos(r), sin(r), 0.0) * 5.0 - t.Vec3(-sin(r), cos(r), 0.0) * 0.5
+    (ecs.en(c) with { rot: q.axis_angle(v3.K, r) }, fisica.solido(fisica.Caja(t.Vec3(5.0, 0.5, 3.0))))
+}
+
+fn escalera(n: int, alto: float, hondo: float) [](ecs.Transform, fisica.Colisionador) =
+    range(n) |> map(i => caja(1.0 + hondo * float(i) + 10.0, alto * (float(i) + 0.5), 20.0, alto))
+
+test "camina a su velocidad, mira hacia donde va y se detiene" {
+    let m = seguir(mundo([]), v3.I, false, 2.0)
+    assert(abs(donde(m).x - 8.0) < 0.3 and abs(donde(m).y) < 0.02)
+    assert(q.rotate((m.ts[1] else ecs.sin_transform).rot, v3.K).x > 0.99)
+    let quieto = seguir(seguir(m, v3.ZERO, false, 0.3), v3.ZERO, false, 1.0)
+    let antes = seguir(m, v3.ZERO, false, 0.3)
+    assert(v3.length(donde(quieto) - donde(antes)) < 0.001)
+}
+
+test "salta lo que dice y vuelve al piso" {
+    let m = seguir(seguir(mundo([]), v3.ZERO, false, 0.3), v3.ZERO, true, 0.1)
+    let fin = seguir(m, v3.ZERO, false, 1.5)
+    assert(abs(fin.alto - 1.0) < 0.06)
+    assert(fin.e.apoyado and abs(donde(fin).y) < 0.01)
+}
+
+test "sube una escalera y la baja sin despegarse" {
+    let arriba = seguir(mundo(escalera(6, 0.2, 0.35)), v3.I, false, 1.6)
+    assert(abs(donde(arriba).y - 1.2) < 0.03)
+    let abajo = seguir(arriba, -v3.I, false, 0.6)
+    assert(abajo.e.apoyado)
+    assert(abs(donde(seguir(abajo, -v3.I, false, 1.5)).y) < 0.02)
+}
+
+test "un escalón muy alto o una pared lo paran" {
+    let m = seguir(mundo([caja(2.0, 0.25, 1.0, 0.5)]), v3.I, false, 2.0)
+    assert(donde(m).x < 1.25 and abs(donde(m).y) < 0.02)
+    // en diagonal resbala por la pared
+    let d = seguir(mundo([caja(2.0, 1.0, 1.0, 2.0)]), v3.normalize_or_zero(t.Vec3(1.0, 0.0, 0.5)), false, 1.0)
+    assert(donde(d).z > 1.2 and donde(d).x < 1.25)
+}
+
+test "una rampa suave se sube, se baja y no resbala; una empinada no se sube" {
+    let m = seguir(mundo([rampa(30.0)]), v3.I, false, 1.2)
+    assert(donde(m).y > 1.5)
+    let parado = seguir(m, v3.ZERO, false, 0.3)
+    assert(v3.length(donde(seguir(parado, v3.ZERO, false, 2.0)) - donde(parado)) < 0.01)
+    let baja = seguir(parado, -v3.I, false, 0.5)
+    assert(baja.e.apoyado and donde(baja).y < donde(parado).y - 0.7)
+    assert(donde(seguir(mundo([rampa(60.0)]), v3.I, false, 2.0)).y < 0.1)
+}
+
+test "empuja lo que se mueve" {
+    let m = mundo([caja(2.0, 0.5, 1.0, 1.0)])
+    let con = m with { cs: m.cs with [2: fisica.cuerpo(5.0)] }
+    let fin = seguir(con, v3.I, false, 1.5)
+    assert((fin.ts[2] else ecs.sin_transform).pos.x > 3.0)
+}
+
+test "un ascensor lo lleva" {
+    let m = mundo([caja(0.0, -0.1, 2.0, 0.2)])
+    let con = m with { cs: m.cs with [2: fisica.cuerpo(0.0) with { vel: v3.J }] }
+    let fin = seguir(con, v3.ZERO, false, 2.0)
+    assert(fin.e.apoyado and abs(donde(fin).y - 2.0) < 0.05)
+}
+
+test "las teclas van hacia donde se mira" {
+    let m = jugador.Mirada(PI / 2.0, 0.0)
+    assert(v3.length(jugador.intencion(m, ["w"], 2.0).hacia - v3.I) < 0.000001)
+    assert(v3.length(jugador.intencion(m, ["d", "shift"], 2.0).hacia + v3.K * 2.0) < 0.000001)
+}
+
+test "la cámara se acerca si algo la tapa" {
+    let libre = paso.items([1: ecs.sin_transform], [:], [1: [capsula]])
+    assert(abs(camara.alejar(libre, 1, v3.J, q.I, 4.0).z + 4.0) < 0.000001)
+    let pared = libre + paso.items([2: ecs.en(t.Vec3(0.0, 1.0, -2.0))], [:], [2: [fisica.solido(fisica.Caja(t.Vec3(3.0, 3.0, 0.5)))]])
+    let z = camara.alejar(pared, 1, v3.J, q.I, 4.0).z
+    assert(z > -1.31 and z < -1.0)
+}

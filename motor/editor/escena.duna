@@ -34,7 +34,7 @@ const materiales: [string: recursos.Material] = [
 ]
 
 private fn caja(material: string, pos: t.Vec3[float], escala: t.Vec3[float]) g.Objeto =
-g.Objeto("cubo", material, pos, m3.I, escala, "")
+g.Objeto("cubo", material, pos, m3.I, escala, "", [])
 
 // ------------------------------------------------ las referencias
 
@@ -62,10 +62,11 @@ fn bultos(c: datos.Celda, bases: [string: datos.Base], medidas: [string: recurso
 
 fn referencias(c: datos.Celda, bases: [string: datos.Base]) []g.Objeto = {
     let i = datos.armar(c, bases)
+    let sin_pose: []f32 = []
     let marcas = i.transforms
         |> filter(e => not contains(i.visibles, e.key))
-        |> map(e => g.Objeto("cubo", "visor_marca", e.value.pos, q.to_m3(e.value.rot), v3.ONE * lado_marca, ""))
-    (i.visibles |> map(e => dibujo.objeto(i.transforms[e.key] else ecs.sin_transform, e.value))) + marcas
+        |> map(e => g.Objeto("cubo", "visor_marca", e.value.pos, q.to_m3(e.value.rot), v3.ONE * lado_marca, "", []))
+    (i.visibles |> map(e => dibujo.objeto(i.transforms[e.key] else ecs.sin_transform, e.value, sin_pose))) + marcas
 }
 
 // ------------------------------------------------ las ayudas
@@ -97,7 +98,7 @@ fn contorno(b: gizmo.Bulto, grosor: float) []g.Objeto = {
         let (p, s) = if k < 4 { (t.Vec3(0.0, h.y * a, h.z * z), t.Vec3(h.x * 2.0 + grosor, grosor, grosor)) }
             else if k < 8 { (t.Vec3(h.x * a, 0.0, h.z * z), t.Vec3(grosor, h.y * 2.0 + grosor, grosor)) }
             else { (t.Vec3(h.x * a, h.y * z, 0.0), t.Vec3(grosor, grosor, h.z * 2.0 + grosor)) }
-        g.Objeto("cubo", "visor_elegido", b.tr.pos + m3.apply(m, c + p), m, s, "")
+        g.Objeto("cubo", "visor_elegido", b.tr.pos + m3.apply(m, c + p), m, s, "", [])
     })
 }
 
@@ -106,8 +107,8 @@ private fn flechas(p: t.Vec3[float], m: t.Mat3[float], l: float, activa: int) []
     let i = k % 3
     let e = gizmo.columna(m, i)
     let mat = if i == activa { "visor_activa" } else { de_eje[i] }
-    if k < 3 { g.Objeto("cubo", mat, p + e * (l * 0.5), m, v3.ONE * (l * 0.03) + gizmo.eje(i) * (l * 0.97), "") }
-    else { g.Objeto("cubo", mat, p + e * l, m, v3.ONE * (l * 0.11), "") }
+    if k < 3 { g.Objeto("cubo", mat, p + e * (l * 0.5), m, v3.ONE * (l * 0.03) + gizmo.eje(i) * (l * 0.97), "", []) }
+    else { g.Objeto("cubo", mat, p + e * l, m, v3.ONE * (l * 0.11), "", []) }
 })
 
 private fn aros(p: t.Vec3[float], radio: float, activa: int) []g.Objeto = range(3 * gizmo.lados_aro) |> map(k => {
@@ -120,7 +121,7 @@ private fn aros(p: t.Vec3[float], radio: float, activa: int) []g.Objeto = range(
     let e = gizmo.eje(i)
     let largo = v3.length(hasta - de)
     g.Objeto("cubo", if i == activa { "visor_activa" } else { de_eje[i] }, (de + hasta) / 2.0,
-        t.Mat3(v3.cross(e, lejos), lejos, e), t.Vec3(largo * 1.05, radio * 0.025, radio * 0.025), "")
+        t.Mat3(v3.cross(e, lejos), lejos, e), t.Vec3(largo * 1.05, radio * 0.025, radio * 0.025), "", [])
 })
 
 fn manijas(modo: gizmo.Modo, v: gizmo.Vista, tr: ecs.Transform, activa: int) []g.Objeto = {
@@ -129,6 +130,6 @@ fn manijas(modo: gizmo.Modo, v: gizmo.Vista, tr: ecs.Transform, activa: int) []g
         Mover => flechas(tr.pos, m3.I, l, activa)
         Girar => aros(tr.pos, gizmo.radio_aro(v, tr.pos), activa)
         Escalar => flechas(tr.pos, q.to_m3(tr.rot), l, activa) + [g.Objeto("cubo",
-            if activa == gizmo.centro_escala { "visor_activa" } else { "visor_centro" }, tr.pos, q.to_m3(tr.rot), v3.ONE * (l * 0.13), "")]
+            if activa == gizmo.centro_escala { "visor_activa" } else { "visor_centro" }, tr.pos, q.to_m3(tr.rot), v3.ONE * (l * 0.13), "", [])]
     }
 }

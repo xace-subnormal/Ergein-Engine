@@ -31,11 +31,15 @@ type Cuerpo {
     giro: t.Vec3[float]
     rebote: float
     sin_giro: bool
+    // contra lo que sea que toque, no hay fricción
+    sin_roce: bool
+    // la gravedad no la mueve
+    sin_peso: bool
 }
 
 fn solido(f: Forma) Colisionador = Colisionador(f, 0.5, false, v3.ZERO, q.I)
 fn sensor(f: Forma) Colisionador = Colisionador(f, 0.0, true, v3.ZERO, q.I)
-fn cuerpo(masa: float) Cuerpo = Cuerpo(masa, v3.ZERO, v3.ZERO, 0.0, false)
+fn cuerpo(masa: float) Cuerpo = Cuerpo(masa, v3.ZERO, v3.ZERO, 0.0, false, false, false)
 
 // Lo que un contacto empujó en el último subpaso, entre las entidades a y b.
 // lugar: el punto, desde el centro de a

@@ -8,8 +8,12 @@ use "motor/datos/objetos.duna"
 use "motor/datos/instancias.duna"
 use "juego/nivel.duna"
 use "motor/ecs/reloj.duna"
+use "motor/ecs/jugador.duna"
+use "motor/fisica/personaje.duna"
 // después de nivel: los dos escriben Transforms y corren en el orden de los use
 use "motor/fisica/paso.duna"
+use "motor/ecs/camara.duna"
+use "motor/ecs/animar.duna"
 
 process salir
 on   each(Key)
@@ -25,6 +29,10 @@ init {
     load fisica.Fisica
     load objetos.Objetos
     load instancias.Instancias
+    load personaje.Personajes
+    load jugador.Jugador
+    load camara.Seguir
+    load animar.Animar
     start cargar.cargar_shaders
     start cargar.cargar_basicos
     start cargar.vigilar
@@ -36,7 +44,11 @@ init {
     start objetos.vigilar
     start nivel.cargar_nivel
     start instancias.atender
+    start jugador.controlar
+    start personaje.caminar
     start paso.simular
+    start camara.seguir
+    start animar.mover
     start reloj.avanzar
     start dibujo.dibujar
     start salir

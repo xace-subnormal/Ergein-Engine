@@ -1,0 +1,64 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "mesh.duna"
+
+// Versiones con menos triángulos de lo que se anima, para lo que está lejos y para las sombras:
+// los vértices que caen en la misma celda de una grilla quedan en uno, y los triángulos que se
+// aplastan desaparecen
+
+// Cuántas celdas entran en el lado más largo, en cada nivel. El 0 es la malla entera
+const celdas: []float = [0.0, 36.0, 18.0]
+
+private fn mayor_lado(m: mesh.Malla) float = {
+    let p0 = m.posiciones[0]
+    let lo = fold(m.posiciones, p0, (a, p) => t.Vec3(min(a.x, p.x), min(a.y, p.y), min(a.z, p.z)))
+    let hi = fold(m.posiciones, p0, (a, p) => t.Vec3(max(a.x, p.x), max(a.y, p.y), max(a.z, p.z)))
+    max(hi.x - lo.x, max(hi.y - lo.y, hi.z - lo.z))
+}
+
+private type Grupos { de: [(int, int, int): int], cual: []int, elegidos: []int }
+
+// Solo los huesos que más pesan: leer cada uno cuesta
+fn con_huesos(h: t.Vec4[float], w: t.Vec4[float], cuantos: int) (t.Vec4[float], t.Vec4[float]) = {
+    let hs = [h.x, h.y, h.z, h.w]
+    let ws = [w.x, w.y, w.z, w.w]
+    let orden = sort_desc(range(4), i => ws[i])
+    let total = fold(range(cuantos), 0.0, (a, i) => a + ws[orden[i]])
+    let p = range(4) |> map(i => if i < cuantos and total > 0.0 { ws[orden[i]] / total } else { 0.0 })
+    let q: []float = p
+    (t.Vec4(hs[orden[0]], hs[orden[1]], hs[orden[2]], hs[orden[3]]), t.Vec4(q[0], q[1], q[2], q[3]))
+}
+
+fn simplificar(m: mesh.Malla, nivel: int) mesh.Malla = if nivel <= 0 or len(m.posiciones) == 0 { m } else {
+    let lado = max(mayor_lado(m), 0.000001) / celdas[nivel]
+    let sin: [(int, int, int): int] = [:]
+    let nada: []int = []
+    let g = fold(range(len(m.posiciones)), Grupos(sin, nada, nada), (g, i) => {
+        let p = m.posiciones[i] / lado
+        let k = (int(floor(p.x)), int(floor(p.y)), int(floor(p.z)))
+        match g.de[k] {
+            ok(n) => g with { cual: g.cual + [n] }
+            error(_) => Grupos(g.de with [k: len(g.elegidos)], g.cual + [len(g.elegidos)], g.elegidos + [i])
+        }
+    })
+    let ts = range(len(m.indices) / 3) |> filter(k => {
+        let a = g.cual[m.indices[k * 3]]
+        let b = g.cual[m.indices[k * 3 + 1]]
+        let c = g.cual[m.indices[k * 3 + 2]]
+        a != b and b != c and a != c
+    })
+    let quedan: []int = ts
+    let pocos = g.elegidos |> map(i => con_huesos(m.huesos[i], m.pesos[i], 3 - nivel))
+    let hs: [](t.Vec4[float], t.Vec4[float]) = pocos
+    // si no queda nada, era muy chica para achicarla
+    if len(quedan) == 0 { m } else {
+        mesh.Malla(
+            posiciones: g.elegidos |> map(i => m.posiciones[i]),
+            normales: g.elegidos |> map(i => m.normales[i]),
+            uvs: g.elegidos |> map(i => m.uvs[i]),
+            colores: g.elegidos |> map(i => m.colores[i]),
+            indices: range(len(quedan) * 3) |> map(k => g.cual[m.indices[quedan[k / 3] * 3 + k % 3]]),
+            huesos: hs |> map(x => x.0),
+            pesos: hs |> map(x => x.1))
+    }
+}

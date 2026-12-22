@@ -10,6 +10,9 @@ type Objeto {
     rot: t.Mat3[float]
     escala: t.Vec3[float]
     referencia: string      // con qué nombre buscar su luz horneada, o ""
+    // en qué cuadro de sus animaciones va, en cuál iba antes, cuánto hay de la de ahora (de 0 a
+    // 1), y un 0; vacía: la malla como está
+    pose: []f32
 }
 
 // Una lámpara (cos_ext: -2, alumbra para todos lados) o un foco, que alumbra hacia dir en un

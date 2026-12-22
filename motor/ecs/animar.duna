@@ -1,0 +1,102 @@
+use "../avmath/v3.duna"
+use "../avmath/types.duna" as t
+use "../fisica/fisica.duna"
+use "../fisica/personaje.duna"
+use "../graphics/recursos.duna"
+use "../graphics/esqueleto.duna"
+use "ecs.duna"
+
+// Qué animación muestra cada cosa. Un objeto dice en su aspecto cuál de las de su modelo usa
+// para cada papel: {"quieto": "Idle", "camina": "Walk", "corre": "Run", "salta": "Jump"}. Un
+// personaje toma esos cuatro solo; lo demás está siempre "quieto". Un sistema puede pedir otro
+// papel, y mientras esté ahí manda:
+//   animar.Acciones = animar.Acciones with [id: animar.Accion("ataca", true)]
+// Al cambiar, una se funde con la otra
+
+// una_vez: al terminar se saca sola; si no, se repite hasta que alguien la saque
+type Accion { papel: string, una_vez: bool }
+
+// Dónde va cada uno. antes: el papel anterior, que se va perdiendo mientras mezcla va de 0 a 1
+type Marcha { papel: string, x: float, antes: string, x_antes: float, mezcla: float }
+
+arena Animar {
+    data Acciones: [int: Accion] = [:]
+    data Marchas: [int: Marcha] = [:]
+}
+
+private const fundido: float = 0.18
+
+// El papel de un personaje, según cómo se mueve. relativa: su rapidez sobre la de caminar
+fn papel_de(e: personaje.Estado, relativa: float, hay: ecs.Papeles) string =
+    if not e.apoyado and e.solo > 0.12 and contains(hay.de, "salta") { "salta" }
+    else if relativa < 0.08 { "quieto" }
+    else if relativa > 1.25 and contains(hay.de, "corre") { "corre" }
+    else { "camina" }
+
+private fn sin_vuelta(papel: string, a: Accion) bool = papel == "salta" or (papel == a.papel and a.una_vez)
+
+// dura: la de cada papel. ritmo: a qué velocidad pasa
+fn avanzar(m: Marcha, papel: string, dura: float, dura_antes: float, repite: bool, ritmo: float, dt: float) Marcha = {
+    // de caminar a correr sigue en el mismo punto del paso
+    let pasos = (papel == "camina" and m.papel == "corre") or (papel == "corre" and m.papel == "camina")
+    let n = if papel == m.papel { m } else { Marcha(papel, if pasos and dura_antes > 0.0 { m.x / dura_antes * dura } else { 0.0 }, m.papel, m.x, 0.0) }
+    let x = n.x + dt * ritmo
+    n with { x: if dura <= 0.0 { 0.0 } else if repite { x - floor(x / dura) * dura } else { min(x, dura) }, mezcla: min(n.mezcla + dt / fundido, 1.0) }
+}
+
+fn clip(e: esqueleto.Poses, hay: ecs.Papeles, papel: string) esqueleto.Clip =
+    e.clips[hay.de[papel] else (hay.de["quieto"] else "")] else esqueleto.Clip(0, 1, 0.0)
+
+fn pose(e: esqueleto.Poses, hay: ecs.Papeles, m: Marcha) []f32 = [
+    f32(float(esqueleto.cuadro(clip(e, hay, m.papel), m.x))),
+    f32(float(esqueleto.cuadro(clip(e, hay, m.antes), m.x_antes))), f32(m.mezcla), f32(0.0)]
+
+fn desfase(id: int) float = float(id) * 0.618034 - floor(float(id) * 0.618034)
+
+// Uno que se anima, con las animaciones de su modelo
+private type Uno { id: int, m: Marcha, pose: []f32, termino: bool }
+
+process mover
+    on     changed(Frame)
+    read   Frame, ecs.Animados, ecs.Visibles, ecs.Miembros, personaje.Estados, fisica.Cuerpos, recursos.Animaciones
+    update Acciones, Marchas
+    write  ecs.Poses
+= {
+    if len(ecs.Animados) > 0 or len(Marchas) > 0 {
+        let caminan = ecs.miembros(ecs.Miembros, "personaje")
+        let antes = Marchas
+        let acciones = Acciones
+        let dt = Frame.dt
+        let ninguna = Accion("", false)
+        let nadie: []Uno = []
+        let vs = ecs.Visibles
+        let as_ = recursos.Animaciones
+        let cs = fisica.Cuerpos
+        let es = personaje.Estados
+        let unos = fold(ecs.Animados, nadie, (acc, x) => match as_[(vs[x.key] else ecs.Visible("", "", "")).malla] {
+            // su modelo todavía no se cargó
+            error(_) => acc
+            ok(e) => {
+                let id = x.key
+                let hay = x.value
+                let a = acciones[id] else ninguna
+                let v = (cs[id] else fisica.cuerpo(0.0)).vel
+                let relativa = v3.length(t.Vec3(v.x, 0.0, v.z)) / max(ecs.valor(caminan[id] else ecs.Valores([:]), "velocidad"), 0.01)
+                let papel = if a.papel != "" { a.papel } else if contains(caminan, id) { papel_de(es[id] else personaje.inicial, relativa, hay) } else { "quieto" }
+                let ritmo = if papel == "camina" { min(max(relativa, 0.4), 1.6) } else { 1.0 }
+                let dura = clip(e, hay, papel).dura
+                // cada uno empieza en otro punto: si no, una multitud se mueve toda igual
+                let m = antes[id] else Marcha(papel, desfase(id) * dura, papel, 0.0, 1.0)
+                let n = avanzar(m, papel, dura, clip(e, hay, m.papel).dura, not sin_vuelta(papel, a), ritmo, dt)
+                acc + [Uno(id, n, pose(e, hay, n), a.una_vez and n.x >= dura)]
+            }
+        })
+        let sin: [int: Marcha] = [:]
+        Marchas = fold(unos, sin, (d, u) => d with [u.id: u.m])
+        let quietas: [int: []f32] = [:]
+        ecs.Poses = fold(unos, quietas, (d, u) => d with [u.id: u.pose])
+        // las de una vez que ya terminaron
+        let listas = unos |> filter(u => u.termino) |> map(u => u.id)
+        if len(listas) > 0 { Acciones = fold(listas, acciones, (d, id) => remove(d, id)) }
+    }
+}

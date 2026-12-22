@@ -6,7 +6,10 @@ use "types.duna" as g
 use "recursos.duna"
 use "luces.duna"
 use "horneado.duna"
+use "esqueleto.duna"
+use "simplificar.duna"
 use lists
+use path
 
 // Un cuadro se dibuja en tres tiempos: las sombras, solo si algo cambió; la escena, en la
 // textura motor/escena; y de ahí a la pantalla, con shaders/final.frag. Las copias de una
@@ -20,6 +23,7 @@ type Contexto {
     modelos: [string: []recursos.Pieza]
     medidas: [string: recursos.Limites]
     lugares: [string: t.Vec4[float]]
+    animaciones: [string: esqueleto.Poses]
 }
 
 // Las sombras que ya están dibujadas, y con qué recursos
@@ -57,24 +61,36 @@ private fn textura(ts: [string: int], nombre: string) int = ts[nombre] else (ts[
 
 private fn matriz(o: g.Objeto) []f32 = m4.to_f32(m4.model(o.pos, o.rot, o.escala))
 
-// La matriz, y el lugar de su luz horneada: esquina y tamaño, todo 0 si no tiene
+// La matriz, y el lugar de su luz horneada: esquina y tamaño, todo 0 si no tiene. En lo que se
+// anima, en vez de eso va su pose
 private const por_copia: []int = [4, 4, 4, 4, 4]
 
 private fn copia(o: g.Objeto, r: Contexto) []f32 = {
-    let l = r.lugares[o.referencia] else t.Vec4(0.0, 0.0, 0.0, 0.0)
-    matriz(o) + [f32(l.x), f32(l.y), f32(l.z), f32(l.w)]
+    if len(o.pose) > 0 { matriz(o) + o.pose } else {
+        let l = r.lugares[o.referencia] else t.Vec4(0.0, 0.0, 0.0, 0.0)
+        matriz(o) + [f32(l.x), f32(l.y), f32(l.z), f32(l.w)]
+    }
 }
 
-// shader "": el del material. os: con la misma malla y el mismo material
-private fn trazo(os: []g.Objeto, shader: string, motor: [string: []f32], r: Contexto) ![]Draw = {
+// shader "": el del material. nivel: el detalle de lo que se anima. os: con la misma malla y el mismo material
+private fn trazo(os: []g.Objeto, shader: string, nivel: int, motor: [string: []f32], r: Contexto) ![]Draw = {
     let mat = try r.materiales[os[0].material]
-    let nombre = if shader == "" { mat.shader } else { shader }
+    // con pose, la malla y el shader que mueven los huesos, y la textura de las poses al final
+    let se_anima = len(os[0].pose) > 0
+    let extra = if se_anima { recursos.viva } else { "" }
+    // la pieza "zorro/0" es del modelo "zorro"
+    let modelo = if se_anima { path.dir(os[0].malla) } else { "" }
+    let sin_rango: []float = []
+    let rango = a_f32(if se_anima { (r.animaciones[modelo] else esqueleto.Poses()).rango } else { sin_rango })
+    let nombre = (if shader == "" { mat.shader } else { shader }) + extra
     let def = try r.shaders[nombre]
     let cual = try r.ubicacion.shaders[nombre]
-    let malla = try r.ubicacion.mallas[os[0].malla]
+    let malla = try r.ubicacion.mallas[if se_anima { recursos.malla_viva(os[0].malla, nivel) } else { os[0].malla }]
     let vacio: []f32 = []
-    let luz = if lists.any(def.uniformes, u => u.nombre == "Luces") { recursos.texturas_sombra + [recursos.luz_horneada] } else { [] }
-    let texturas = mat.texturas + luz |> map(n => textura(r.ubicacion.texturas, n))
+    let ultima = if se_anima { [modelo + recursos.viva] } else { [recursos.luz_horneada] }
+    let nombres = if lists.any(def.uniformes, u => u.nombre == "Luces") { mat.texturas + recursos.texturas_sombra + ultima }
+        else if se_anima { mat.texturas[:1] + ultima } else { mat.texturas }
+    let texturas = nombres |> map(n => textura(r.ubicacion.texturas, n))
     let mezcla = if mat.mezcla { 1 } else { 0 }
     // un shader con `uniform mat4 modelo` dibuja de a uno; los demás reciben las copias juntas
     if lists.any(def.uniformes, u => u.nombre == "modelo") {
@@ -85,14 +101,14 @@ private fn trazo(os: []g.Objeto, shader: string, motor: [string: []f32], r: Cont
         })
     } else {
         [Draw(shader: cual, mesh: malla, textures: texturas, blend: mezcla,
-            values: def.uniformes |> fold(vacio, (acc, u) => acc + valor(u, motor, mat)),
+            values: def.uniformes |> fold(vacio, (acc, u) => acc + (if u.nombre == "rango_huesos" { rango } else { valor(u, motor, mat) })),
             instances: fold(os, vacio, (acc, o) => acc + copia(o, r)), per_instance: por_copia)]
     }
 }
 
-private fn agrupados(os: []g.Objeto, shader: string, motor: [string: []f32], r: Contexto) []Draw = {
+private fn agrupados(os: []g.Objeto, shader: string, nivel: int, motor: [string: []f32], r: Contexto) []Draw = {
     let nada: []Draw = []
-    fold(values(group_by(os, o => (o.malla, o.material))), nada, (ds, grupo) => ds + (trazo(grupo, shader, motor, r) else nada))
+    fold(values(group_by(os, o => (o.malla, o.material, len(o.pose)))), nada, (ds, grupo) => ds + (trazo(grupo, shader, nivel, motor, r) else nada))
 }
 
 // ------------------------------------------------ qué se dibuja
@@ -106,7 +122,9 @@ private fn cosa(o: g.Objeto, medidas: [string: recursos.Limites]) Cosa = match m
         let e = o.escala
         let c = (l.lo + l.hi) / 2.0
         let h = (l.hi - l.lo) / 2.0
-        Cosa(o, o.pos + m3.apply(o.rot, t.Vec3(c.x * e.x, c.y * e.y, c.z * e.z)), v3.length(t.Vec3(h.x * e.x, h.y * e.y, h.z * e.z)))
+        Cosa(o, o.pos + m3.apply(o.rot, t.Vec3(c.x * e.x, c.y * e.y, c.z * e.z)), v3.length(t.Vec3(h.x * e.x, h.y * e.y, h.z * e.z))
+            // al moverse puede salirse de lo que ocupa quieto
+            * (if len(o.pose) > 0 { 1.6 } else { 1.0 }))
     }
 }
 
@@ -132,15 +150,28 @@ private fn uniformes_del_motor(e: g.Escena, aspecto: float, tiempo: float, cajas
     ]
 }
 
+// Con cuánto detalle se dibuja algo que se anima: el menor en el que una celda de las que lo
+// simplifican mide en la pantalla menos de tantos píxeles
+private const pixeles: float = 2.5
+
+private fn nivel_de(e: g.Escena, c: Cosa) int = if len(c.o.pose) == 0 { 0 } else {
+    let lejos = max(v3.length(c.centro - e.camara.pos), 0.01)
+    let mide = c.radio * 2.0 / lejos * float(recursos.escena_alto) / (2.0 * tan(e.camara.fov_y / 2.0))
+    if mide / simplificar.celdas[2] < pixeles { 2 } else if mide / simplificar.celdas[1] < pixeles { 1 } else { 0 }
+}
+
 // Lo que se ve de la escena, sin el gizmo: primero lo opaco, y después lo transparente,
 // de lo más lejano a lo más cercano
 fn de_escena(e: g.Escena, cs: []Cosa, aspecto: float, motor: [string: []f32], r: Contexto) []Draw = {
     let o = luces.ojo(e.camara, aspecto)
     let vistas = cs |> filter(c => luces.se_ve(o, c.centro, c.radio) and material_de(c, r).shader != recursos.encima)
-    let opacas = vistas |> filter(c => not material_de(c, r).mezcla) |> map(c => c.o)
+    let opacas = vistas |> filter(c => not material_de(c, r).mezcla)
     let otras = sort_desc(vistas |> filter(c => material_de(c, r).mezcla), c => v3.length(c.centro - e.camara.pos))
     let nada: []Draw = []
-    agrupados(opacas, "", motor, r) + fold(otras, nada, (ds, c) => ds + (trazo([c.o], "", motor, r) else nada))
+    // lo quieto tiene un solo nivel
+    let primeras = agrupados(opacas |> filter(c => nivel_de(e, c) == 0) |> map(c => c.o), "", 0, motor, r)
+    let lejos = fold([1, 2], primeras, (ds, n) => ds + agrupados(opacas |> filter(c => nivel_de(e, c) == n) |> map(c => c.o), "", n, motor, r))
+    fold(otras, lejos, (ds, c) => ds + (trazo([c.o], "", nivel_de(e, c), motor, r) else nada))
 }
 
 fn cosas_de(e: g.Escena, r: Contexto) []Cosa = cosas(e, r)
@@ -150,9 +181,9 @@ fn motor_de(e: g.Escena, aspecto: float, tiempo: float, r: Contexto) [string: []
 
 // ------------------------------------------------ sombras
 
-private fn sombra(matriz: t.Mat4[float], casilla: []f32, os: []g.Objeto, r: Contexto) []Draw =
-    agrupados(os, "sombra", ["desde_luz": m4.to_f32(matriz), "casilla": casilla], r)
-        |> map(d => d with { textures: d.textures[:min(len(d.textures), 1)] })
+private fn sombra(matriz: t.Mat4[float], casilla: []f32, nivel: int, os: []g.Objeto, r: Contexto) []Draw =
+    agrupados(os, "sombra", nivel, ["desde_luz": m4.to_f32(matriz), "casilla": casilla], r)
+        |> map(d => d with { textures: d.textures[:min(len(d.textures), 2)] })
 
 // Todas las sombras de la escena; cuáles hay que dibujar lo dice cambiadas
 private fn sombras(e: g.Escena, cs: []Cosa, cajas: []luces.Caja, ls: []g.Luz, r: Contexto) []Pass = {
@@ -165,7 +196,7 @@ private fn sombras(e: g.Escena, cs: []Cosa, cajas: []luces.Caja, ls: []g.Luz, r:
     let nada: []Pass = []
     let del_sol = if v3.length(e.clima.sol) <= 0.0 { nada } else {
         range(2) |> map(k => Pass(textura(r.ubicacion.texturas, recursos.texturas_sombra[k]), blanco,
-            sombra(cajas[k].matriz, [cero, cero, cero, cero], tapan |> filter(c => luces.en_caja(cajas[k], c.centro, c.radio)) |> map(c => c.o), r)))
+            sombra(cajas[k].matriz, [cero, cero, cero, cero], k + 1, tapan |> filter(c => luces.en_caja(cajas[k], c.centro, c.radio)) |> map(c => c.o), r)))
     }
     let focos = luces.con_sombra(ls)
     let vacio: []Draw = []
@@ -174,7 +205,7 @@ private fn sombras(e: g.Escena, cs: []Cosa, cajas: []luces.Caja, ls: []g.Luz, r:
             let l = ls[focos[k]]
             // la casilla k: columna k % 2 y fila k / 2, contando desde arriba
             let donde = [f32(float(k % 2) - 0.5), f32(0.5 - float(k / 2)), f32(l.alcance), cero]
-            ds + sombra(luces.matriz_foco(l), donde, tapan |> filter(c => v3.length(c.centro - l.pos) < c.radio + l.alcance) |> map(c => c.o), r)
+            ds + sombra(luces.matriz_foco(l), donde, 1, tapan |> filter(c => v3.length(c.centro - l.pos) < c.radio + l.alcance) |> map(c => c.o), r)
         }))]
     }
     del_sol + de_focos
@@ -213,6 +244,6 @@ private fn completo(e: g.Escena, aspecto: float, tiempo: float, r: Contexto, ant
     let otros = ds |> filter(d => d.blend != 0)
     Cuadro(
         nuevas + [Pass(escena, i32(0), opacos + plano("cielo", [], motor, r) + otros)],
-        Canvas(i32(0), plano("final", [escena], motor, r) + agrupados(gizmo, "", motor, r)),
+        Canvas(i32(0), plano("final", [escena], motor, r) + agrupados(gizmo, "", 0, motor, r)),
         ss)
 }

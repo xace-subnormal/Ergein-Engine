@@ -2,6 +2,7 @@ use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "mesh.duna"
 use "horneado.duna"
+use "esqueleto.duna"
 use lists
 
 type Uniform {nombre: string, tamaño: int} //tamaño en floats
@@ -56,11 +57,17 @@ const texturas_del_motor: [string: Texture] = [
 ]
 
 // Los uniformes que pone el motor; los demás los trae el material
-const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar"]
+const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar", "rango_huesos"]
 
 // Los shaders que el render conoce: el de todo lo que recibe luz, y el de lo que nada tapa
 const superficie: string = "superficie"
 const encima: string = "encima"
+// La malla o el shader con este agregado al nombre es el que mueven los huesos; en un
+// modelo, la textura con sus poses
+const viva: string = "+huesos"
+
+// La malla que se anima, con ese nivel de detalle; ver simplificar.duna
+fn malla_viva(malla: string, nivel: int) string = malla + viva + (if nivel == 0 { "" } else { str(nivel) })
 const pantalla: string = "motor/pantalla"       // la malla que cubre toda la pantalla
 
 type Index {mallas: [string: int], shaders: [string: int], texturas: [string: int]}
@@ -71,6 +78,7 @@ arena Recursos {
     data Texturas: [string: Texture] = texturas_del_motor
     data Materiales: [string: Material] = [:]
     data Modelos: [string: []Pieza] = [:]
+    data Animaciones: [string: esqueleto.Poses] = [:]       // de los modelos que las traen
     data Medidas: [string: Limites] = [:]   // de cada malla
     data LuzHorneada: Texture = horneado.vacia
     data Lugares: [string: t.Vec4[float]] = [:]     // dónde está la luz horneada de cada pieza

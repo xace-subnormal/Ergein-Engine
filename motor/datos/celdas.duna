@@ -11,7 +11,8 @@ use math
 
 // Las celdas se guardan en JSON para que un editor pueda leerlas y escribirlas:
 //   "caja": {"base": "cubo_rojo", "pos": [x, y, z], "giro": [x, y, z], "escala": [x, y, z]}
-// pos va en metros y giro en grados; giro y escala son opcionales
+// pos va en metros y giro en grados; giro y escala son opcionales. Si en esta algún valor es otro
+// que en su objeto, se agrega solo ese: "sistemas": {"luz": {"alcance": 12}}
 
 fn vec(j: json.Json, clave: string) !t.Vec3[float] = {
     let xs = json.items(try json.get(j, clave))
@@ -76,7 +77,7 @@ private fn ambiente(j: json.Json, aspecto: float) !ecs.Ambiente = {
     }
 }
 
-private const campos: []string = ["base", "pos", "giro", "escala"]
+private const campos: []string = ["base", "pos", "giro", "escala", "sistemas"]
 
 private fn leer_ref(j: json.Json) !datos.Referencia = {
     let raros = json.keys(j) |> filter(k => not lists.has(campos, k))
@@ -84,7 +85,24 @@ private fn leer_ref(j: json.Json) !datos.Referencia = {
         datos.Referencia(try json.get_str(j, "base"), ecs.Transform(
             try vec(j, "pos"),
             de_grados(try vec_o(j, "giro", v3.ZERO)),
-            try vec_o(j, "escala", v3.ONE)))
+            try vec_o(j, "escala", v3.ONE)), try cambios(j))
+    }
+}
+
+private fn valores(sistema: string, j: json.Json) ![string: float] = {
+    let ks = json.keys(j)
+    let xs = ks |> map(k => match json.get_num(j, k) { ok(x) => x, error(_) => error("sistema {sistema}: {k} tiene que ser un número") })
+    let v: [string: float] = fold(range(len(ks)), [:], (m, i) => m with [ks[i]: xs[i]])
+    v
+}
+
+private fn cambios(j: json.Json) ![string: [string: float]] = {
+    let vacio: json.Json = json.Null
+    let ss = json.get(j, "sistemas") else vacio
+    let ks = json.keys(ss)
+    let malos = ks |> map(k => match valores(k, json.get(ss, k) else vacio) { ok(_) => "", error(e) => e }) |> filter(e => e != "")
+    if len(malos) > 0 { error(malos[0]) } else {
+        fold(ks, datos.sin_cambios, (m, k) => m with [k: valores(k, json.get(ss, k) else vacio) else [:]])
     }
 }
 
@@ -151,13 +169,24 @@ fn cambiar(texto: string, nombre: string, campo: string, v: t.Vec3[float]) !stri
 
 private fn trio(v: t.Vec3[float]) json.Json = json.numbers([v.x, v.y, v.z])
 
+private fn de_valores(v: [string: float]) json.Json = {
+    let fs: [string: json.Json] = fold(keys(v), [:], (m, k) => m with [k: json.Num(v[k] else 0.0)])
+    json.Obj(fs)
+}
+
+private fn de_cambios(c: [string: [string: float]]) json.Json = {
+    let fs: [string: json.Json] = fold(keys(c), [:], (m, k) => m with [k: de_valores(c[k] else [:])])
+    json.Obj(fs)
+}
+
 // Una referencia como va en el archivo; giro y escala, solo si hacen falta
 fn como_texto(r: datos.Referencia) string = {
     let giro = a_grados(r.lugar.rot)
     let escala = redondear(r.lugar.escala)
     let fs: [string: json.Json] = ["base": json.Str(r.base), "pos": trio(redondear(r.lugar.pos))]
     let con_giro = if giro == v3.ZERO { fs } else { fs with ["giro": trio(giro)] }
-    json.format(json.Obj(if escala == v3.ONE { con_giro } else { con_giro with ["escala": trio(escala)] }))
+    let con_escala = if escala == v3.ONE { con_giro } else { con_giro with ["escala": trio(escala)] }
+    json.format(json.Obj(if len(r.cambios) == 0 { con_escala } else { con_escala with ["sistemas": de_cambios(r.cambios)] }))
 }
 
 // El texto de una referencia del archivo, para poder volver a ponerla

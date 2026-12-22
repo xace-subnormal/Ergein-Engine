@@ -22,6 +22,9 @@ type Pieza { tr: ecs.Transform, forma: fisica.Forma }
 // b hondo metros por ella
 type Contacto { a: int, b: int, punto: t.Vec3[float], normal: t.Vec3[float], hondo: float }
 
+// Si la caja que rodea a la pieza toca a la que va de lo a hi
+fn alcanza(p: Pieza, lo: t.Vec3[float], hi: t.Vec3[float]) bool = se_cruzan(limites(a_solido(p)), Limites(lo, hi))
+
 // Los contactos entre las piezas (por su posición en ps) de los pares que interesan
 fn contactos(ps: []Pieza, interesa: fn(int, int) bool) []Contacto = {
     let ss = ps |> map(p => a_solido(p))

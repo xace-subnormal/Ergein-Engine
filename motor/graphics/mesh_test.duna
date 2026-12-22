@@ -44,3 +44,18 @@ test "transformar mueve las posiciones pero no las normales" {
     assert(m.posiciones[0].x > 4.0)
     assert(m.normales[0] == mesh.cubo().normales[0])
 }
+
+test "el muñeco mide 1.8 y sus triángulos miran hacia afuera" {
+    let m = try mesh.validar(mesh.persona())
+    let ys = m.posiciones |> map(p => p.y)
+    assert(abs(min(ys)) < 0.02 and abs(max(ys) - 1.8) < 0.02)
+    // sin los 12 de la punta, que es un cubo
+    let malos = range(len(m.indices) / 3 - 12) |> filter(k => {
+        let a = m.posiciones[m.indices[k * 3]]
+        let b = m.posiciones[m.indices[k * 3 + 1]]
+        let c = m.posiciones[m.indices[k * 3 + 2]]
+        let n = m.normales[m.indices[k * 3]] + m.normales[m.indices[k * 3 + 1]] + m.normales[m.indices[k * 3 + 2]]
+        v3.dot(v3.cross(b - a, c - a), n) < -0.0000001
+    }) |> count
+    assert(malos == 0)
+}

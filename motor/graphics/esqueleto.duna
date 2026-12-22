@@ -1,0 +1,166 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m4.duna"
+use "../avmath/q.duna"
+
+// Las animaciones de un modelo: cómo están sus nodos en cada momento, y las matrices con las
+// que la GPU deforma sus mallas. Todo va en los ejes de glTF, y recién al final se pasa a los
+// del motor.
+//
+// Al cargar un modelo, cada animación se calcula entera, a 60 cuadros por segundo, y queda en
+// una textura. Para mostrar a alguien alcanza con decir en qué cuadro va: todos los que usan el
+// mismo modelo se dibujan en un solo trazo, cada uno en su propio momento
+
+// fija: tiene una matriz escrita a mano, y entonces no se anima
+type Nodo { padre: int, pos: t.Vec3[float], rot: t.Quat[float], escala: t.Vec3[float], fija: bool, matriz: t.Mat4[float] }
+
+// que: 0 la posición, 1 el giro, 2 la escala. modo: 0 lineal, 1 a saltos, 2 cúbico
+type Canal { nodo: int, que: int, modo: int, tiempos: []float, valores: []float }
+
+type Animacion { dura: float, canales: []Canal }
+
+// Lo que mueve vértices: un nodo, y lo que deshace su lugar en la pose en que se modeló
+type Hueso { nodo: int, inversa: t.Mat4[float] }
+
+// orden: los nodos, cada uno después de su padre
+type Esqueleto { nodos: []Nodo, orden: []int, huesos: []Hueso, animaciones: [string: Animacion] }
+
+const por_segundo: float = 60.0
+const ancho: int = 2048
+const alto_max: int = 8192
+
+// Dónde está una animación en la textura: su primer cuadro, y cuántos son
+type Clip { desde: int, cuadros: int, dura: float }
+
+// El cuadro 0 es la pose de reposo. rango: el mayor número de los giros y el de los lugares, y
+// cuántos huesos hay; ver shaders/huesos.glsl
+type Poses { textura: Texture, rango: []float, clips: [string: Clip] }
+
+// ------------------------------------------------ un momento de una animación
+
+// El último tiempo que ya pasó
+private fn tramo(ts: []float, x: float, lo: int, hi: int) int = if hi - lo <= 1 { lo } else {
+    let m = (lo + hi) / 2
+    if ts[m] <= x { tramo(ts, x, m, hi) } else { tramo(ts, x, lo, m) }
+}
+
+private fn punto(p: t.Vec4[float]) float = p.x * p.x + p.y * p.y + p.z * p.z + p.w * p.w
+
+private fn valor(c: Canal, k: int, parte: int) t.Vec4[float] = {
+    let n = if c.que == 1 { 4 } else { 3 }
+    let o = if c.modo == 2 { (k * 3 + parte) * n } else { k * n }
+    t.Vec4(c.valores[o], c.valores[o + 1], c.valores[o + 2], if n == 4 { c.valores[o + 3] } else { 0.0 })
+}
+
+fn en(c: Canal, x: float) t.Vec4[float] = {
+    let k = tramo(c.tiempos, x, 0, len(c.tiempos))
+    let a = valor(c, k, 1)
+    if k + 1 >= len(c.tiempos) or x <= c.tiempos[k] or c.modo == 1 { a } else {
+        let h = c.tiempos[k + 1] - c.tiempos[k]
+        let s = (x - c.tiempos[k]) / h
+        let b = valor(c, k + 1, 1)
+        if c.modo == 2 {
+            let s2 = s * s
+            let s3 = s2 * s
+            a * (2.0 * s3 - 3.0 * s2 + 1.0) + valor(c, k, 2) * ((s3 - 2.0 * s2 + s) * h) + b * (3.0 * s2 - 2.0 * s3) + valor(c, k + 1, 0) * ((s3 - s2) * h)
+        } else if c.que == 1 {
+            let r = girar_hacia(cuat(a), cuat(b), s)
+            t.Vec4(r.v.x, r.v.y, r.v.z, r.w)
+        } else { a * (1.0 - s) + b * s }
+    }
+}
+
+private fn cuat(v: t.Vec4[float]) t.Quat[float] = if punto(v) < 0.000001 { q.I } else { q.normalize(t.Quat(t.Vec3(v.x, v.y, v.z), v.w)) }
+
+// De a hacia b por el camino corto y a ritmo parejo
+fn girar_hacia(a: t.Quat[float], b: t.Quat[float], s: float) t.Quat[float] = {
+    let d = v3.dot(a.v, b.v) + a.w * b.w
+    let signo = if d < 0.0 { -1.0 } else { 1.0 }
+    let ang = atan2(sqrt(max(1.0 - d * d, 0.0)), abs(d))
+    let (ka, kb) = if ang < 0.001 { (1.0 - s, s) } else { (sin((1.0 - s) * ang) / sin(ang), sin(s * ang) / sin(ang)) }
+    q.normalize(t.Quat(a.v * ka + b.v * (kb * signo), a.w * ka + b.w * kb * signo))
+}
+
+// Los nodos a los x segundos; los que la animación no toca quedan en reposo
+fn pose(e: Esqueleto, a: Animacion, x: float) []Nodo = fold(a.canales, e.nodos, (ns, c) => {
+    let v = en(c, x)
+    let n = ns[c.nodo]
+    ns with [c.nodo: if c.que == 0 { n with { pos: t.Vec3(v.x, v.y, v.z) } }
+        else if c.que == 1 { n with { rot: cuat(v) } }
+        else { n with { escala: t.Vec3(v.x, v.y, v.z) } }]
+})
+
+// k: 0 es a y 1 es b
+fn mezclar(a: []Nodo, b: []Nodo, k: float) []Nodo = range(len(a)) |> map(i => a[i] with {
+    pos: a[i].pos * (1.0 - k) + b[i].pos * k
+    rot: girar_hacia(a[i].rot, b[i].rot, k)
+    escala: a[i].escala * (1.0 - k) + b[i].escala * k
+})
+
+// ------------------------------------------------ las matrices
+
+fn matriz(n: Nodo) t.Mat4[float] = if n.fija { n.matriz } else { m4.model(n.pos, q.to_m3(n.rot), n.escala) }
+
+fn mundos(e: Esqueleto, ns: []Nodo) []t.Mat4[float] = {
+    let propias: []t.Mat4[float] = ns |> map(n => matriz(n))
+    fold(e.orden, propias, (ms, i) => if ns[i].padre < 0 { ms } else { ms with [i: m4.mul(ms[ns[i].padre], ms[i])] })
+}
+
+// La misma transformación con x reflejada, que es como están los vértices en el motor
+private fn reflejada(m: t.Mat4[float]) t.Mat4[float] = t.Mat4(
+    t.Vec4(m.c0.x, -m.c0.y, -m.c0.z, m.c0.w), t.Vec4(-m.c1.x, m.c1.y, m.c1.z, m.c1.w),
+    t.Vec4(-m.c2.x, m.c2.y, m.c2.z, m.c2.w), t.Vec4(-m.c3.x, m.c3.y, m.c3.z, m.c3.w))
+
+// Cuánto mueve cada hueso a sus vértices
+fn matrices(e: Esqueleto, ns: []Nodo) []t.Mat4[float] = {
+    let ms = mundos(e, ns)
+    e.huesos |> map(h => reflejada(m4.mul(ms[h.nodo], h.inversa)))
+}
+
+// ------------------------------------------------ la textura
+
+private type Cuadro { ms: []t.Mat4[float] }
+
+private fn de_columna(v: t.Vec4[float], i: int) float = if i == 0 { v.x } else if i == 1 { v.y } else { v.z }
+
+// El número de la fila f y la columna c
+private fn celda(m: t.Mat4[float], f: int, c: int) float = de_columna(if c == 0 { m.c0 } else if c == 1 { m.c1 } else if c == 2 { m.c2 } else { m.c3 }, f)
+
+private fn mayor(m: t.Mat4[float], c: int) float = max(abs(celda(m, 0, c)), max(abs(celda(m, 1, c)), abs(celda(m, 2, c))))
+
+private fn a_16(x: float, rango: float) int = min(max(int(round((x / rango + 1.0) * 32767.0)), 0), 65535)
+
+// Dos números de 16 bits en un color. La opacidad va al revés en el byte alto
+private fn juntos(a: int, b: int) i32 = {
+    let alto = 255 - b % 256
+    i32((if alto > 127 { alto - 256 } else { alto }) * 16777216 + a * 256 + b / 256)
+}
+
+fn hornear(e: Esqueleto) !Poses = {
+    let ks = keys(e.animaciones)
+    let as_ = ks |> map(k => e.animaciones[k] else Animacion(0.0, []))
+    let cuantos = as_ |> map(a => int(ceil(a.dura * por_segundo - 0.001)) + 1)
+    let desde = fold(cuantos, [1], (acc, n) => acc + [acc[len(acc) - 1] + n])
+    let total = desde[len(desde) - 1]
+    let n = len(e.huesos)
+    let alto = (total * n * 6 + ancho - 1) / ancho
+    if n == 0 { error("tiene animaciones, pero nada que mover") }
+    else if alto > alto_max { error("sus animaciones no entran en una textura: {total} cuadros de {n} huesos") } else {
+        let quieto = [Cuadro(matrices(e, e.nodos))]
+        let cs = fold(range(len(ks)), quieto, (acc, i) => acc + (range(cuantos[i]) |> map(k =>
+            Cuadro(matrices(e, pose(e, as_[i], min(float(k) / por_segundo, as_[i].dura)))))))
+        let giros = fold(cs, 0.000001, (m, c) => fold(c.ms, m, (m2, x) => max(m2, max(mayor(x, 0), max(mayor(x, 1), mayor(x, 2))))))
+        let lugares = fold(cs, 0.000001, (m, c) => fold(c.ms, m, (m2, x) => max(m2, mayor(x, 3))))
+        let px = range(alto * ancho) |> map(i => if i >= total * n * 6 { i32(0) } else {
+            let m = cs[i / (n * 6)].ms[i / 6 % n]
+            let f = i % 6 / 2
+            if i % 2 == 0 { juntos(a_16(celda(m, f, 0), giros), a_16(celda(m, f, 1), giros)) }
+            else { juntos(a_16(celda(m, f, 2), giros), a_16(celda(m, f, 3), lugares)) }
+        })
+        Poses(Texture(ancho, alto, px, false), [giros, lugares, float(n), 0.0],
+            fold(range(len(ks)), [:], (d, i) => d with [ks[i]: Clip(desde[i], cuantos[i], as_[i].dura)]))
+    }
+}
+
+// El cuadro de la textura a los x segundos
+fn cuadro(c: Clip, x: float) int = c.desde + min(max(int(x * por_segundo + 0.5), 0), c.cuadros - 1)

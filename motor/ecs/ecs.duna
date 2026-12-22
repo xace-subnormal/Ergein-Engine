@@ -8,6 +8,8 @@ type Transform {pos: t.Vec3[float], rot: t.Quat[float], escala: t.Vec3[float]}
 // Con material "", malla es el nombre de un modelo
 type Visible {malla: string, material: string, referencia: string}
 type Camara {fov_y: float}
+// Qué animación de su modelo usa para cada papel; ver animar.duna
+type Papeles { de: [string: string] }
 // luz: hacia dónde está el sol; fondo: el color del horizonte
 // hora: de 0 a 24, o -1 si la luz no depende de ella; dia: cuántos minutos dura un día
 // entero al jugar, o 0 si la hora no pasa
@@ -30,12 +32,16 @@ fn en(pos: t.Vec3[float]) Transform = sin_transform with {pos: pos}
 arena Mundo {
     data Transforms: [int: Transform] = [:]
     data Visibles: [int: Visible] = [:]
+    data Animados: [int: Papeles] = [:]
+    data Poses: [int: []f32] = [:]          // en qué cuadro va cada una; ver graphics/types.duna
     data Camaras: [int: Camara] = [:]
     // con pos y dir vistas desde el objeto
     data Luces: [int: g.Luz] = [:]
     // Quién pertenece a cada sistema del juego, con qué valores
     data Miembros: [string: [int: Valores]] = [:]
     data CamaraActiva: int = -1
+    // la entidad que no se dibuja, o -1: el jugador en primera persona
+    data Oculta: int = -1
     data Entorno: Ambiente = Ambiente(t.Vec3(0.4, 1.0, -0.6), i32(0), 16.0 / 9.0, g.despejado, -1.0, 0.0)
 }
 

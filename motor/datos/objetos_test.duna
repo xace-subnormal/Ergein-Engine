@@ -25,7 +25,7 @@ test "un objeto es su aspecto, su choque y sus sistemas" {
 
 test "cada entidad queda en los sistemas de su objeto, con los valores que no se escriben" {
     let camara = try objetos.leer(`{"sistemas": {"camara": {}}}`, conocidos)
-    let refs = ["a": datos.Referencia("barril", ecs.sin_transform), "ojo": datos.Referencia("camara", ecs.sin_transform)]
+    let refs = ["a": datos.en("barril", ecs.sin_transform), "ojo": datos.en("camara", ecs.sin_transform)]
     let i = try datos.instanciar(datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0, g.despejado, -1.0, 0.0)),
         ["barril": try objetos.leer(barril, conocidos), "camara": camara])
     let ms = ecs.miembros(i.miembros, "gira")
@@ -36,7 +36,7 @@ test "cada entidad queda en los sistemas de su objeto, con los valores que no se
 }
 
 test "los errores dicen qué está mal y qué se puede poner" {
-    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, luz, gira")
+    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, jugador, luz, personaje, sigue, gira")
     assert(falla(`{"sistemas": {"gira": {"rapidez": 1}}}`) == "sistema gira: no existe rapidez; puede llevar velocidad")
     assert(contains(falla(`{"choque": {"forma": "cono"}}`), "la forma cono no existe"))
     assert(contains(falla(`{"choque": {"forma": "esfera", "radio": 0}}`), "mayor que 0"))
@@ -64,7 +64,7 @@ test "varias formas se leen, se guardan una por línea y quedan en la entidad" {
     assert(objetos.choques_de(r) == cs)
     assert((lines(texto) |> filter(l => contains(l, "forma")) |> count) == 2)
     let ojo = try objetos.leer(`{"sistemas": {"camara": {}}}`, conocidos)
-    let refs = ["a": datos.Referencia("barril", ecs.sin_transform), "ojo": datos.Referencia("camara", ecs.sin_transform)]
+    let refs = ["a": datos.en("barril", ecs.sin_transform), "ojo": datos.en("camara", ecs.sin_transform)]
     let i = try datos.instanciar(datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0, g.despejado, -1.0, 0.0)), ["barril": r, "camara": ojo])
     let nada: []fisica.Colisionador = []
     assert((i.colisionadores[0] else nada) == cs)
@@ -86,10 +86,10 @@ test "una forma inclinada se guarda en grados" {
 }
 
 fn descrito() datos.Base = datos.Base([datos.Modelo("barril"), datos.Solido(fisica.solido(fisica.Esfera(1.0))),
-    datos.sistema("fisica", ["masa": 3.0]), datos.sistema("gira", [:])])
+    datos.sistema("fisica", ["masa": 3.0, "rebote": 0.4]), datos.sistema("gira", [:])])
 
 test "describirlo con código o en un archivo da lo mismo" {
-    let texto = `{"aspecto": {"modelo": "barril"}, "choque": {"forma": "esfera", "radio": 1}, "sistemas": {"fisica": {"masa": 3}, "gira": {}}}`
+    let texto = `{"aspecto": {"modelo": "barril"}, "choque": {"forma": "esfera", "radio": 1}, "sistemas": {"fisica": {"masa": 3, "rebote": 0.4}, "gira": {}}}`
     assert(try objetos.completar(descrito(), conocidos) == try objetos.leer(texto, conocidos))
 }
 
@@ -99,7 +99,7 @@ test "el archivo manda en lo que dice, y lo demás queda como en el código" {
     assert(r.errores == [] and keys(r.bases) == ["barril", "caja"])
     let b = try r.bases["barril"]
     assert(objetos.sistemas_de(b) == ["gira", "fisica"] and len(objetos.choques_de(b)) == 1)
-    assert(b.partes |> filter(p => match p { Movil(c) => c.masa == 9.0, Modelo(m) => m == "barril", else => false }) |> count == 2)
+    assert(b.partes |> filter(p => match p { Sistema(s, v) => s == "fisica" and v.de == ["masa": 9.0, "rebote": 0.4, "sin_giro": 0.0], Modelo(m) => m == "barril", else => false }) |> count == 2)
 }
 
 test "un error en el código o en un archivo dice de qué objeto es" {
@@ -114,4 +114,14 @@ test "a uno del código se le puede quitar el choque desde el visor" {
     let texto = try objetos.cambiar_choque("{{}}", datos.Base([]), true)
     let b = try objetos.leer_sobre(texto, conocidos, descrito())
     assert(len(objetos.choques_de(b)) == 0)
+}
+
+test "un modelo dice qué animación usa para cada papel" {
+    let b = try objetos.leer(`{"aspecto": {"modelo": "zorro", "animaciones": {"quieto": "Survey", "camina": "Walk"}}}`, conocidos)
+    let bs = ["zorro": b]
+    assert(datos.errores_animaciones(bs, ["zorro": ["Run", "Survey", "Walk"]]) == [])
+    assert(datos.errores_animaciones(bs, ["zorro": ["Run", "Walk"]]) == ["base zorro: el modelo zorro no tiene la animación Survey; tiene Run, Walk"])
+    let i = datos.agregar(datos.vacia, 3, "", ecs.sin_transform, b)
+    assert(((i.animados[3] else ecs.Papeles([:])).de["camina"] else "") == "Walk")
+    assert(contains(falla(`{"aspecto": {"malla": "cubo", "material": "rojo", "animaciones": {}}}`), "solo un modelo"))
 }

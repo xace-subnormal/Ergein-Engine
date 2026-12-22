@@ -5,6 +5,11 @@ layout(location = 8) in vec4 m0;
 layout(location = 9) in vec4 m1;
 layout(location = 10) in vec4 m2;
 layout(location = 11) in vec4 m3;
+layout(location = 12) in vec4 lugar;
+#ifdef HUESOS
+uniform sampler2D texture1;
+#incluir huesos.glsl
+#endif
 uniform mat4 desde_luz;
 uniform vec4 casilla;       // qué parte de la textura le toca: escala y corrimiento; z: el alcance, o 0 si es el sol
 uniform vec2 repetir;
@@ -13,7 +18,11 @@ out float distancia;
 out vec3 adentro;
 
 void main() {
-    vec4 q = desde_luz * mat4(m0, m1, m2, m3) * vec4(pos, 1.0);
+    vec4 q = vec4(pos, 1.0);
+#ifdef HUESOS
+    q.xyz = q * mover(texture1, lugar);
+#endif
+    q = desde_luz * mat4(m0, m1, m2, m3) * q;
     coord = uv * repetir;
     distancia = casilla.z > 0.0 ? q.w / casilla.z : q.z * 0.5 + 0.5;
     adentro = vec3(q.xy, casilla.z > 0.0 ? q.w : 0.0);

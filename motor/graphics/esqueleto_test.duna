@@ -1,0 +1,93 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m4.duna"
+use "../avmath/q.duna"
+use "mesh.duna"
+use "gltf.duna"
+use "esqueleto.duna"
+
+// Un triángulo con dos huesos: el segundo está en (0, 1, 0), lleva la punta de arriba, que
+// está en (0, 2, 0), y gira 90 grados en un segundo. De él cuelga otro triángulo, sin huesos
+const modelo: string = `{"asset": {"version": "2.0"}, "buffers": [{"byteLength": 264, "uri": "data:;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAABAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIC/AAAAAAAAgD8AAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAPMENT/zBDU/"}], "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 12}, {"buffer": 0, "byteOffset": 48, "byteLength": 48}, {"buffer": 0, "byteOffset": 96, "byteLength": 128}, {"buffer": 0, "byteOffset": 224, "byteLength": 8}, {"buffer": 0, "byteOffset": 232, "byteLength": 32}], "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}, {"bufferView": 1, "componentType": 5121, "count": 3, "type": "VEC4"}, {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4"}, {"bufferView": 3, "componentType": 5126, "count": 2, "type": "MAT4"}, {"bufferView": 4, "componentType": 5126, "count": 2, "type": "SCALAR"}, {"bufferView": 5, "componentType": 5126, "count": 2, "type": "VEC4"}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}]}, {"primitives": [{"attributes": {"POSITION": 0}}]}], "nodes": [{"mesh": 0, "skin": 0}, {"children": [2]}, {"translation": [0, 1, 0], "children": [3]}, {"mesh": 1}], "skins": [{"joints": [1, 2], "inverseBindMatrices": 3}], "animations": [{"name": "dobla", "samplers": [{"input": 4, "output": 5}], "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}]}], "scenes": [{"nodes": [0, 1]}]}`
+
+const sin_otros: [](string, []u8) = []
+
+fn cerca(a: t.Vec3[float], b: t.Vec3[float]) bool = v3.length(a - b) < 0.0001
+
+// Lo que hace la GPU
+fn mover(m: mesh.Malla, hs: []t.Mat4[float], i: int) t.Vec3[float] = {
+    let h = m.huesos[i]
+    let w = m.pesos[i]
+    let p = m.posiciones[i]
+    m4.transform_point(hs[int(h.x)], p) * w.x + m4.transform_point(hs[int(h.y)], p) * w.y + m4.transform_point(hs[int(h.z)], p) * w.z + m4.transform_point(hs[int(h.w)], p) * w.w
+}
+
+fn tiene(m: mesh.Malla, hs: []t.Mat4[float], p: t.Vec3[float]) bool = range(len(m.posiciones)) |> filter(i => cerca(mover(m, hs, i), p)) |> count > 0
+
+test "en reposo, los huesos dejan todo donde está el modelo quieto" {
+    let m = try gltf.leer(bytes(modelo), sin_otros)
+    let hs = esqueleto.matrices(m.esqueleto, m.esqueleto.nodos)
+    assert(len(hs) == 3)
+    let p = m.piezas[0]
+    assert(len(p.viva.posiciones) == len(p.malla.posiciones))
+    let mal = range(len(p.malla.posiciones)) |> filter(i => not cerca(mover(p.viva, hs, i), p.malla.posiciones[i])) |> count
+    assert(mal == 0)
+}
+
+test "la animación dobla lo que lleva el hueso, y lo que cuelga de él" {
+    let m = try gltf.leer(bytes(modelo), sin_otros)
+    let a = try m.esqueleto.animaciones["dobla"]
+    assert(a.dura == 1.0)
+    let v = m.piezas[0].viva
+    let hs = esqueleto.matrices(m.esqueleto, esqueleto.pose(m.esqueleto, a, 1.0))
+    // la punta pasa de (0, 2) a (-1, 1), y con x reflejada queda en (1, 1); la base no se mueve
+    assert(tiene(v, hs, t.Vec3(1.0, 1.0, 0.0)) and tiene(v, hs, v3.ZERO) and tiene(v, hs, -v3.I))
+    // la punta del que cuelga: (0, 2) desde el hueso
+    assert(tiene(v, hs, t.Vec3(2.0, 1.0, 0.0)))
+    let medio = esqueleto.matrices(m.esqueleto, esqueleto.pose(m.esqueleto, a, 0.5))
+    assert(tiene(v, medio, t.Vec3(sqrt(0.5), 1.0 + sqrt(0.5), 0.0)))
+}
+
+test "a saltos no hay valores intermedios, y pasado el final queda el último" {
+    let c = esqueleto.Canal(0, 0, 1, [0.0, 1.0, 2.0], [0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 9.0, 0.0, 0.0])
+    assert(esqueleto.en(c, 0.9).x == 0.0 and esqueleto.en(c, 1.5).x == 5.0 and esqueleto.en(c, 7.0).x == 9.0)
+    let l = c with { modo: 0 }
+    assert(abs(esqueleto.en(l, 0.5).x - 2.5) < 0.000001 and esqueleto.en(l, -1.0).x == 0.0)
+}
+
+test "un cúbico pasa por sus puntos con la pendiente que dice" {
+    // cada punto: pendiente de entrada, valor, pendiente de salida. x = 3t entre 0 y 2
+    let c = esqueleto.Canal(0, 0, 2, [0.0, 2.0], [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 3.0, 0.0, 0.0, 6.0, 0.0, 0.0, 3.0, 0.0, 0.0])
+    assert(abs(esqueleto.en(c, 0.5).x - 1.5) < 0.000001 and abs(esqueleto.en(c, 1.7).x - 5.1) < 0.000001)
+}
+
+test "los giros van por el camino corto" {
+    let a = q.axis_angle(v3.J, 0.2)
+    let b = q.axis_angle(v3.J, 1.0)
+    let r = esqueleto.girar_hacia(a, t.Quat(-b.v, -b.w), 0.25)
+    assert(cerca(q.rotate(r, v3.K), q.rotate(q.axis_angle(v3.J, 0.4), v3.K)))
+}
+
+// Lo que lee shaders/huesos.glsl
+fn leer(p: esqueleto.Poses, cuadro: int, hueso: int, fila: int, columna: int) float = {
+    let i = (cuadro * int(p.rango[2]) + hueso) * 6 + fila * 2 + columna / 2
+    let c = int(p.textura.px[i])
+    let entero = if c < 0 { c + 4294967296 } else { c }
+    let v = if columna % 2 == 0 { entero / 256 % 65536 } else { entero % 256 * 256 + 255 - entero / 16777216 }
+    (float(v) / 32767.0 - 1.0) * (if columna == 3 { p.rango[1] } else { p.rango[0] })
+}
+
+test "la textura guarda las mismas matrices" {
+    let m = try gltf.leer(bytes(modelo), sin_otros)
+    let e = m.esqueleto
+    let p = try esqueleto.hornear(e)
+    let c = try p.clips["dobla"]
+    assert(c == esqueleto.Clip(1, 61, 1.0) and esqueleto.cuadro(c, 0.5) == 31 and esqueleto.cuadro(c, 9.0) == 61)
+    let hs = esqueleto.matrices(e, esqueleto.pose(e, try e.animaciones["dobla"], 0.5))
+    let mal = range(3 * 12) |> filter(k => {
+        let x = hs[k / 12]
+        let col = [x.c0, x.c1, x.c2, x.c3][k % 4]
+        abs(leer(p, 31, k / 12, k % 12 / 4, k % 4) - [col.x, col.y, col.z][k % 12 / 4]) > 0.0001
+    }) |> count
+    assert(mal == 0)
+}

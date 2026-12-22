@@ -17,13 +17,13 @@ fn contexto() render.Contexto = {
     let ms = ["cubo": mesh.cubo()]
     let ts: [string: Texture] = [:]
     let mats = ["naranja": recursos.Material("prueba", ["color": [1.0, 0.5, 0.25]], [], false)]
-    render.Contexto(mats, ss, recursos.Index(recursos.indices_de([:], ms), recursos.indices_de([:], ss), recursos.indices_de([:], ts)), [:], [:], [:])
+    render.Contexto(mats, ss, recursos.Index(recursos.indices_de([:], ms), recursos.indices_de([:], ss), recursos.indices_de([:], ts)), [:], [:], [:], [:])
 }
 
 const cam: g.Camara = g.Camara(t.Vec3(0.0, 2.0, -6.0), m3.I, 1.0)
 
 fn objeto(material: string) g.Objeto =
-g.Objeto("cubo", material, t.Vec3(0.0, 0.0, 0.0), m3.I, t.Vec3(1.0, 1.0, 1.0), "")
+g.Objeto("cubo", material, t.Vec3(0.0, 0.0, 0.0), m3.I, t.Vec3(1.0, 1.0, 1.0), "", [])
 
 fn escena(os: []g.Objeto) g.Escena = g.Escena(cam, os, t.Vec3(0.0, 1.0, 0.0), i32(0), [], g.despejado, 0.5)
 

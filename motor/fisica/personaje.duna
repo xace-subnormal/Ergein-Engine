@@ -1,0 +1,191 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "fisica.duna"
+use "paso.duna"
+use "colisiones.duna" as colision
+use math
+
+// Lo que está en el sistema "personaje" camina: sube y baja escalones y rampas, salta y empuja
+// cosas. Necesita "fisica" y una forma que no sea sensor, mejor una cápsula. Adónde va lo dice
+// otro sistema en Quiere: el jugador (motor/ecs/jugador.duna) o uno del juego, para los demás.
+// Aquí solo se decide su velocidad; con qué choca lo resuelve paso.simular
+
+// hacia: la dirección en el plano, con largo de 0 a 1 (la mitad es ir más lento), o más para
+// correr. mira: hacia dónde queda de frente; con ZERO, hacia donde camina
+type Intencion { hacia: t.Vec3[float], salta: bool, mira: t.Vec3[float] }
+
+// apoyado: si está en el suelo; solo: cuántos segundos lleva sin él
+// subiendo: lo que falta para terminar de pasar sobre un escalón
+type Estado { apoyado: bool, solo: float, saltando: bool, subiendo: float }
+
+arena Personajes {
+    data Quiere: [int: Intencion] = [:]
+    data Estados: [int: Estado] = [:]
+}
+
+const inicial: Estado = Estado(false, 1.0, false, 0.0)
+
+private const aire_debajo: float = 0.03         // a esta distancia ya se considera que pisa
+private const paso_alto: float = 0.02           // de a cuánto se buscan las alturas
+private const perdon: float = 0.1               // segundos en los que todavía se puede saltar
+private const acelera: float = 45.0
+private const vueltas: float = 12.0             // radianes por segundo al darse vuelta
+
+private fn plano(v: t.Vec3[float]) t.Vec3[float] = t.Vec3(v.x, 0.0, v.z)
+
+// ------------------------------------------------ mirar alrededor
+
+// Una forma que no se mueve de su lugar al caminar, y la velocidad de su dueño
+type Vecina { pieza: colision.Pieza, vel: t.Vec3[float], movible: bool }
+
+// Las formas sólidas de los demás que están a menos de radio
+fn vecinas(is: []paso.Item, yo: int, centro: t.Vec3[float], radio: float) []Vecina = {
+    let nada: []Vecina = []
+    let d = v3.ONE * radio
+    fold(is, nada, (acc, i) => if i.id == yo { acc } else {
+        acc + (i.cols
+            |> filter(c => not c.sensor)
+            |> map(c => Vecina(colision.Pieza(ecs.Transform(i.tr.pos + q.rotate(i.tr.rot, c.centro), q.mul(i.tr.rot, c.giro), v3.ONE), c.forma), i.cuerpo.vel, paso.movible(i)))
+            |> filter(v => colision.alcanza(v.pieza, centro - d, centro + d)))
+    })
+}
+
+// La forma puesta en varios lugares a la vez: qué toca en cada uno. En los contactos, a es el
+// lugar y b la vecina
+fn probar(forma: fisica.Forma, rot: t.Quat[float], lugares: []t.Vec3[float], vs: []Vecina) []colision.Contacto = {
+    let n = len(lugares)
+    let mias = lugares |> map(p => colision.Pieza(ecs.Transform(p, rot, v3.ONE), forma))
+    let suyas = vs |> map(v => v.pieza)
+    let todas: []colision.Pieza = mias + suyas
+    colision.contactos(todas, (a, b) => a < n and b >= n) |> map(c => c with { b: c.b - n })
+}
+
+// ------------------------------------------------ caminar
+
+type Ajustes { velocidad: float, salto: float, escalon: float, pendiente: float, aire: float }
+
+fn ajustes(v: ecs.Valores) Ajustes = Ajustes(ecs.valor(v, "velocidad"), ecs.valor(v, "salto"), ecs.valor(v, "escalon"),
+    cos(math.radians(ecs.valor(v, "pendiente"))), ecs.valor(v, "aire"))
+
+type Paso { tr: ecs.Transform, cuerpo: fisica.Cuerpo, estado: Estado }
+
+private fn ancho(f: fisica.Forma) float = match f { Esfera(r) => r, Caja(m) => min(m.x, m.z), Capsula(r, _) => r }
+
+// Cuánto se puede bajar hasta pisar algo, si está a menos de escalon; si no, 0
+private fn bajar(forma: fisica.Forma, rot: t.Quat[float], p: t.Vec3[float], vs: []Vecina, a: Ajustes) float = {
+    let n = int(a.escalon / paso_alto)
+    let cs = probar(forma, rot, range(n) |> map(k => p - v3.J * (paso_alto * float(k + 1))), vs)
+    let primero = fold(cs, n, (m, c) => min(m, c.a))
+    if primero < n and (cs |> filter(c => c.a == primero and -c.normal.y >= a.pendiente) |> count) > 0 { paso_alto * float(primero) } else { 0.0 }
+}
+
+// Cuánto hay que subir para pasar sobre lo que está adelante, o 0 si no se puede
+private fn subir(forma: fisica.Forma, rot: t.Quat[float], p: t.Vec3[float], dir: t.Vec3[float], vs: []Vecina, a: Ajustes) float = {
+    let n = int(a.escalon / paso_alto) + 1
+    let fijas: []Vecina = vs |> filter(v => not v.movible)
+    let adelante = p + dir * (ancho(forma) * 0.67)
+    let cs = probar(forma, rot, range(n) |> map(k => adelante + v3.J * (paso_alto * float(k))), fijas)
+    // la primera altura en la que no toca nada
+    let libre = fold(range(n), -1, (m, k) => if m < 0 and (cs |> filter(c => c.a == k) |> count) == 0 { k } else { m })
+    if libre <= 0 { 0.0 } else {
+        let pisa = cs |> filter(c => c.a == libre - 1 and -c.normal.y >= a.pendiente) |> count
+        let alto = paso_alto * float(libre)
+        let techo = probar(forma, rot, [p + v3.J * alto], vs) |> filter(c => c.normal.y > 0.3) |> count
+        if pisa > 0 and techo == 0 { alto } else { 0.0 }
+    }
+}
+
+private fn hacia_(v: t.Vec3[float], meta: t.Vec3[float], cuanto: float) t.Vec3[float] = {
+    let d = meta - v
+    let l = v3.length(d)
+    if l <= cuanto { meta } else { v + d * (cuanto / l) }
+}
+
+private fn de_frente(rot: t.Quat[float], mira: t.Vec3[float], cuanto: float) t.Quat[float] = {
+    let f = q.rotate(rot, v3.K)
+    let ahora = atan2(f.x, f.z)
+    let falta = if v3.length(mira) < 0.05 { 0.0 } else { atan2(mira.x, mira.z) - ahora }
+    let corta = atan2(sin(falta), cos(falta))
+    q.axis_angle(v3.J, ahora + min(max(corta, -cuanto), cuanto))
+}
+
+// Un cuadro de un personaje. yo es el suyo entre is; tr, el de su objeto
+fn mover(is: []paso.Item, yo: paso.Item, tr: ecs.Transform, a: Ajustes, quiere: Intencion, e: Estado, gravedad: float, dt: float) Paso = {
+    let solidas: []fisica.Colisionador = yo.cols |> filter(c => not c.sensor)
+    if len(solidas) == 0 or dt <= 0.0 { Paso(tr, yo.cuerpo, e) } else {
+    let forma = solidas[0].forma
+    let rot = q.mul(yo.tr.rot, solidas[0].giro)
+    let p = yo.tr.pos + q.rotate(yo.tr.rot, solidas[0].centro)
+    let vel = yo.cuerpo.vel
+    let alcance = match forma { Esfera(r) => r, Caja(m) => v3.length(m), Capsula(r, medio) => r + medio }
+    let vs = vecinas(is, yo.id, p, alcance + a.escalon + 0.5)
+    let quiero = plano(quiere.hacia) * a.velocidad
+    let rapidez = v3.length(quiero)
+    let dir = v3.normalize_or_zero(quiero)
+
+    // el suelo: de lo que pisa, lo que más sube hacia donde va
+    let abajo = probar(forma, rot, [p - v3.J * aire_debajo], vs) |> filter(c => -c.normal.y >= a.pendiente)
+    let sube = e.saltando and vel.y > 0.0
+    let toca = len(abajo) > 0 and not sube
+    let baja = if e.apoyado and not toca and not sube and e.subiendo <= 0.0 { bajar(forma, rot, p, vs, a) } else { 0.0 }
+    let cs = if baja > 0.0 { probar(forma, rot, [p - v3.J * (baja + aire_debajo)], vs) |> filter(c => -c.normal.y >= a.pendiente) } else { abajo }
+    let pisa = toca or (baja > 0.0 and len(cs) > 0)
+    let suelo = if pisa { fold(cs, cs[0], (m, c) => if v3.dot(c.normal, dir) > v3.dot(m.normal, dir) { c } else { m }) } else { colision.Contacto(0, 0, v3.ZERO, -v3.J, 0.0) }
+
+    // lo que corta el paso y no se puede pisar: contra eso no se empuja, salvo que se mueva
+    let muros = probar(forma, rot, [p + v3.J * aire_debajo + dir * 0.06], vs) |> filter(c =>
+        -c.normal.y < a.pendiente and v3.dot(c.normal, dir) > 0.1 and not vs[c.b].movible)
+    let alto = if len(muros) > 0 and rapidez > 0.1 and (pisa or e.subiendo > 0.0) { subir(forma, rot, p, dir, vs, a) } else { 0.0 }
+    let subiendo = if rapidez <= 0.1 { 0.0 } else if alto > 0.0 { min(ancho(forma) * 1.2 / rapidez, 0.6) } else { max(e.subiendo - dt, 0.0) }
+    let libre = if alto > 0.0 or subiendo > 0.0 { quiero } else {
+        fold(muros, quiero, (w, c) => {
+            let n = v3.normalize_or_zero(plano(c.normal))
+            w - n * max(v3.dot(w, n), 0.0)
+        })
+    }
+
+    let apoyado = pisa or subiendo > 0.0
+    let salta = quiere.salta and not sube and (apoyado or (e.solo < perdon and not e.saltando))
+    // sobre algo que se mueve, se va con él
+    let lleva = if pisa and len(vs) > 0 { vs[suelo.b].vel } else { v3.ZERO }
+    let n = -suelo.normal
+    let horizontal = hacia_(plano(vel) - plano(lleva), libre, acelera * (if apoyado { 1.0 } else { a.aire }) * dt) + plano(lleva)
+    let propia = horizontal - plano(lleva)
+    // la distancia que queda hasta el suelo se cierra de a poco
+    let aire = if pisa { max(aire_debajo * n.y - suelo.hondo - 0.002, 0.0) } else { 0.0 }
+    let vy = if salta { sqrt(2.0 * gravedad * a.salto) + max(lleva.y, 0.0) }
+        else if subiendo > 0.0 { 0.0 }
+        else if pisa { lleva.y - (propia.x * n.x + propia.z * n.z) / n.y - aire * 0.3 / dt }
+        else { vel.y }
+    let frente = de_frente(tr.rot, if v3.length(quiere.mira) > 0.05 { plano(quiere.mira) } else { quiero }, vueltas * dt)
+    Paso(tr with { pos: tr.pos + v3.J * (if salta { 0.0 } else { alto - baja }), rot: frente },
+        yo.cuerpo with { vel: t.Vec3(horizontal.x, vy, horizontal.z), sin_giro: true, sin_roce: true, sin_peso: apoyado and not salta },
+        Estado(apoyado and not salta, if apoyado and not salta { 0.0 } else { e.solo + dt }, salta or (e.saltando and not apoyado), if salta { 0.0 } else { subiendo }))
+    }
+}
+
+const nadie: Intencion = Intencion(v3.ZERO, false, v3.ZERO)
+
+process caminar
+    on     changed(Frame)
+    read   Frame, Quiere, ecs.Miembros, fisica.Colisionadores, fisica.Gravedad
+    update Estados, ecs.Transforms, fisica.Cuerpos
+= {
+    let ms = ecs.miembros(ecs.Miembros, "personaje")
+    if len(ms) > 0 {
+        let is = paso.items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores)
+        let dt = min(Frame.dt, paso.dt_max)
+        let antes = Estados
+        let gravedad = max(-fisica.Gravedad.y, 0.0)
+        let quienes = is |> filter(i => contains(ms, i.id) and paso.movible(i))
+        let ts = ecs.Transforms
+        let ps = quienes |> map(i => (i.id, mover(is, i, ts[i.id] else ecs.sin_transform, ajustes(ms[i.id] else ecs.Valores([:])),
+            Quiere[i.id] else nadie, antes[i.id] else inicial, gravedad, dt)))
+        ecs.Transforms = fold(ps, ts, (m, x) => m with [x.0: x.1.tr])
+        fisica.Cuerpos = fold(ps, fisica.Cuerpos, (m, x) => m with [x.0: x.1.cuerpo])
+        let nada: [int: Estado] = [:]
+        Estados = fold(ps, nada, (m, x) => m with [x.0: x.1.estado])
+    }
+}

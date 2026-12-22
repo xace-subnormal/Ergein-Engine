@@ -1,0 +1,28 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "mesh.duna"
+use "simplificar.duna"
+
+fn persona() mesh.Malla = {
+    let m = mesh.persona()
+    m with {
+        huesos: m.posiciones |> map(p => t.Vec4(1.0, 2.0, 3.0, 4.0))
+        pesos: m.posiciones |> map(p => t.Vec4(0.1, 0.5, 0.1, 0.3))
+        colores: m.posiciones |> map(p => v3.ONE)
+    }
+}
+
+test "cada nivel tiene menos triángulos y ocupa casi lo mismo" {
+    let m = persona()
+    let a = try mesh.validar(simplificar.simplificar(m, 1))
+    let b = try mesh.validar(simplificar.simplificar(m, 2))
+    assert(len(a.indices) < len(m.indices) and len(b.indices) < len(a.indices) and len(b.indices) > 0)
+    let alto = max(b.posiciones |> map(p => p.y)) - min(b.posiciones |> map(p => p.y))
+    assert(alto > 1.6 and alto <= 1.81)
+    assert(simplificar.simplificar(m, 0) == m)
+}
+
+test "quedan los huesos que más pesan, y siguen sumando 1" {
+    let (h, w) = simplificar.con_huesos(t.Vec4(1.0, 2.0, 3.0, 4.0), t.Vec4(0.1, 0.5, 0.1, 0.3), 2)
+    assert(h.x == 2.0 and h.y == 4.0 and abs(w.x - 0.625) < 0.000001 and abs(w.y - 0.375) < 0.000001 and w.z == 0.0)
+}

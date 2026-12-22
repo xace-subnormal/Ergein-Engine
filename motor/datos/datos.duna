@@ -1,7 +1,9 @@
+use "../avmath/types.duna" as t
 use "../ecs/ecs.duna"
 use "../graphics/types.duna" as g
 use "../fisica/fisica.duna"
 use lists
+use math
 
 // Una base dice qué es algo; una referencia, dónde hay uno. El motor solo conoce
 // estos tipos: el contenido del juego vive en la carpeta datos/
@@ -11,13 +13,11 @@ type Parte {
     Dibujo(malla: string, material: string)
     // un modelo de la carpeta modelos/, con sus materiales
     Modelo(nombre: string)
-    Ojo(fov_y: float)
-    Luz(l: g.Luz)
-    // una de las formas con las que choca; sin Movil, es estático
+    // cuál de las animaciones de su modelo usa para cada papel: ["quieto": "Idle"]
+    Animado(papeles: ecs.Papeles)
+    // una de las formas con las que choca; sin el sistema fisica, es estático
     Solido(c: fisica.Colisionador)
-    // lo que lo hace moverse y caer
-    Movil(c: fisica.Cuerpo)
-    // pertenece a un sistema del juego (juego/sistemas.duna)
+    // pertenece a un sistema, del motor (objetos.del_motor) o del juego (juego/sistemas.duna)
     Sistema(nombre: string, valores: ecs.Valores)
 }
 
@@ -26,7 +26,26 @@ type Base { partes: []Parte }
 // Para describir una base con código. Vale para todos, también "fisica", "luz" y "camara"
 fn sistema(nombre: string, valores: [string: float]) Parte = Sistema(nombre, ecs.Valores(valores))
 
-type Referencia { base: string, lugar: ecs.Transform }
+// cambios: los valores que en esta son otros que en su base: ["luz": ["alcance": 12.0]]
+type Referencia { base: string, lugar: ecs.Transform, cambios: [string: [string: float]] }
+
+const sin_cambios: [string: [string: float]] = [:]
+
+fn en(base: string, lugar: ecs.Transform) Referencia = Referencia(base, lugar, sin_cambios)
+
+// Lo que es esa referencia: su base con los cambios
+fn propia(r: Referencia, bases: [string: Base]) Base = {
+    let b = bases[r.base] else Base()
+    if len(r.cambios) == 0 { b } else {
+        Base(b.partes |> map(p => match p {
+            Sistema(nombre, v) => match r.cambios[nombre] {
+                ok(c) => Sistema(nombre, ecs.Valores(fold(keys(c), v.de, (m, k) => m with [k: c[k] else 0.0])))
+                error(_) => p
+            }
+            else => p
+        }))
+    }
+}
 
 // Un lugar del juego. Las claves de refs son los nombres de las referencias;
 // camara es el nombre de la que mira
@@ -36,6 +55,7 @@ type Celda { refs: [string: Referencia], camara: string, entorno: ecs.Ambiente }
 type Instancia {
     transforms: [int: ecs.Transform]
     visibles: [int: ecs.Visible]
+    animados: [int: ecs.Papeles]
     camaras: [int: ecs.Camara]
     luces: [int: g.Luz]
     colisionadores: [int: []fisica.Colisionador]
@@ -46,6 +66,8 @@ type Instancia {
 
 // ------------------------------------------------ validar
 
+private const sin_errores: []string = []
+
 private fn errores_parte(nombre: string, p: Parte, mallas: []string, materiales: []string, modelos: []string) []string = match p {
     Dibujo(malla, material) =>
         (if lists.has(mallas, malla) {[]} else {["base {nombre}: no existe la malla {malla}"]}) +
@@ -54,25 +76,60 @@ private fn errores_parte(nombre: string, p: Parte, mallas: []string, materiales:
     else => []
 }
 
+fn es_de(p: Parte, sistema: string) bool = match p { Sistema(s, _) => s == sistema, else => false }
+
+private fn errores_personaje(nombre: string, b: Base) []string = {
+    let camina = lists.any(b.partes, p => es_de(p, "personaje"))
+    let cae = lists.any(b.partes, p => es_de(p, "fisica"))
+    let choca = lists.any(b.partes, p => match p { Solido(c) => not c.sensor, else => false })
+    if camina and not (cae and choca) {["base {nombre}: para ser personaje le falta el sistema fisica o un choque"]} else {[]}
+}
+
 fn errores_bases(bases: [string: Base], mallas: []string, materiales: []string, modelos: []string) []string =
     fold(keys(bases), [], (acc, k) =>
-        acc + fold((bases[k] else Base()).partes, [], (es, p) => es + errores_parte(k, p, mallas, materiales, modelos)))
-
-private fn es_ojo(p: Parte) bool = match p { Ojo(_) => true, else => false }
+        acc + errores_personaje(k, bases[k] else Base()) + fold((bases[k] else Base()).partes, [], (es, p) => es + errores_parte(k, p, mallas, materiales, modelos)))
 
 private fn errores_camara(c: Celda, bases: [string: Base]) []string = match c.refs[c.camara] {
     error(_) => ["celda: no existe la referencia {c.camara}, que es su cámara"]
     // si falta la base, ya lo dice errores_celda
     ok(r) => match bases[r.base] {
         error(_) => []
-        ok(b) => if lists.any(b.partes, p => es_ojo(p)) {[]} else {["celda: la cámara {c.camara} usa la base {r.base}, que no tiene Ojo"]}
+        ok(b) => if lists.any(b.partes, p => es_de(p, "camara")) {[]} else {["celda: la cámara {c.camara} usa la base {r.base}, que no está en el sistema camara"]}
     }
+}
+
+// hay: las animaciones de cada modelo
+fn errores_animaciones(bases: [string: Base], hay: [string: []string]) []string = fold(keys(bases), sin_errores, (es, k) => {
+    let b = bases[k] else Base()
+    let modelo = fold(b.partes, "", (m, p) => match p { Modelo(n) => n, else => m })
+    let suyas = hay[modelo] else sin_errores
+    fold(b.partes, es, (acc, p) => match p {
+        Animado(ps) => acc + (unique(values(ps.de)) |> filter(a => not lists.has(suyas, a))
+            |> map(a => "base {k}: el modelo {modelo} no tiene la animación {a}" + (if len(suyas) == 0 { ", ni ninguna" } else { "; tiene " + join(suyas, ", ") })))
+        else => acc
+    })
+})
+
+// Solo se puede cambiar un valor que la base ya tiene
+fn errores_cambios(nombre: string, r: Referencia, b: Base) []string = {
+    let nada: []string = []
+    fold(keys(r.cambios), nada, (es, s) => {
+        let suyos = b.partes |> filter(p => es_de(p, s))
+        if len(suyos) == 0 { es + ["{nombre}: {r.base} no está en el sistema {s}"] } else {
+            let hay = match suyos[0] { Sistema(_, v) => v.de, else => [:] }
+            es + (keys(r.cambios[s] else [:]) |> filter(k => not contains(hay, k)) |> map(k => "{nombre}: el sistema {s} no tiene {k}; tiene " + join(keys(hay), ", ")))
+        }
+    })
 }
 
 fn errores_celda(c: Celda, bases: [string: Base]) []string =
     (c.refs
         |> filter(e => not contains(bases, e.value.base))
         |> map(e => "referencia {e.key}: no existe la base {e.value.base}")) + errores_camara(c, bases)
+    + fold(keys(c.refs), sin_errores, (es, k) => {
+        let r = c.refs[k] else Referencia()
+        match bases[r.base] { ok(b) => es + errores_cambios("referencia {k}", r, b), error(_) => es }
+    })
 
 // ------------------------------------------------ instanciar
 
@@ -82,25 +139,46 @@ fn entidades(c: Celda) [string: int] = {
     range(len(ks)) |> fold([:], (m, i) => m with [ks[i]: i])
 }
 
+// La luz con esos valores, vista desde el objeto
+fn luz(v: [string: float]) g.Luz = {
+    let angulo = min(v["angulo"] else 0.0, 160.0)
+    let baja = math.radians(v["baja"] else 0.0)
+    let foco = angulo > 0.0
+    g.Luz(
+        pos: t.Vec3(0.0, v["alto"] else 0.0, 0.0),
+        dir: t.Vec3(0.0, -sin(baja), cos(baja)),
+        color: t.Vec3(v["rojo"] else 0.0, v["verde"] else 0.0, v["azul"] else 0.0) * (v["fuerza"] else 0.0),
+        alcance: v["alcance"] else 0.0,
+        cos_int: if foco { cos(math.radians(angulo * 0.35)) } else { 2.0 },
+        cos_ext: if foco { cos(math.radians(angulo * 0.5)) } else { -2.0 },
+        sombra: (v["sombra"] else 0.0) != 0.0,
+        canal: -1)
+}
+
 private fn poner(i: Instancia, id: int, referencia: string, p: Parte) Instancia = match p {
     Dibujo(malla, material) => i with { visibles: i.visibles with [id: ecs.Visible(malla, material, referencia)] }
+    Animado(p) => i with { animados: i.animados with [id: p] }
     Modelo(m) => i with { visibles: i.visibles with [id: ecs.Visible(m, "", referencia)] }
-    Ojo(fov_y) => i with { camaras: i.camaras with [id: ecs.Camara(fov_y)] }
-    Luz(l) => i with { luces: i.luces with [id: l] }
     Solido(c) => {
         let nada: []fisica.Colisionador = []
         let otras = i.colisionadores[id] else nada
         i with { colisionadores: i.colisionadores with [id: otras + [c]] }
     }
-    Movil(c) => i with { cuerpos: i.cuerpos with [id: c] }
     Sistema(nombre, valores) => {
+        let v = valores.de
+        if nombre == "camara" { i with { camaras: i.camaras with [id: ecs.Camara(math.radians(v["fov"] else 70.0))] } }
+        else if nombre == "luz" { i with { luces: i.luces with [id: luz(v)] } }
+        else if nombre == "fisica" {
+            i with { cuerpos: i.cuerpos with [id: fisica.cuerpo(v["masa"] else 1.0) with { rebote: v["rebote"] else 0.0, sin_giro: (v["sin_giro"] else 0.0) != 0.0 }] }
+        } else {
         let nada: [int: ecs.Valores] = [:]
         let otros = i.miembros[nombre] else nada
         i with { miembros: i.miembros with [nombre: otros with [id: valores]] }
+        }
     }
 }
 
-const vacia: Instancia = Instancia([:], [:], [:], [:], [:], [:], [:], -1)
+const vacia: Instancia = Instancia([:], [:], [:], [:], [:], [:], [:], [:], -1)
 
 // Una entidad más. referencia: su nombre en la escena, o "" si se puso jugando
 fn agregar(i: Instancia, id: int, referencia: string, lugar: ecs.Transform, b: Base) Instancia =
@@ -109,6 +187,7 @@ fn agregar(i: Instancia, id: int, referencia: string, lugar: ecs.Transform, b: B
 fn quitar(i: Instancia, id: int) Instancia = i with {
     transforms: remove(i.transforms, id),
     visibles: remove(i.visibles, id),
+    animados: remove(i.animados, id),
     camaras: remove(i.camaras, id),
     luces: remove(i.luces, id),
     colisionadores: remove(i.colisionadores, id),
@@ -126,6 +205,6 @@ fn armar(c: Celda, bases: [string: Base]) Instancia = {
     let ids = entidades(c)
     fold(keys(c.refs), vacia with { camara: ids[c.camara] else -1 }, (acc, k) => {
         let r = c.refs[k] else Referencia()
-        agregar(acc, ids[k] else -1, k, r.lugar, bases[r.base] else Base())
+        agregar(acc, ids[k] else -1, k, r.lugar, propia(r, bases))
     })
 }

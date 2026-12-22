@@ -41,3 +41,13 @@ private fn sin_repetir(us: []recursos.Uniform) []recursos.Uniform = {
 fn definir (vertex: string, fragment: string) recursos.ShaderDef = {
     recursos.ShaderDef(vertex, fragment, sin_repetir(uniformados(vertex) + uniformados(fragment)))
 }
+
+// Un shader que puede mover mallas con huesos lo hace entre #ifdef HUESOS y #endif: de ahí
+// salen dos, uno con esa parte y otro sin ella
+private const de_huesos: string = "rango_huesos"
+
+fn tiene_huesos(d: recursos.ShaderDef) bool = lists.any(d.uniformes, u => u.nombre == de_huesos)
+
+fn quieto(d: recursos.ShaderDef) recursos.ShaderDef = d with { uniformes: d.uniformes |> filter(u => u.nombre != de_huesos) }
+
+fn con_huesos(d: recursos.ShaderDef) recursos.ShaderDef = d with { vertex: "#define HUESOS\n" + d.vertex }

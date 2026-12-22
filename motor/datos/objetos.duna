@@ -2,12 +2,10 @@ use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "../ecs/ecs.duna"
 use "../fisica/fisica.duna"
-use "../graphics/types.duna" as g
 use "datos.duna"
 use "celdas.duna"
 use json
 use lists
-use math
 use path
 
 // Un objeto solo dice qué aspecto tiene, con qué choca y a qué sistemas pertenece; lo que hace
@@ -16,6 +14,8 @@ use path
 //   en un archivo  datos/objetos/<nombre>.json, que se puede cambiar sin compilar
 // Con los dos, el archivo manda en lo que dice. Un archivo lleva:
 //   "aspecto":  {"modelo": "arbol"}   o   {"malla": "cubo", "material": "rojo"}
+//               si el modelo trae animaciones, cuál usa para cada papel (ver motor/ecs/animar.duna):
+//               {"modelo": "zorro", "animaciones": {"quieto": "Survey", "camina": "Walk", "corre": "Run"}}
 //   "choque":   {"forma": "caja", "medidas": [ancho, alto, largo]}
 //               {"forma": "esfera", "radio": 0.5}
 //               {"forma": "capsula", "radio": 0.3, "alto": 1.8}
@@ -35,6 +35,13 @@ const del_motor: [string: [string: float]] = [
     // angulo: 0 alumbra para todos lados; otro, un foco hacia el frente del objeto, de tantos
     // grados de lado a lado. baja: grados que se inclina. alto: metros sobre el origen
     "luz": ["rojo": 1.0, "verde": 0.8, "azul": 0.55, "fuerza": 5.0, "alcance": 8.0, "angulo": 0.0, "baja": 0.0, "alto": 0.0, "sombra": 1.0],
+    // camina: velocidad en m/s; salto y escalon, cuántos metros sube; pendiente, los grados que
+    // aguanta sin resbalar; aire, cuánto se maneja en el aire, de 0 a 1. Ver motor/fisica/personaje.duna
+    "personaje": ["velocidad": 4.0, "salto": 1.0, "escalon": 0.35, "pendiente": 50.0, "aire": 0.3],
+    // el personaje que se maneja; corre: cuántas veces más rápido con shift
+    "jugador": ["corre": 1.8, "sensibilidad": 1.0],
+    // la cámara que va con el jugador; distancia 0 es en primera persona
+    "sigue": ["distancia": 4.0, "alto": 1.6],
 ]
 
 arena Objetos {
@@ -59,12 +66,22 @@ private fn positivo(j: json.Json, clave: string) !float = {
     if x <= 0.0 { error("choque: {clave} tiene que ser mayor que 0") } else { x }
 }
 
-private fn aspecto(j: json.Json) !datos.Parte = {
-    let _n = try revisar_campos("aspecto", j, ["modelo", "malla", "material"])
+private fn aspecto(j: json.Json) ![]datos.Parte = {
+    let _n = try revisar_campos("aspecto", j, ["modelo", "malla", "material", "animaciones"])
     if json.has(j, "modelo") {
         if json.has(j, "malla") or json.has(j, "material") { error("aspecto: lleva un modelo, o una malla con su material") }
-        else { datos.Modelo(try json.get_str(j, "modelo")) }
-    } else { datos.Dibujo(try json.get_str(j, "malla"), try json.get_str(j, "material")) }
+        else {
+            let modelo = datos.Modelo(try json.get_str(j, "modelo"))
+            if not json.has(j, "animaciones") { [modelo] } else {
+                let as_ = try json.get(j, "animaciones")
+                let ks = json.keys(as_)
+                let xs = ks |> map(k => match json.get_str(as_, k) { ok(x) => x, error(_) => error("aspecto: la animación para {k} tiene que ser un nombre") })
+                let de: [string: string] = fold(range(len(ks)), [:], (m, i) => m with [ks[i]: xs[i]])
+                [modelo, datos.Animado(ecs.Papeles(de))]
+            }
+        }
+    } else if json.has(j, "animaciones") { error("aspecto: solo un modelo lleva animaciones") }
+    else { [datos.Dibujo(try json.get_str(j, "malla"), try json.get_str(j, "material"))] }
 }
 
 private fn forma(j: json.Json) !fisica.Forma = {
@@ -94,8 +111,9 @@ private fn choque(j: json.Json) !fisica.Colisionador = {
     fisica.Colisionador(f, friccion, sensor, try celdas.vec_o(j, "centro", v3.ZERO), celdas.de_grados(try celdas.vec_o(j, "giro", v3.ZERO)))
 }
 
-// La pertenencia a un sistema, con los valores que faltan
-private fn parte(nombre: string, dados: [string: float], conocidos: [string: [string: float]]) !datos.Parte = {
+// La pertenencia a un sistema. Los valores que faltan salen de antes, si ya estaba en él, o
+// son los de siempre
+private fn parte(nombre: string, dados: [string: float], antes: datos.Base, conocidos: [string: [string: float]]) !datos.Parte = {
     let base = match del_motor[nombre] {
         ok(v) => v
         error(_) => match conocidos[nombre] {
@@ -105,39 +123,22 @@ private fn parte(nombre: string, dados: [string: float], conocidos: [string: [st
     }
     let raros = keys(dados) |> filter(k => not contains(base, k))
     if len(raros) > 0 { error("sistema {nombre}: no existe {raros[0]}; puede llevar " + join(keys(base), ", ")) } else {
-        let v = fold(keys(dados), base, (m, k) => m with [k: dados[k] else 0.0])
-        if nombre == "camara" { datos.Ojo(math.radians(v["fov"] else 70.0)) }
-        else if nombre == "fisica" {
-            datos.Movil(fisica.cuerpo(v["masa"] else 1.0) with { rebote: v["rebote"] else 0.0, sin_giro: (v["sin_giro"] else 0.0) != 0.0 })
-        } else if nombre == "luz" { datos.Luz(luz(v)) } else { datos.Sistema(nombre, ecs.Valores(v)) }
+        let suyos = fold(antes.partes, base, (m, p) => match p { Sistema(s, v) => if s == nombre { v.de } else { m }, else => m })
+        let v = fold(keys(dados), suyos, (m, k) => m with [k: dados[k] else 0.0])
+        datos.sistema(nombre, v)
     }
 }
 
-private fn sistema(nombre: string, j: json.Json, conocidos: [string: [string: float]]) !datos.Parte = {
+private fn sistema(nombre: string, j: json.Json, antes: datos.Base, conocidos: [string: [string: float]]) !datos.Parte = {
     let ks = json.keys(j)
     let xs = ks |> map(k => match json.get_num(j, k) { ok(x) => x, error(_) => error("sistema {nombre}: {k} tiene que ser un número") })
     let v: [string: float] = fold(range(len(ks)), [:], (m, i) => m with [ks[i]: xs[i]])
-    try parte(nombre, v, conocidos)
+    try parte(nombre, v, antes, conocidos)
 }
 
 // Una base del código, con cada sistema revisado y con los valores que no dio
 fn completar(b: datos.Base, conocidos: [string: [string: float]]) !datos.Base =
-    datos.Base(b.partes |> map(p => match p { Sistema(nombre, v) => try parte(nombre, v.de, conocidos), else => p }))
-
-private fn luz(v: [string: float]) g.Luz = {
-    let angulo = min(v["angulo"] else 0.0, 160.0)
-    let baja = math.radians(v["baja"] else 0.0)
-    let foco = angulo > 0.0
-    g.Luz(
-        pos: t.Vec3(0.0, v["alto"] else 0.0, 0.0),
-        dir: t.Vec3(0.0, -sin(baja), cos(baja)),
-        color: t.Vec3(v["rojo"] else 0.0, v["verde"] else 0.0, v["azul"] else 0.0) * (v["fuerza"] else 0.0),
-        alcance: v["alcance"] else 0.0,
-        cos_int: if foco { cos(math.radians(angulo * 0.35)) } else { 2.0 },
-        cos_ext: if foco { cos(math.radians(angulo * 0.5)) } else { -2.0 },
-        sombra: (v["sombra"] else 0.0) != 0.0,
-        canal: -1)
-}
+    datos.Base(b.partes |> map(p => match p { Sistema(nombre, v) => try parte(nombre, v.de, datos.Base([]), conocidos), else => p }))
 
 private fn choques(j: json.Json) ![]datos.Parte = match j {
     Arr(xs) => {
@@ -147,21 +148,21 @@ private fn choques(j: json.Json) ![]datos.Parte = match j {
     else => [datos.Solido(try choque(j))]
 }
 
-private fn es_aspecto(p: datos.Parte) bool = match p { Dibujo(_, _) => true, Modelo(_) => true, else => false }
+private fn es_aspecto(p: datos.Parte) bool = match p { Dibujo(_, _) => true, Modelo(_) => true, Animado(_) => true, else => false }
 
 fn leer(texto: string, conocidos: [string: [string: float]]) !datos.Base = leer_sobre(texto, conocidos, datos.Base([]))
 
-// El objeto del archivo; en lo que no dice, queda lo que ya describía el código. Un sistema se
-// reemplaza entero, con todos sus valores
+// El objeto del archivo; en lo que no dice, queda lo que ya describía el código, también
+// cada valor de un sistema
 fn leer_sobre(texto: string, conocidos: [string: [string: float]], antes: datos.Base) !datos.Base = {
     let j = try json.parse(texto)
     let _n = try revisar_campos("objeto", j, ["aspecto", "choque", "sistemas"])
-    let ver: []datos.Parte = if json.has(j, "aspecto") { [try aspecto(try json.get(j, "aspecto"))] } else { antes.partes |> filter(p => es_aspecto(p)) }
+    let ver: []datos.Parte = if json.has(j, "aspecto") { try aspecto(try json.get(j, "aspecto")) } else { antes.partes |> filter(p => es_aspecto(p)) }
     let choca: []datos.Parte = if json.has(j, "choque") { try choques(try json.get(j, "choque")) } else { antes.partes |> filter(p => es_solido(p)) }
     let vacio: json.Json = json.Null
     let ss = json.get(j, "sistemas") else vacio
     let ks = json.keys(ss)
-    let hace: []datos.Parte = ks |> map(k => try sistema(k, json.get(ss, k) else vacio, conocidos))
+    let hace: []datos.Parte = ks |> map(k => try sistema(k, json.get(ss, k) else vacio, antes, conocidos))
     let hacia: []datos.Parte = antes.partes |> filter(p => sistema_de(p) != "" and not lists.has(ks, sistema_de(p)))
     datos.Base(ver + choca + hacia + hace)
 }
@@ -197,9 +198,6 @@ fn con_choques(b: datos.Base, cs: []fisica.Colisionador) datos.Base =
 
 // El sistema al que mete esa parte, o ""
 private fn sistema_de(p: datos.Parte) string = match p {
-    Ojo(_) => "camara"
-    Movil(_) => "fisica"
-    Luz(_) => "luz"
     Sistema(nombre, _) => nombre
     else => ""
 }
