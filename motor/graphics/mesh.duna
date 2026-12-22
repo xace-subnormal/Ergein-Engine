@@ -1,0 +1,101 @@
+use "../avmath/types.duna" as t
+use "../avmath/v2.duna"
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/m4.duna"
+
+type Malla {
+    posiciones: []t.Vec3[float]
+    normales: []t.Vec3[float]
+    uvs: []t.Vec2[float]
+    colores: []t.Vec3[float]
+    indices: []int
+}
+
+const layout: []int = [3, 3, 2, 3]
+const por_vertice: int = 11
+
+private fn revisar_lista(nombre: string, cuantos: int, n: int) !int = if cuantos != 0 and cuantos != n {error("hay {cuantos} {nombre} para {n} vértices")} else {cuantos}
+
+fn validar(m: Malla) !Malla = {
+    let n = len(m.posiciones)
+    try revisar_lista("normales", len(m.normales), n)
+    try revisar_lista("uvs", len(m.uvs), n)
+    try revisar_lista("colores", len(m.colores,), n)
+    let k = if len(m.indices) == 0 {n} else {len(m.indices)}
+    if n == 0 {error("la malla no tiene vértices")}
+    else if k % 3 !=0 {error("{k} no alcanza para triángulos enteros")}
+    else if len(m.indices) > 0  and ((m.indices |> max) >= n or (m.indices |> min) < 0) {
+        error("hay un índice fuera de los {n} vértices")
+    }
+    else {m}
+}
+
+private fn o_si_no[T](xs: []T, i: int, otro: T) T = if len(xs) == 0 {otro} else {xs[i]}
+
+private fn componente(m: Malla, i: int, k: int) float = {
+    let p = m.posiciones[i]
+    let n = o_si_no(m.normales, i, v3.ZERO)
+    let uv = o_si_no(m.uvs, i, v2.ZERO)
+    let c = o_si_no(m.colores, i, t.Vec3(1.0, 1.0, 1.0))
+    match k {
+        0 => p.x
+        1 => p.y
+        2 => p.z
+        3 => n.x
+        4 => n.y
+        5 => n.z
+        6 => uv.x
+        7 => uv.y
+        8 => c.x
+        9 => c.y
+        else => c.z
+    }
+}
+
+fn to_gpu(m: Malla) !Mesh = {
+    let v = try validar(m)
+    Mesh(
+        range(len(v.posiciones) * por_vertice) |> map(k => f32(componente(v, k / por_vertice, k % por_vertice))),
+        layout,
+        v.indices |> map(i => i32(i))
+    )
+}
+
+fn transformar(m: Malla, mat: t.Mat4[float]) Malla = {
+    let nm = m3.normal_matrix(m4.to_m3(mat))
+    m with {
+        posiciones: m.posiciones |> map(p => m4.transform_point(mat, p))
+        normales: m.normales |> map(n => v3.normalize_or_zero(m3.apply(nm, n)))
+    }
+}
+
+fn unir(a: Malla, b: Malla) Malla = Malla(
+    a.posiciones + b.posiciones,
+    a.normales + b.normales,
+    a.uvs + b.uvs,
+    a.colores + b.colores,
+    a.indices + (b.indices |> map(i => i + len(a.posiciones)))
+)
+
+type Cara {n: t.Vec3[float], u: t.Vec3[float], v: t.Vec3[float]}
+
+const caras: []Cara = [
+    Cara(v3.I, v3.J, v3.K), Cara(-v3.I, v3.J, v3.K),
+    Cara(v3.J, v3.K, v3.I), Cara(-v3.J, v3.K, v3.I),
+    Cara(v3.K, v3.I, v3.J), Cara(-v3.K, v3.I, v3.J)
+]
+
+const esquinas: [](float, float) = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+const patron: []int = [0, 1, 2, 0, 2, 3]
+
+fn cubo() Malla = Malla(
+    posiciones: range(24) |> map(k => {
+        let c = caras[k / 4]
+        let e = esquinas[k % 4]
+        (c.n + c.u * e.0 + c.v * e.1) * 0.5
+    }),
+    normales: range(24) |> map(k => caras[k / 4].n),
+    uvs: range (24) |> map(k => t.Vec2((esquinas[k % 4].0 + 1.0) / 2.0, (esquinas[k % 4].1 + 1.0) / 2.0)),
+    indices: range(36) |> map(k => k / 6 * 4 + patron[k % 6])
+)

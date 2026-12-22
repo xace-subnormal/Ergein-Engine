@@ -1,0 +1,248 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+
+// La geometría de un editor: del ratón al mundo y del mundo a la pantalla. Todo es puro
+
+type Vista { pos: t.Vec3[float], yaw: float, pitch: float }
+
+// ancho y alto en píxeles, los mismos en que llega Mouse
+type Pantalla { fov_y: float, ancho: float, alto: float }
+
+// Las columnas: derecha, arriba y adelante
+fn ejes(v: Vista) t.Mat3[float] = {
+    let fwd = t.Vec3(sin(v.yaw) * cos(v.pitch), sin(v.pitch), cos(v.yaw) * cos(v.pitch))
+    let der = t.Vec3(cos(v.yaw), 0.0, -sin(v.yaw))
+    t.Mat3(der, v3.cross(fwd, der), fwd)
+}
+
+fn eje(i: int) t.Vec3[float] = if i == 0 { v3.I } else if i == 1 { v3.J } else { v3.K }
+
+const pitch_max: float = 1.5
+
+fn girar_vista(v: Vista, yaw: float, pitch: float) Vista =
+    v with { yaw: v.yaw + yaw, pitch: min(max(v.pitch + pitch, -pitch_max), pitch_max) }
+
+// Gira alrededor del pivote, que queda en el mismo píxel y a la misma distancia
+fn orbitar(v: Vista, pivote: t.Vec3[float], yaw: float, pitch: float) Vista = {
+    let r = girar_vista(v, yaw, pitch)
+    let visto = m3.apply(m3.transpose(ejes(v)), pivote - v.pos)
+    r with { pos: pivote - m3.apply(ejes(r), visto) }
+}
+
+// Cada paso recorre un 15 % de lo que falta: nunca llega al pivote ni lo pasa
+fn acercar(v: Vista, pivote: t.Vec3[float], pasos: int) Vista =
+    v with { pos: pivote + (v.pos - pivote) * pow(0.85, float(pasos)) }
+
+// Lo que se está mirando: donde el centro de la vista toca y = 0, si no queda lejos
+fn mirado(v: Vista) t.Vec3[float] = {
+    let d = ejes(v).c2
+    let k = if abs(d.y) < 0.001 { -1.0 } else { -v.pos.y / d.y }
+    v.pos + d * (if k > 0.5 and k < 50.0 { k } else { 10.0 })
+}
+
+// La dirección en que mira el píxel (x, y)
+fn rayo(v: Vista, s: Pantalla, x: float, y: float) t.Vec3[float] = {
+    let m = ejes(v)
+    let k = tan(s.fov_y / 2.0)
+    let a = (2.0 * x / s.ancho - 1.0) * k * s.ancho / s.alto
+    let b = (1.0 - 2.0 * y / s.alto) * k
+    v3.normalize_or_zero(m.c2 + m.c0 * a + m.c1 * b)
+}
+
+// El píxel donde se ve el punto p
+fn proyectar(v: Vista, s: Pantalla, p: t.Vec3[float]) !(float, float) = {
+    let m = ejes(v)
+    let d = p - v.pos
+    let z = v3.dot(d, m.c2)
+    if z < 0.05 { error("está detrás de la cámara") } else {
+        let k = z * tan(s.fov_y / 2.0)
+        ((v3.dot(d, m.c0) / (k * s.ancho / s.alto) + 1.0) * s.ancho / 2.0, (1.0 - v3.dot(d, m.c1) / k) * s.alto / 2.0)
+    }
+}
+
+// En qué punto de la recta (origen + e * s) el rayo le pasa más cerca
+fn sobre_eje(origen: t.Vec3[float], e: t.Vec3[float], desde: t.Vec3[float], dir: t.Vec3[float]) !float = {
+    let r = origen - desde
+    let b = v3.dot(e, dir)
+    let den = 1.0 - b * b
+    if den < 0.001 { error("el eje apunta a la cámara") } else { (b * v3.dot(dir, r) - v3.dot(e, r)) / den }
+}
+
+private fn a_segmento(p: (float, float), a: (float, float), b: (float, float)) float = {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let l2 = dx * dx + dy * dy
+    let k = if l2 < 0.0001 { 0.0 } else { min(max(((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2, 0.0), 1.0) }
+    hypot(p.0 - a.0 - dx * k, p.1 - a.1 - dy * k)
+}
+
+private const cerca_px: float = 10.0
+
+// El largo de las flechas: se ven igual de grandes a cualquier distancia
+fn largo(v: Vista, centro: t.Vec3[float]) float = max(v3.length(centro - v.pos) * 0.2, 0.1)
+
+// ------------------------------------------------ manijas
+
+type Modo { Mover, Girar, Escalar }
+
+// La manija que agranda los tres ejes a la vez
+const centro_escala: int = 3
+
+const lados_aro: int = 32
+
+fn columna(m: t.Mat3[float], i: int) t.Vec3[float] = if i == 0 { m.c0 } else if i == 1 { m.c1 } else { m.c2 }
+
+// Se mueve y se gira sobre los ejes del mundo; se escala sobre los del objeto
+fn ejes_de(modo: Modo, tr: ecs.Transform) t.Mat3[float] = if modo == Escalar { q.to_m3(tr.rot) } else { m3.I }
+
+// Un punto del aro que gira sobre el eje i. El ángulo crece hacia donde gira axis_angle
+fn en_aro(centro: t.Vec3[float], i: int, radio: float, a: float) t.Vec3[float] =
+    centro + (eje((i + 1) % 3) * cos(a) + eje((i + 2) % 3) * sin(a)) * radio
+
+fn radio_aro(v: Vista, centro: t.Vec3[float]) float = largo(v, centro) * 0.8
+
+private fn angulo(lado: int) float = float(lado) * 2.0 * PI / float(lados_aro)
+
+private fn flecha_en(v: Vista, s: Pantalla, centro: t.Vec3[float], m: t.Mat3[float], x: float, y: float) int = match proyectar(v, s, centro) {
+    error(_) => -1
+    ok(a) => fold(range(3), (-1, cerca_px), (r, i) => match proyectar(v, s, centro + columna(m, i) * largo(v, centro)) {
+        error(_) => r
+        ok(b) => {
+            let d = a_segmento((x, y), a, b)
+            if d < r.1 { (i, d) } else { r }
+        }
+    }).0
+}
+
+// El eje del aro bajo el ratón (o -1) y el ángulo donde lo toca
+private fn aro_en(v: Vista, s: Pantalla, centro: t.Vec3[float], x: float, y: float) (int, float) = {
+    let radio = radio_aro(v, centro)
+    let r = fold(range(3 * lados_aro), (-1, 0.0, cerca_px), (m, k) => {
+        let i = k / lados_aro
+        let a = angulo(k % lados_aro)
+        let b = angulo(k % lados_aro + 1)
+        match proyectar(v, s, en_aro(centro, i, radio, a)) {
+            error(_) => m
+            ok(pa) => match proyectar(v, s, en_aro(centro, i, radio, b)) {
+                error(_) => m
+                ok(pb) => {
+                    let d = a_segmento((x, y), pa, pb)
+                    if d < m.2 { (i, (a + b) / 2.0, d) } else { m }
+                }
+            }
+        }
+    })
+    (r.0, r.1)
+}
+
+// Qué manija está bajo el ratón, o -1
+fn manija_en(modo: Modo, v: Vista, s: Pantalla, tr: ecs.Transform, x: float, y: float) int = match modo {
+    Mover => flecha_en(v, s, tr.pos, m3.I, x, y)
+    Girar => aro_en(v, s, tr.pos, x, y).0
+    Escalar => match proyectar(v, s, tr.pos) {
+        error(_) => -1
+        ok(c) => if hypot(x - c.0, y - c.1) < cerca_px { centro_escala } else { flecha_en(v, s, tr.pos, q.to_m3(tr.rot), x, y) }
+    }
+}
+
+// ------------------------------------------------ arrastrar
+
+// Una manija agarrada; eje -1: ninguna. Todo se mide desde donde empezó, así no se acumula error
+type Agarre {
+    modo: Modo
+    eje: int
+    tr0: ecs.Transform
+    x0: float               // el ratón
+    y0: float
+    s0: float               // en qué punto del eje se agarró
+    largo0: float           // el largo de las flechas
+    jx: float               // cuántos píxeles se mueve el aro por radián, ahí donde se agarró
+    jy: float
+}
+
+const suelto: Agarre = Agarre(Mover, -1, ecs.sin_transform, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+fn agarrar(modo: Modo, i: int, v: Vista, s: Pantalla, tr: ecs.Transform, x: float, y: float) !Agarre = {
+    let a = Agarre(modo, i, tr, x, y, 0.0, largo(v, tr.pos), 0.0, 0.0)
+    if modo == Girar {
+        let (_, ang) = aro_en(v, s, tr.pos, x, y)
+        let radio = radio_aro(v, tr.pos)
+        let p = try proyectar(v, s, en_aro(tr.pos, i, radio, ang - 0.005))
+        let q1 = try proyectar(v, s, en_aro(tr.pos, i, radio, ang + 0.005))
+        a with { jx: (q1.0 - p.0) / 0.01, jy: (q1.1 - p.1) / 0.01 }
+    } else if i == centro_escala { a } else {
+        a with { s0: try sobre_eje(tr.pos, columna(ejes_de(modo, tr), i), v.pos, rayo(v, s, x, y)) }
+    }
+}
+
+// Con ctrl los valores van de a estos pasos
+const paso_mover: float = 0.25
+const paso_girar: float = 15.0          // grados
+const paso_escalar: float = 0.25
+const escala_min: float = 0.01
+
+private fn a_pasos(x: float, paso: float, ajustar: bool) float = if ajustar { round(x / paso) * paso } else { x }
+
+fn comp(p: t.Vec3[float], i: int) float = if i == 0 { p.x } else if i == 1 { p.y } else { p.z }
+
+fn con_comp(p: t.Vec3[float], i: int, x: float) t.Vec3[float] =
+    if i == 0 { p with { x: x } } else if i == 1 { p with { y: x } } else { p with { z: x } }
+
+// Cómo queda lo agarrado con el ratón en (x, y)
+fn arrastrar(a: Agarre, v: Vista, s: Pantalla, x: float, y: float, ajustar: bool) !ecs.Transform = {
+    let tr = a.tr0
+    if a.modo == Girar {
+        // siguiendo el aro en línea recta: anda también con el aro visto de canto
+        let j = max(hypot(a.jx, a.jy), 0.001)
+        let rad = ((x - a.x0) * a.jx + (y - a.y0) * a.jy) / (j * max(j, 20.0))
+        let g = a_pasos(rad * 180.0 / PI, paso_girar, ajustar)
+        tr with { rot: q.normalize(q.mul(q.axis_angle(eje(a.eje), g * PI / 180.0), tr.rot)) }
+    } else if a.eje == centro_escala {
+        let k = a_pasos(1.0 + (x - a.x0) / 150.0, paso_escalar, ajustar)
+        let e = tr.escala * k
+        tr with { escala: t.Vec3(max(e.x, escala_min), max(e.y, escala_min), max(e.z, escala_min)) }
+    } else {
+        let d = (try sobre_eje(tr.pos, columna(ejes_de(a.modo, tr), a.eje), v.pos, rayo(v, s, x, y))) - a.s0
+        if a.modo == Mover {
+            tr with { pos: con_comp(tr.pos, a.eje, a_pasos(comp(tr.pos, a.eje) + d, paso_mover, ajustar)) }
+        } else {
+            // estirar la flecha otro tanto duplica
+            let e = comp(tr.escala, a.eje) * (1.0 + d / a.largo0)
+            tr with { escala: con_comp(tr.escala, a.eje, max(a_pasos(e, paso_escalar, ajustar), escala_min)) }
+        }
+    }
+}
+
+// ------------------------------------------------ elegir objetos
+
+// Una caja sin girar ni escalar, con su Transform aparte
+type Bulto { nombre: string, tr: ecs.Transform, lo: t.Vec3[float], hi: t.Vec3[float] }
+
+private fn franja(o: float, d: float, lo: float, hi: float, r: (float, float)) (float, float) =
+    if abs(d) < 0.000000001 { if o < lo or o > hi { (1.0, 0.0) } else { r } } else {
+        let a = (lo - o) / d
+        let b = (hi - o) / d
+        (max(r.0, min(a, b)), min(r.1, max(a, b)))
+    }
+
+// A qué distancia el rayo entra en el bulto
+fn golpe(b: Bulto, desde: t.Vec3[float], dir: t.Vec3[float]) !float = {
+    let inv = t.Quat(-b.tr.rot.v, b.tr.rot.w)
+    let o = q.rotate(inv, desde - b.tr.pos)
+    let d = q.rotate(inv, dir)
+    let e = b.tr.escala
+    let r1 = franja(o.x, d.x, b.lo.x * e.x, b.hi.x * e.x, (0.0, 1000000.0))
+    let r2 = franja(o.y, d.y, b.lo.y * e.y, b.hi.y * e.y, r1)
+    let r3 = franja(o.z, d.z, b.lo.z * e.z, b.hi.z * e.z, r2)
+    if r3.0 > r3.1 { error("no lo toca") } else { r3.0 }
+}
+
+// El nombre del bulto más cercano que toca el rayo, o ""
+fn elegir(bs: []Bulto, desde: t.Vec3[float], dir: t.Vec3[float]) string =
+    fold(bs, ("", 1000000.0), (m, b) => match golpe(b, desde, dir) {
+        error(_) => m
+        ok(d) => if d < m.1 { (b.nombre, d) } else { m }
+    }).0

@@ -1,0 +1,14 @@
+// motor/graphics/glsl_test.duna
+use "glsl.duna"
+
+test "lee los uniformes con su tamaño, en orden" {
+    let us = glsl.uniformados("uniform mat4 camara;\n  uniform vec3 luz ;\nuniform sampler2D texture0;\nvoid main() {{}}")
+    assert(len(us) == 2)
+    assert(us[0].nombre == "camara" and us[0].tamaño == 16)
+    assert(us[1].nombre == "luz" and us[1].tamaño == 3)
+}
+
+test "un uniforme de los dos archivos se cuenta una vez" {
+    let d = glsl.definir("uniform mat4 camara;\nuniform float tiempo;", "uniform float tiempo;\nuniform vec3 color;")
+    assert(len(d.uniformes) == 3)
+}

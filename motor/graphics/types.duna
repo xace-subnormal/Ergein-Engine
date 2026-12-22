@@ -1,0 +1,14 @@
+use "../avmath/types.duna" as t
+
+type Camara { pos: t.Vec3[float], rot: t.Mat3[float], fov_y: float }
+
+// Con material "", malla es el nombre de un modelo, que trae los suyos
+type Objeto {
+    malla: string
+    material: string
+    pos: t.Vec3[float]
+    rot: t.Mat3[float]
+    escala: t.Vec3[float]
+}
+
+type Escena { camara: Camara, objetos: []Objeto, luz: t.Vec3[float], fondo: i32 }

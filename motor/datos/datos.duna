@@ -1,0 +1,107 @@
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use lists
+
+// Una base dice qué es algo; una referencia, dónde hay uno. El motor solo conoce
+// estos tipos: el contenido del juego vive en la carpeta datos/
+
+// Cada parte de una base termina en un componente del ECS
+type Parte {
+    Dibujo(malla: string, material: string)
+    // un modelo de la carpeta modelos/, con sus materiales
+    Modelo(nombre: string)
+    Ojo(fov_y: float)
+    // con qué choca; sin Movil, es estático
+    Solido(c: fisica.Colisionador)
+    // lo que lo hace moverse y caer
+    Movil(c: fisica.Cuerpo)
+    // pertenece a un sistema del juego (juego/sistemas.duna)
+    Sistema(nombre: string, valores: ecs.Valores)
+}
+
+type Base { partes: []Parte }
+
+type Referencia { base: string, lugar: ecs.Transform }
+
+// Un lugar del juego. Las claves de refs son los nombres de las referencias;
+// camara es el nombre de la que mira
+type Celda { refs: [string: Referencia], camara: string, entorno: ecs.Ambiente }
+
+// Lo que va a los datos de ecs.Mundo y fisica.Fisica
+type Instancia {
+    transforms: [int: ecs.Transform]
+    visibles: [int: ecs.Visible]
+    camaras: [int: ecs.Camara]
+    colisionadores: [int: fisica.Colisionador]
+    cuerpos: [int: fisica.Cuerpo]
+    miembros: [string: [int: ecs.Valores]]
+    camara: int
+}
+
+// ------------------------------------------------ validar
+
+private fn errores_parte(nombre: string, p: Parte, mallas: []string, materiales: []string, modelos: []string) []string = match p {
+    Dibujo(malla, material) =>
+        (if lists.has(mallas, malla) {[]} else {["base {nombre}: no existe la malla {malla}"]}) +
+        (if lists.has(materiales, material) {[]} else {["base {nombre}: no existe el material {material}"]})
+    Modelo(m) => if lists.has(modelos, m) {[]} else {["base {nombre}: no existe el modelo {m}"]}
+    else => []
+}
+
+fn errores_bases(bases: [string: Base], mallas: []string, materiales: []string, modelos: []string) []string =
+    fold(keys(bases), [], (acc, k) =>
+        acc + fold((bases[k] else Base()).partes, [], (es, p) => es + errores_parte(k, p, mallas, materiales, modelos)))
+
+private fn es_ojo(p: Parte) bool = match p { Ojo(_) => true, else => false }
+
+private fn errores_camara(c: Celda, bases: [string: Base]) []string = match c.refs[c.camara] {
+    error(_) => ["celda: no existe la referencia {c.camara}, que es su cámara"]
+    // si falta la base, ya lo dice errores_celda
+    ok(r) => match bases[r.base] {
+        error(_) => []
+        ok(b) => if lists.any(b.partes, p => es_ojo(p)) {[]} else {["celda: la cámara {c.camara} usa la base {r.base}, que no tiene Ojo"]}
+    }
+}
+
+fn errores_celda(c: Celda, bases: [string: Base]) []string =
+    (c.refs
+        |> filter(e => not contains(bases, e.value.base))
+        |> map(e => "referencia {e.key}: no existe la base {e.value.base}")) + errores_camara(c, bases)
+
+// ------------------------------------------------ instanciar
+
+// La entidad de cada referencia: su posición en el orden de los nombres
+fn entidades(c: Celda) [string: int] = {
+    let ks = keys(c.refs)
+    range(len(ks)) |> fold([:], (m, i) => m with [ks[i]: i])
+}
+
+private fn poner(i: Instancia, id: int, p: Parte) Instancia = match p {
+    Dibujo(malla, material) => i with { visibles: i.visibles with [id: ecs.Visible(malla, material)] }
+    Modelo(m) => i with { visibles: i.visibles with [id: ecs.Visible(m, "")] }
+    Ojo(fov_y) => i with { camaras: i.camaras with [id: ecs.Camara(fov_y)] }
+    Solido(c) => i with { colisionadores: i.colisionadores with [id: c] }
+    Movil(c) => i with { cuerpos: i.cuerpos with [id: c] }
+    Sistema(nombre, valores) => {
+        let nada: [int: ecs.Valores] = [:]
+        let otros = i.miembros[nombre] else nada
+        i with { miembros: i.miembros with [nombre: otros with [id: valores]] }
+    }
+}
+
+fn instanciar(c: Celda, bases: [string: Base]) !Instancia = {
+    let es = errores_celda(c, bases)
+    if len(es) > 0 { error(join(es, "\n")) } else { armar(c, bases) }
+}
+
+// Sin revisar: lo que usa una base que no existe solo queda con su lugar
+fn armar(c: Celda, bases: [string: Base]) Instancia = {
+    let ids = entidades(c)
+    let vacia = Instancia([:], [:], [:], [:], [:], [:], ids[c.camara] else -1)
+    fold(keys(c.refs), vacia, (acc, k) => {
+        let r = c.refs[k] else Referencia()
+        let id = ids[k] else -1
+        let con_lugar = acc with { transforms: acc.transforms with [id: r.lugar] }
+        fold((bases[r.base] else Base()).partes, con_lugar, (i, p) => poner(i, id, p))
+    })
+}

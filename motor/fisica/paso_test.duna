@@ -1,0 +1,302 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "fisica.duna"
+use "paso.duna"
+
+const cubo: fisica.Forma = fisica.Caja(t.Vec3(0.5, 0.5, 0.5))
+const g: t.Vec3[float] = t.Vec3(0.0, -9.8, 0.0)
+const nada: []fisica.Impulso = []
+const cuadro: float = 1.0 / 60.0
+
+// La entidad 0 es un piso de 40 x 40 con la cara de arriba en y = 0
+const piso: ecs.Transform = ecs.Transform(t.Vec3(0.0, -0.5, 0.0), q.I, t.Vec3(40.0, 1.0, 40.0))
+
+fn estatico(id: int, donde: ecs.Transform, col: fisica.Colisionador) paso.Item =
+paso.Item(id, donde, fisica.cuerpo(0.0), col, true)
+
+fn item(id: int, donde: ecs.Transform, c: fisica.Cuerpo, col: fisica.Colisionador) paso.Item =
+paso.Item(id, donde, c, col, true)
+
+fn con_piso() []paso.Item = [estatico(0, piso, fisica.solido(cubo))]
+
+fn caja_en(p: t.Vec3[float]) []paso.Item = con_piso() + [item(1, ecs.en(p), fisica.cuerpo(1.0), fisica.solido(cubo))]
+
+// Los items y los impulsos, que hay que llevar de un cuadro al siguiente como hace simular
+fn seguir(estado: ([]paso.Item, []fisica.Impulso), gravedad: t.Vec3[float], n: int) ([]paso.Item, []fisica.Impulso) =
+fold(range(n), estado, (s, k) => {
+    let a = paso.avanzar(s.0, s.1, gravedad, 0.0, cuadro)
+    (a.items, a.impulsos)
+})
+
+fn cuadros(is: []paso.Item, gravedad: t.Vec3[float], n: int) []paso.Item = seguir((is, nada), gravedad, n).0
+
+fn segundos(is: []paso.Item, s: float) []paso.Item = cuadros(is, g, int(round(s * 60.0)))
+
+fn de_id(is: []paso.Item, id: int) paso.Item = (is |> filter(i => i.id == id))[0]
+fn tr(is: []paso.Item, id: int) ecs.Transform = de_id(is, id).tr
+fn pos(is: []paso.Item, id: int) t.Vec3[float] = tr(is, id).pos
+fn cuerpo(is: []paso.Item, id: int) fisica.Cuerpo = de_id(is, id).cuerpo
+
+// Cuánto se aparta el eje y del cuerpo de alguna cara: 0 si está apoyado sobre una
+fn inclinacion(e: []paso.Item, id: int) float = {
+    let y = q.rotate(tr(e, id).rot, v3.J)
+    1.0 - max(abs(y.x), max(abs(y.y), abs(y.z)))
+}
+
+// ------------------------------------------------ 1. caer y apoyarse
+
+test "sin nada debajo, cae como dice la fórmula" {
+    let e = segundos(paso.items([1: ecs.en(v3.ZERO)], [1: fisica.cuerpo(1.0)], [:]), 1.0)
+    assert(abs(pos(e, 1).y + 4.9) < 0.05)
+    assert(abs(cuerpo(e, 1).vel.y + 9.8) < 0.000001)
+}
+
+test "una caja cae y queda apoyada en el piso" {
+    let e = segundos(caja_en(t.Vec3(0.0, 3.0, 0.0)), 3.0)
+    assert(abs(pos(e, 1).y - 0.5) < 0.01)
+    assert(v3.length(cuerpo(e, 1).vel) < 0.001)
+}
+
+test "una caja girada 45° queda apoyada sobre su arista" {
+    // sin_giro: sobre la arista el equilibrio es inestable, y aquí importa el apoyo
+    let girada = ecs.en(t.Vec3(0.0, 2.0, 0.0)) with { rot: q.axis_angle(v3.K, PI / 4.0) }
+    let e = segundos(con_piso() + [item(1, girada, fisica.cuerpo(1.0) with { sin_giro: true }, fisica.solido(cubo))], 3.0)
+    assert(abs(pos(e, 1).y - 0.7071) < 0.01)
+    assert(tr(e, 1).rot == girada.rot)
+}
+
+test "esferas y cápsulas también se apoyan" {
+    let e0 = con_piso() + [item(1, ecs.en(t.Vec3(-3.0, 2.0, 0.0)), fisica.cuerpo(1.0), fisica.solido(fisica.Esfera(0.4)))]
+    let e = segundos(e0 + [item(2, ecs.en(t.Vec3(3.0, 2.0, 0.0)), fisica.cuerpo(1.0), fisica.solido(fisica.Capsula(0.3, 0.5)))], 3.0)
+    assert(abs(pos(e, 1).y - 0.4) < 0.01)
+    assert(abs(pos(e, 2).y - 0.8) < 0.01)
+}
+
+test "el piso no se mueve" {
+    let e = segundos(caja_en(t.Vec3(0.0, 3.0, 0.0)), 3.0)
+    assert(tr(e, 0) == piso)
+    assert(cuerpo(e, 0) == fisica.cuerpo(0.0))
+}
+
+test "un cuerpo de masa 0 avanza con su vel y nada lo frena ni lo tira" {
+    let e = segundos(caja_en(t.Vec3(0.0, 0.5, 0.0)) + [item(2, ecs.en(t.Vec3(-3.0, 0.6, 0.0)), fisica.cuerpo(0.0) with { vel: v3.I }, fisica.solido(cubo))], 3.0)
+    assert(v3.length(pos(e, 2) - t.Vec3(0.0, 0.6, 0.0)) < 0.000001)
+    // y empujó a la caja que estaba en el camino
+    assert(pos(e, 1).x > 0.98)
+}
+
+test "el rebote devuelve esa parte de la velocidad" {
+    let pelota = fisica.cuerpo(1.0) with { vel: t.Vec3(0.0, -4.0, 0.0), rebote: 0.5 }
+    let e0 = con_piso() + [item(1, ecs.en(t.Vec3(0.0, 0.6, 0.0)), pelota, fisica.solido(fisica.Esfera(0.5)))]
+    let e = cuadros(e0, v3.ZERO, 10)
+    assert(abs(cuerpo(e, 1).vel.y - 2.0) < 0.000001)
+}
+
+test "dos cuerpos que chocan conservan el momento" {
+    let e0 = [
+        item(1, ecs.en(t.Vec3(-2.0, 0.0, 0.0)), fisica.cuerpo(3.0) with { vel: t.Vec3(4.0, 0.0, 0.0) }, fisica.solido(cubo)),
+        item(2, ecs.en(v3.ZERO), fisica.cuerpo(1.0), fisica.solido(cubo)),
+    ]
+    let e = cuadros(e0, v3.ZERO, 60)
+    assert(v3.length(cuerpo(e, 1).vel * 3.0 + cuerpo(e, 2).vel - t.Vec3(12.0, 0.0, 0.0)) < 0.000001)
+    assert(abs(cuerpo(e, 2).vel.x - 3.0) < 0.01)
+}
+
+// ------------------------------------------------ subpasos
+
+test "dt se limita a 0.1 y el resto pasa al cuadro siguiente" {
+    let e = caja_en(t.Vec3(0.0, 3.0, 0.0))
+    assert(paso.avanzar(e, nada, g, 0.0, 5.0).subpasos == 12)
+    let corto = paso.avanzar(e, nada, g, 0.0, 0.005)
+    assert(corto.subpasos == 0)
+    assert(corto.items == e)
+    assert(paso.avanzar(e, nada, g, corto.resto, 0.005).subpasos == 1)
+}
+
+test "el resultado no depende de los cuadros por segundo" {
+    let e = caja_en(t.Vec3(0.0, 3.0, 0.0))
+    let uno = paso.avanzar(e, nada, g, 0.0, 0.05)
+    let a = paso.avanzar(e, nada, g, 0.0, 0.03)
+    let b = paso.avanzar(a.items, a.impulsos, g, a.resto, 0.02)
+    assert(b.items == uno.items)
+}
+
+// ------------------------------------------------ de los componentes a los items y de vuelta
+
+test "sin Cuerpo es estática y sin Transform no existe" {
+    let is = paso.items([0: piso, 1: ecs.en(v3.J), 2: ecs.en(v3.K)], [1: fisica.cuerpo(2.0), 9: fisica.cuerpo(1.0)], [0: fisica.solido(cubo)])
+    let quienes = is |> map(i => (i.id, i.choca))
+    assert(quienes == [(0, true), (1, false)])
+    assert(not paso.movible(is[0]))
+    assert(paso.movible(is[1]))
+}
+
+test "al volver solo cambian las entidades con Cuerpo" {
+    let ts = [0: piso, 1: ecs.en(v3.J), 2: ecs.en(v3.K)]
+    let cs = [1: fisica.cuerpo(2.0)]
+    let is = cuadros(paso.items(ts, cs, [0: fisica.solido(cubo)]), g, 1)
+    assert(paso.transforms(ts, cs, is) == ts with [1: tr(is, 1)])
+    assert(paso.cuerpos(cs, is) == [1: cuerpo(is, 1)])
+    assert(tr(is, 1) != ecs.en(v3.J))
+}
+
+// ------------------------------------------------ 2. fricción
+
+fn deslizar(friccion: float, s: float) []paso.Item = {
+    let col = fisica.solido(cubo) with { friccion: friccion }
+    let e = [estatico(0, piso, col)]
+    segundos(e + [item(1, ecs.en(t.Vec3(0.0, 0.5, 0.0)), fisica.cuerpo(1.0) with { vel: t.Vec3(3.0, 0.0, 0.0) }, col)], s)
+}
+
+test "la fricción frena la caja en v² / (2 μ g)" {
+    let e = deslizar(0.5, 2.0)
+    assert(abs(pos(e, 1).x - 9.0 / 9.8) < 0.04)
+    assert(v3.length(cuerpo(e, 1).vel) < 0.001)
+}
+
+test "sin fricción sigue de largo" {
+    let e = deslizar(0.0, 2.0)
+    assert(abs(pos(e, 1).x - 6.0) < 0.001)
+}
+
+// Una caja sobre una rampa de 0.4 rad (tan = 0.42)
+fn rampa(friccion: float) []paso.Item = {
+    let rot = q.axis_angle(v3.K, 0.4)
+    let col = fisica.solido(cubo) with { friccion: friccion }
+    let arriba = piso with { pos: q.rotate(rot, piso.pos), rot: rot }
+    [estatico(0, arriba, col)] + [item(1, ecs.Transform(q.rotate(rot, t.Vec3(0.0, 0.5, 0.0)), rot, v3.ONE), fisica.cuerpo(1.0), col)]
+}
+
+test "en una rampa se queda si μ > tan(ángulo) y baja si no" {
+    let e0 = rampa(0.6)
+    assert(v3.length(pos(segundos(e0, 3.0), 1) - pos(e0, 1)) < 0.02)
+    // a = g (sen - μ cos), en 1 s
+    let baja = rampa(0.2)
+    let d = v3.length(pos(segundos(baja, 1.0), 1) - pos(baja, 1))
+    assert(abs(d - 0.5 * 9.8 * (sin(0.4) - 0.2 * cos(0.4))) < 0.05)
+}
+
+// ------------------------------------------------ 3. rotación por choques
+
+test "un golpe fuera del centro hace girar" {
+    // la pelota va hacia +x y pega arriba del centro: el giro es alrededor de -z
+    let e0 = [
+        item(1, ecs.en(v3.ZERO), fisica.cuerpo(1.0), fisica.solido(cubo)),
+        item(2, ecs.en(t.Vec3(-1.5, 0.3, 0.0)), fisica.cuerpo(1.0) with { vel: t.Vec3(3.0, 0.0, 0.0) }, fisica.solido(fisica.Esfera(0.2))),
+    ]
+    let e = cuadros(e0, v3.ZERO, 60)
+    assert(cuerpo(e, 1).giro.z < -0.5)
+    assert(abs(cuerpo(e, 1).giro.x) + abs(cuerpo(e, 1).giro.y) < 0.000001)
+}
+
+test "el momento angular se conserva en un choque" {
+    let e0 = [
+        item(1, ecs.en(v3.ZERO), fisica.cuerpo(1.0), fisica.solido(cubo)),
+        item(2, ecs.en(t.Vec3(-1.5, 0.3, 0.1)), fisica.cuerpo(1.0) with { vel: t.Vec3(3.0, 0.0, 0.0) }, fisica.solido(fisica.Esfera(0.2))),
+    ]
+    let e = cuadros(e0, v3.ZERO, 60)
+    let antes = v3.cross(t.Vec3(-1.5, 0.3, 0.1), t.Vec3(3.0, 0.0, 0.0))
+    // la inercia de un cubo es igual en todos sus ejes: m/6 (y la de la esfera, 0.4 m r²)
+    let despues = v3.cross(pos(e, 1), cuerpo(e, 1).vel) + v3.cross(pos(e, 2), cuerpo(e, 2).vel)
+        + cuerpo(e, 1).giro / 6.0 + cuerpo(e, 2).giro * (0.4 * 0.04)
+    assert(v3.length(cuerpo(e, 1).giro) > 0.5)
+    assert(v3.length(despues - antes) < 0.02)
+}
+
+test "una caja que cae inclinada termina apoyada sobre una cara" {
+    let inclinada = ecs.en(t.Vec3(0.0, 2.0, 0.0)) with { rot: q.axis_angle(t.Vec3(1.0, 0.3, 0.6), 0.6) }
+    let e = segundos(con_piso() + [item(1, inclinada, fisica.cuerpo(1.0), fisica.solido(cubo))], 6.0)
+    assert(inclinacion(e, 1) < 0.0001)
+    assert(abs(pos(e, 1).y - 0.5) < 0.01)
+    assert(v3.length(cuerpo(e, 1).giro) < 0.01)
+}
+
+test "una pelota que desliza termina rodando sin patinar, a 5/7 de su velocidad" {
+    let e0 = con_piso() + [item(1, ecs.en(t.Vec3(-5.0, 0.5, 0.0)), fisica.cuerpo(1.0) with { vel: t.Vec3(3.5, 0.0, 0.0) }, fisica.solido(fisica.Esfera(0.5)))]
+    let e = segundos(e0, 2.0)
+    assert(abs(cuerpo(e, 1).vel.x - 2.5) < 0.03)
+    // el contacto está a mitad de la holgura, así que el radio con que rueda es apenas menor
+    assert(abs(cuerpo(e, 1).vel.x + cuerpo(e, 1).giro.z * 0.5) < 0.01)
+}
+
+test "girar mantiene el cuaternión de largo 1 y avanza w * h" {
+    let r = fold(range(120), q.I, (a, k) => paso.girar(a, t.Vec3(0.0, PI / 2.0, 0.0), 1.0 / 120.0))
+    assert(v3.length(q.rotate(r, v3.K) - v3.I) < 0.000001)
+}
+
+// ------------------------------------------------ 4. una pila
+
+fn pila(n: int) []paso.Item = fold(range(n), con_piso(), (e, k) =>
+    e + [item(k + 1, ecs.en(t.Vec3(0.0, 0.5 + float(k), 0.0)), fisica.cuerpo(1.0), fisica.solido(cubo))])
+
+fn mayor_cambio(a: []paso.Item, b: []paso.Item, n: int) float =
+range(n) |> map(k => v3.length(pos(a, k + 1) - pos(b, k + 1))) |> max
+
+test "una pila de 5 cajas queda quieta" {
+    let antes = pila(5)
+    let a5 = seguir((antes, nada), g, 300)
+    let e5 = a5.0
+    let e15 = seguir(a5, g, 600).0
+    assert(mayor_cambio(e5, antes, 5) < 0.05)
+    assert(mayor_cambio(e15, e5, 5) < 0.001)
+    assert((range(5) |> map(k => v3.length(cuerpo(e15, k + 1).vel)) |> max) < 0.01)
+    assert((range(5) |> map(k => inclinacion(e15, k + 1)) |> max) < 0.0001)
+}
+
+test "la pila aguanta que las cajas caigan un poco corridas" {
+    let e0 = fold(range(5), con_piso(), (e, k) =>
+        e + [item(k + 1, ecs.en(t.Vec3(0.05 * float(k % 2), 0.55 + 1.05 * float(k), 0.0)), fisica.cuerpo(1.0), fisica.solido(cubo))])
+    let a = seguir((e0, nada), g, 300)
+    let e = a.0
+    assert(abs(pos(e, 5).y - 4.5) < 0.05)
+    assert(mayor_cambio(seguir(a, g, 300).0, e, 5) < 0.001)
+}
+
+// ------------------------------------------------ 5. sensores
+
+fn con_sensor(e: []paso.Item, id: int, p: t.Vec3[float]) []paso.Item =
+e + [estatico(id, ecs.en(p), fisica.sensor(cubo))]
+
+fn toques(e: []paso.Item, dt: float) [int: []int] = paso.avanzar(e, nada, g, 0.0, dt).toques
+
+test "un sensor avisa qué lo toca, sin importar los ids" {
+    let e = con_sensor(caja_en(t.Vec3(0.0, 5.0, 0.0)), 7, t.Vec3(0.2, 5.0, 0.0))
+    assert(toques(e, cuadro) == [7: [1]])
+    let al_reves = con_sensor(con_piso() + [item(9, ecs.en(t.Vec3(0.0, 5.0, 0.0)), fisica.cuerpo(1.0), fisica.solido(cubo))], 3, t.Vec3(0.2, 5.0, 0.0))
+    assert(toques(al_reves, cuadro) == [3: [9]])
+}
+
+test "un sensor también ve lo estático, pero no a otro sensor" {
+    let e = con_sensor(con_sensor(con_piso(), 7, t.Vec3(0.0, 0.3, 0.0)), 8, t.Vec3(0.2, 5.0, 0.0))
+    assert(toques(con_sensor(e, 9, t.Vec3(0.0, 5.0, 0.0)), cuadro) == [7: [0]])
+}
+
+test "un sensor no cambia nada de lo que lo atraviesa" {
+    let sin = caja_en(t.Vec3(0.0, 3.0, 0.0))
+    let con = con_sensor(sin, 7, t.Vec3(0.3, 1.5, 0.0))
+    assert(tr(segundos(con, 2.0), 1) == tr(segundos(sin, 2.0), 1))
+}
+
+test "algo que cruza el sensor dentro de un solo cuadro también cuenta" {
+    let rapida = fisica.cuerpo(1.0) with { vel: t.Vec3(40.0, 0.0, 0.0) }
+    let e0 = con_piso() + [item(1, ecs.en(t.Vec3(-2.0, 5.0, 0.0)), rapida, fisica.solido(fisica.Esfera(0.2)))]
+    let e = con_sensor(e0, 7, t.Vec3(0.0, 5.0, 0.0))
+    let a = paso.avanzar(e, nada, g, 0.0, 0.1)
+    assert(pos(a.items, 1).x > 1.0)
+    assert(a.toques == [7: [1]])
+}
+
+// ------------------------------------------------ formas con centro propio
+
+test "algo con el origen en la base se apoya en la base" {
+    let ts = [0: piso, 1: ecs.en(t.Vec3(0.0, 2.0, 0.0))]
+    let cs = [1: fisica.cuerpo(1.0)]
+    let cols = [0: fisica.solido(cubo), 1: fisica.solido(cubo) with { centro: t.Vec3(0.0, 0.5, 0.0) }]
+    let con = segundos(paso.items(ts, cs, cols), 3.0)
+    let sin = segundos(paso.items([0: piso, 1: ecs.en(t.Vec3(0.0, 2.5, 0.0))], cs, [0: fisica.solido(cubo), 1: fisica.solido(cubo)]), 3.0)
+    let a = paso.transforms(ts, cs, con)[1] else ecs.sin_transform
+    let b = paso.transforms(ts, cs, sin)[1] else ecs.sin_transform
+    assert(abs(b.pos.y - a.pos.y - 0.5) < 0.001)
+}

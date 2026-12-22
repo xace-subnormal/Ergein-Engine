@@ -1,0 +1,23 @@
+use "types.duna" as t
+use "v2.duna"
+
+const I: t.Mat2[float] = t.Mat2(v2.I, v2.J)
+
+fn apply[T](m: t.Mat2[T], v: t.Vec2[T]) t.Vec2[T] = m.c0 * v.x + m.c1 * v.y
+
+fn mul[T](a: t.Mat2[T], b: t.Mat2[T]) t.Mat2[T] = t.Mat2(apply(a, b.c0), apply(a, b.c1))
+
+fn transpose[T](m: t.Mat2[T]) t.Mat2[T] = t.Mat2(t.Vec2(m.c0.x, m.c1.x), t.Vec2(m.c0.y, m.c1.y))
+
+fn det[T](m: t.Mat2[T]) T = m.c0.x * m.c1.y - m.c1.x * m.c0.y
+
+fn inverse(m: t.Mat2[float]) !t.Mat2[float] = {
+    let d = det(m)
+    if abs(d) < 0.0000001 {error("la matriz no tiene inversa (determinante {d})")} else {t.Mat2(t.Vec2(m.c1.y, -m.c0.y) / d, t.Vec2(-m.c1.x, m.c0.x) / d)}
+}
+
+fn rotation(a: float) t.Mat2[float] = t.Mat2(t.Vec2(cos(a), sin(a)), t.Vec2(-sin(a), cos(a)))
+
+fn scaling(s: t.Vec2[float]) t.Mat2[float] = t.Mat2(t.Vec2(s.x, 0.0), t.Vec2(0.0, s.y))
+
+fn to_f32(m: t.Mat2[float]) []f32 = [m.c0.x, m.c0.y, m.c1.x, m.c1.y] |> map(x => f32(x))

@@ -1,0 +1,64 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+
+// Medidas sin escalar: la escala del Transform se aplica encima. El cubo de la malla
+// "cubo" mide 1, así que le corresponde Caja(t.Vec3(0.5, 0.5, 0.5))
+type Forma {
+    Esfera(r: float)
+    // la mitad del tamaño en cada eje
+    Caja(medio: t.Vec3[float])
+    // un segmento de (0, -medio, 0) a (0, medio, 0) con grosor r: mide 2 * (medio + r) de alto
+    Capsula(r: float, medio: float)
+}
+
+// Con qué choca una entidad. Sin Cuerpo, es estática.
+// friccion: 0 es hielo; entre dos superficies vale la media geométrica de las dos
+// sensor: no empuja ni lo empujan, solo avisa en Toques qué lo toca
+// centro: dónde está la forma, desde el origen del objeto y sin escalar. Con Cuerpo es
+// también su centro de masa
+type Colisionador { forma: Forma, friccion: float, sensor: bool, centro: t.Vec3[float] }
+
+// Lo que hace que una entidad se mueva.
+// masa: con 0, ni los choques ni la gravedad la mueven, pero avanza con su vel y su
+//       giro y empuja a las demás (un ascensor, una puerta)
+// giro: velocidad angular, en radianes por segundo alrededor de cada eje del mundo
+// rebote: de 0 (no rebota) a 1 (vuelve con la misma velocidad); entre dos, el mayor
+// sin_giro: los choques no la hacen girar (un personaje)
+type Cuerpo {
+    masa: float
+    vel: t.Vec3[float]
+    giro: t.Vec3[float]
+    rebote: float
+    sin_giro: bool
+}
+
+fn solido(f: Forma) Colisionador = Colisionador(f, 0.5, false, v3.ZERO)
+fn sensor(f: Forma) Colisionador = Colisionador(f, 0.0, true, v3.ZERO)
+fn cuerpo(masa: float) Cuerpo = Cuerpo(masa, v3.ZERO, v3.ZERO, 0.0, false)
+
+// Lo que un contacto empujó en el último subpaso, entre las entidades a y b.
+// lugar: el punto, desde el centro de a
+type Impulso { a: int, b: int, lugar: t.Vec3[float], normal: float, friccion: t.Vec3[float] }
+
+arena Fisica {
+    data Cuerpos: [int: Cuerpo] = [:]
+    data Colisionadores: [int: Colisionador] = [:]
+    data Gravedad: t.Vec3[float] = t.Vec3(0.0, -9.8, 0.0)
+    // por cada sensor que toca algo, las entidades que lo tocan, de menor a mayor
+    data Toques: [int: []int] = [:]
+    // Lo que paso.simular recuerda de un cuadro al otro: el tiempo que todavía no alcanza
+    // para un subpaso y los impulsos de los contactos
+    data Resto: float = 0.0
+    data Impulsos: []Impulso = []
+}
+
+// La forma con la escala aplicada. Una esfera escalada distinto en cada eje sería un
+// elipsoide, que no existe aquí: se usa la esfera que lo contiene
+fn escalar(f: Forma, e: t.Vec3[float]) Forma = match f {
+    Esfera(r) => Esfera(r * max(abs(e.x), max(abs(e.y), abs(e.z))))
+    Caja(m) => Caja(t.Vec3(m.x * abs(e.x), m.y * abs(e.y), m.z * abs(e.z)))
+    Capsula(r, medio) => {
+        let r2 = r * max(abs(e.x), abs(e.z))
+        Capsula(r2, max((medio + r) * abs(e.y) - r2, 0.0))
+    }
+}

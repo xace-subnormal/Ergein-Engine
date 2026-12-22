@@ -1,0 +1,46 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m4.duna"
+use "mesh.duna"
+
+test "el cubo es válido" {
+    let c = mesh.validar(mesh.cubo()) else mesh.Malla()
+    assert(len(c.posiciones) == 24)
+    assert(len(c.indices) == 36)
+}
+
+test "to_gpu empaqueta 11 valores por vértice" {
+    let g = mesh.to_gpu(mesh.cubo()) else Mesh([], [], [])
+    assert(len(g.vertices) == 24 * 11)
+    assert(len(g.indices) == 36)
+    assert(g.attributes == [3, 3, 2, 3])
+}
+
+test "lo que falta se rellena: el color es blanco" {
+    let g = mesh.to_gpu(mesh.cubo()) else Mesh([], [], [])
+    // el color del primer vértice está en las posiciones 8, 9 y 10
+    assert(g.vertices[8] == 1.0 and g.vertices[9] == 1.0 and g.vertices[10] == 1.0)
+}
+
+test "cada normal del cubo apunta hacia afuera" {
+    let c = mesh.cubo()
+    assert(range(24) |> map(i => v3.dot(c.posiciones[i], c.normales[i]) > 0.0) |> map(b => if b { 1 } else { 0 }) |> sum == 24)
+}
+
+test "unir corre los índices de la segunda malla" {
+    let u = mesh.unir(mesh.cubo(), mesh.cubo())
+    assert(len(u.posiciones) == 48)
+    assert(u.indices[36] == 24)
+    assert((mesh.validar(u) else mesh.Malla()) == u)
+}
+
+test "una malla mal armada no pasa" {
+    let mala = mesh.cubo() with { normales: [v3.J] }
+    assert(match mesh.validar(mala) { ok(_) => false, error(_) => true })
+}
+
+test "transformar mueve las posiciones pero no las normales" {
+    let m = mesh.transformar(mesh.cubo(), m4.translation(t.Vec3(5.0, 0.0, 0.0)))
+    assert(m.posiciones[0].x > 4.0)
+    assert(m.normales[0] == mesh.cubo().normales[0])
+}

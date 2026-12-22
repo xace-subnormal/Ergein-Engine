@@ -1,0 +1,42 @@
+use "jpeg.duna"
+use base64
+use graphics
+
+// Imágenes de 24 × 17 hechas con libjpeg-turbo, y los colores que da al leerlas
+
+const secuencial: string = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAARABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5V0j4c9P3X6V2mkfDnp+6/Svb9I+HPT91+ldppHw56fuv0r9x4m8Qfi98+H4N4y+H3jw/SPhz0/dfpRX1JpHw56fuv0or+Zsx8Qv9ofvn9jZRxl/sq94p6R0FdppHaiiufib7R/l7wb9n5HZ6R2ooor+Zcx/3hn9jZT/uqP/Z"
+const progresivo: string = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wgARCAARABgDASIAAhEBAxEB/8QAGAABAQEBAQAAAAAAAAAAAAAAAAUGBwP/xAAYAQEAAwEAAAAAAAAAAAAAAAAHAwUGCP/aAAwDAQACEAMQAAAB5Va29rcUeHdSGbH42iPl60DJj//EABYQAQEBAAAAAAAAAAAAAAAAAAADBf/aAAgBAQABBQKWclnJZyWclnJZySST/8QAGxEAAgIDAQAAAAAAAAAAAAAAAAUEMSEjM0H/2gAIAQMBAT8BTOayRHOqxN4ROR//xAAcEQABBAMBAAAAAAAAAAAAAAAABAUGMSEjM0H/2gAIAQIBAT8Bc5BeRRIdljn6KOh//8QAFhABAQEAAAAAAAAAAAAAAAAAMQAg/9oACAEBAAY/AiIiIx//xAAUEAEAAAAAAAAAAAAAAAAAAAAw/9oACAEBAAE/IR222/8A/9oADAMBAAIAAwAAABA7zwD/xAAXEQEAAwAAAAAAAAAAAAAAAAAAITHB/9oACAEDAQE/EARDBQ//xAAXEQEAAwAAAAAAAAAAAAAAAAAAECEx/9oACAECAQE/EC3Imz//xAAYEAADAQEAAAAAAAAAAAAAAAAAMcFBAf/aAAgBAQABPxBUipFSKkVIqReGTJ//2Q=="
+
+fn abrir(b64: string) !graphics.Image = jpeg.leer(try base64.decode(b64))
+
+// (x, y, rojo, verde, azul)
+const puntos: [](int, int, int, int, int) = [(0, 0, 0, 3, 242), (23, 16, 228, 223, 69), (12, 8, 122, 111, 154), (5, 14, 51, 197, 160)]
+
+fn cerca(i: graphics.Image, p: (int, int, int, int, int)) bool = {
+    let c = graphics.texel(i, p.0, p.1)
+    abs(graphics.red(c) - p.2) <= 3 and abs(graphics.green(c) - p.3) <= 3 and abs(graphics.blue(c) - p.4) <= 3
+}
+
+test "un JPEG secuencial da los mismos colores que libjpeg" {
+    let i = try abrir(secuencial)
+    assert(i.width == 24 and i.height == 17)
+    assert((puntos |> filter(p => not cerca(i, p)) |> count) == 0)
+}
+
+test "uno progresivo también" {
+    let i = try abrir(progresivo)
+    assert(i.width == 24 and i.height == 17)
+    assert((puntos |> filter(p => not cerca(i, p)) |> count) == 0)
+}
+
+test "un JPEG cortado en cualquier parte no hace caer el programa" {
+    let b = try base64.decode(progresivo)
+    let anchos = range(len(b)) |> map(n => match jpeg.leer(b[:n]) { ok(i) => i.width, error(_) => 24 })
+    assert((anchos |> filter(a => a != 24) |> count) == 0)
+}
+
+test "un JPEG con un byte cambiado tampoco" {
+    let b = try base64.decode(progresivo)
+    let anchos = range(20, len(b)) |> map(n => match jpeg.leer(b with [n: u8(255 - int(b[n]))]) { ok(i) => len(i.px) - i.width * i.height, error(_) => 0 })
+    assert((anchos |> filter(a => a != 0) |> count) == 0)
+}

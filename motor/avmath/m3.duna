@@ -1,0 +1,57 @@
+use "types.duna" as t
+use "v3.duna"
+
+const I: t.Mat3[float] = t.Mat3(v3.I, v3.J, v3.K)
+
+// m * v: cuánto de cada columna sumar
+fn apply[T](m: t.Mat3[T], v: t.Vec3[T]) t.Vec3[T] = m.c0 * v.x + m.c1 * v.y + m.c2 * v.z
+
+// a * b: aplicar b primero y después a
+fn mul[T](a: t.Mat3[T], b: t.Mat3[T]) t.Mat3[T] = t.Mat3(apply(a, b.c0), apply(a, b.c1), apply(a, b.c2))
+
+fn transpose[T](m: t.Mat3[T]) t.Mat3[T] = t.Mat3(
+    t.Vec3(m.c0.x, m.c1.x, m.c2.x),
+    t.Vec3(m.c0.y, m.c1.y, m.c2.y),
+    t.Vec3(m.c0.z, m.c1.z, m.c2.z))
+
+// El volumen (con signo) del paralelepípedo que forman las tres columnas
+fn det[T](m: t.Mat3[T]) T = v3.dot(m.c0, v3.cross(m.c1, m.c2))
+
+// Las filas de la inversa son los productos cruz de las columnas, divididos por el determinante
+fn inverse(m: t.Mat3[float]) !t.Mat3[float] = {
+    let d = det(m)
+    if abs(d) < 0.0000001 { error("la matriz no tiene inversa (determinante {d})") }
+    else { transpose(t.Mat3(v3.cross(m.c1, m.c2) / d, v3.cross(m.c2, m.c0) / d, v3.cross(m.c0, m.c1) / d)) }
+}
+
+// yaw: +z gira hacia +x
+fn rotation_y(a: float) t.Mat3[float] = t.Mat3(
+    t.Vec3(cos(a), 0.0, -sin(a)),
+    v3.J,
+    t.Vec3(sin(a), 0.0, cos(a)))
+
+// pitch: +z sube hacia +y (positivo mira hacia arriba)
+fn rotation_x(a: float) t.Mat3[float] = t.Mat3(
+    v3.I,
+    t.Vec3(0.0, cos(a), -sin(a)),
+    t.Vec3(0.0, sin(a), cos(a)))
+
+// roll: +x gira hacia +y
+fn rotation_z(a: float) t.Mat3[float] = t.Mat3(
+    t.Vec3(cos(a), sin(a), 0.0),
+    t.Vec3(-sin(a), cos(a), 0.0),
+    v3.K)
+
+fn scaling(s: t.Vec3[float]) t.Mat3[float] = t.Mat3(
+    t.Vec3(s.x, 0.0, 0.0),
+    t.Vec3(0.0, s.y, 0.0),
+    t.Vec3(0.0, 0.0, s.z))
+
+// Para las normales cuando la escala no es uniforme
+fn normal_matrix(m: t.Mat3[float]) t.Mat3[float] = transpose(inverse(m) else I)
+
+// Los 9 valores por columnas, para un `uniform mat3`
+fn to_f32(m: t.Mat3[float]) []f32 = [
+    m.c0.x, m.c0.y, m.c0.z,
+    m.c1.x, m.c1.y, m.c1.z,
+    m.c2.x, m.c2.y, m.c2.z] |> map(x => f32(x))

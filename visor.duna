@@ -1,0 +1,544 @@
+// El visor: muestra una escena o un objeto, relee sus archivos cuando cambian y guarda ahí
+// lo que se edita. Lo que hace cada sistema se ve al jugar (demo.duna).
+//   dunac run visor.duna                     la escena datos/referencias/inicio.json
+//   dunac run visor.duna -- cueva            otra escena: datos/referencias/cueva.json
+//   dunac run visor.duna -- objeto piso      un objeto: datos/objetos/piso.json
+//
+// En los dos:
+//   clic            sobre una flecha o un aro, arrastrar. Con ctrl va de a pasos: 0.25 m,
+//                   15 grados o 0.25 de escala
+//   x, y, z         escribir ese valor del modo actual: x 2.5 enter (el giro, en grados)
+//   u               deshacer
+//   tab             pasar al siguiente
+//   botón central   girar alrededor de lo elegido, o de lo que se mira; la rueda acerca
+//   botón derecho   mirar con el ratón; w a s d q e para volar, shift más rápido
+//   esc             cancelar lo que se escribe, o salir
+// En una escena:
+//   clic            elegir
+//   1, 2, 3         mover, girar o escalar. Al escalar, el cubo del centro cambia los tres
+//                   ejes: arrastrar hacia la derecha agranda
+//   h               mostrar u ocultar con qué choca cada cosa (celeste: un sensor)
+//   enter           abrir el objeto de lo elegido
+// En un objeto se edita su choque, en verde, y cambia en todas las escenas que lo usan:
+//   1, 3            mover su centro o cambiar sus medidas
+//   f               cambiar de forma: ninguna, caja, esfera, cápsula
+//   g               ajustarlo al tamaño del modelo
+//   backspace       volver a la escena
+use "motor/avmath/types.duna" as t
+use "motor/avmath/v3.duna"
+use "motor/graphics/types.duna" as g
+use "motor/graphics/recursos.duna"
+use "motor/graphics/cargar.duna"
+use "motor/graphics/render.duna"
+use "motor/ecs/ecs.duna"
+use "motor/datos/datos.duna"
+use "motor/datos/celdas.duna"
+use "motor/editor/gizmo.duna"
+use "motor/editor/escena.duna"
+use "motor/editor/choque.duna"
+use "motor/datos/objetos.duna"
+use "motor/fisica/fisica.duna"
+use "juego/sistemas.duna"
+use "datos/materiales.duna"
+use graphics
+use sandstorm
+use lists
+
+const ancho: int = 960
+const alto: int = 540
+const pantalla: gizmo.Pantalla = gizmo.Pantalla(1.1, 960.0, 540.0)
+const nombres_eje: []string = ["x", "y", "z"]
+
+// Una coordenada a medio escribir; eje -1: ninguna
+type Entrada { eje: int, texto: string }
+
+// Lo que el teclado pide; n distingue un pedido del siguiente
+type Pedido { Nada, Poner(modo: gizmo.Modo, eje: int, valor: float), Siguiente, Deshacer, Abrir, Volver, Formar, Ajustar }
+type Orden { n: int, que: Pedido }
+
+// Cómo era el choque de un objeto antes de un cambio
+type Antes { objeto: string, choca: bool, choque: fisica.Colisionador }
+
+type Cambio { nombre: string, campo: string, valor: t.Vec3[float] }
+
+arena Visor {
+    data Texto: string = ""                 // el archivo como se leyó por última vez
+    data Celda: datos.Celda = datos.Celda([:], "", ecs.Ambiente(t.Vec3(0.4, 1.0, -0.6), graphics.rgb(25, 30, 45), 1.0))
+    data Aviso: string = ""
+    data Vista: gizmo.Vista = gizmo.Vista(t.Vec3(4.0, 5.0, -10.0), -0.35, -0.4)
+    data Pivote: t.Vec3[float] = v3.ZERO    // alrededor de qué gira el botón central
+    data Orbita: bool = false
+    data Elegido: string = ""
+    data Modo: gizmo.Modo = gizmo.Mover
+    data Mano: gizmo.Agarre = gizmo.suelto
+    data Manija: int = -1                   // la que está bajo el ratón
+    data Apretado: bool = false
+    data Hechos: []Cambio = []              // los valores de antes, para deshacer
+    data Tecleo: Entrada = Entrada(-1, "")
+    data Pedida: Orden = Orden(0, Nada)
+    data Atendida: int = 0
+    data Faltan: []string = []              // lo que piden las bases y no está
+    // los objetos como se ven ahora, también a medio arrastrar; Version dice de qué lectura salieron
+    data Bases: [string: datos.Base] = [:]
+    data Version: int = 0
+    data Abierto: string = ""               // el objeto que se edita; "": la escena
+    data Empezado: bool = false             // ya se miró qué pide Args
+    data VistaEscena: gizmo.Vista = gizmo.Vista(t.Vec3(4.0, 5.0, -10.0), -0.35, -0.4)
+    data Previos: []Antes = []              // para deshacer en los objetos
+    data VerChoques: bool = false
+    data Hud: []string = []
+}
+
+fn ruta(args: []string) string = {
+    let celda = if len(args) > 0 and args[0] != "objeto" { args[0] } else { "inicio" }
+    program_path("datos/referencias/{celda}.json")
+}
+
+fn ruta_objeto(nombre: string) string = program_path("{objetos.carpeta}/{nombre}.json")
+
+fn revisar(texto: string, bases: [string: datos.Base]) !datos.Celda = {
+    let c = try celdas.leer(texto, pantalla.ancho / pantalla.alto)
+    let es = datos.errores_celda(c, bases)
+    if len(es) > 0 { error(join(es, "\n")) } else { c }
+}
+
+fn lugar_de(c: datos.Celda, nombre: string) ecs.Transform =
+    (c.refs[nombre] else datos.Referencia("", ecs.sin_transform)).lugar
+
+fn con_lugar(c: datos.Celda, nombre: string, tr: ecs.Transform) datos.Celda = match c.refs[nombre] {
+    error(_) => c
+    ok(r) => c with { refs: c.refs with [nombre: r with { lugar: tr }] }
+}
+
+// Cómo se llama en el archivo lo que cambia cada modo
+fn campo_de(m: gizmo.Modo) string = match m { Mover => "pos", Girar => "giro", Escalar => "escala" }
+
+fn valor_de(tr: ecs.Transform, m: gizmo.Modo) t.Vec3[float] = match m {
+    Mover => celdas.redondear(tr.pos)
+    Girar => celdas.a_grados(tr.rot)
+    Escalar => celdas.redondear(tr.escala)
+}
+
+// Un objeto solo, en el origen, como si fuera una escena
+fn de_objeto(c: datos.Celda, nombre: string) datos.Celda = datos.Celda([nombre: datos.Referencia(nombre, ecs.sin_transform)], "", c.entorno)
+
+fn choque_en(bases: [string: datos.Base], nombre: string) !fisica.Colisionador = objetos.choque_de(try bases[nombre])
+
+// Lo que mueve el gizmo: la referencia elegida, o el choque del objeto abierto
+fn agarrable(abierto: string, c: datos.Celda, elegido: string, bases: [string: datos.Base]) !ecs.Transform =
+    if abierto == "" { (try c.refs[elegido]).lugar } else { choque.lugar(try choque_en(bases, abierto)) }
+
+fn con_choque(bases: [string: datos.Base], nombre: string, c: fisica.Colisionador) [string: datos.Base] =
+    bases with [nombre: objetos.con_choque(bases[nombre] else datos.Base(), c)]
+
+fn antes_de(bases: [string: datos.Base], nombre: string) Antes = match choque_en(bases, nombre) {
+    ok(c) => Antes(nombre, true, c)
+    error(_) => Antes(nombre, false, fisica.solido(fisica.Esfera(1.0)))
+}
+
+fn volver_a(bases: [string: datos.Base], a: Antes) [string: datos.Base] =
+    if a.choca { con_choque(bases, a.objeto, a.choque) } else { bases with [a.objeto: objetos.sin_choque(bases[a.objeto] else datos.Base())] }
+
+// Entre qué puntos está el objeto; sin modelo, un cubo de medio metro
+fn limites_objeto(bases: [string: datos.Base], nombre: string, medidas: [string: recursos.Limites], modelos: [string: []recursos.Pieza]) recursos.Limites =
+    recursos.limites_de(escena.piezas_de(bases[nombre] else datos.Base(), modelos), medidas) else recursos.Limites(v3.ONE * -0.25, v3.ONE * 0.25)
+
+fn siguiente(ks: []string, nombre: string) string = {
+    if len(ks) == 0 { "" } else { ks[(lists.index_of(ks, nombre) + 1) % len(ks)] }
+}
+
+private fn tecla(ks: []string, mas: string, menos: string) float =
+    (if lists.has(ks, mas) { 1.0 } else { 0.0 }) - (if lists.has(ks, menos) { 1.0 } else { 0.0 })
+
+fn volar(v: gizmo.Vista, m: MouseState, ks: []string, dt: float) gizmo.Vista = if not m.right { v } else {
+    let e = gizmo.ejes(v)
+    let vel = (if lists.has(ks, "shift") { 15.0 } else { 5.0 }) * dt
+    let d = e.c0 * tecla(ks, "d", "a") + v3.J * tecla(ks, "e", "q") + e.c2 * tecla(ks, "w", "s")
+    gizmo.girar_vista(v with { pos: v.pos + d * vel }, m.dx * 0.004, -m.dy * 0.004)
+}
+
+fn renglones_objeto(bases: [string: datos.Base], nombre: string, modo: gizmo.Modo, e: Entrada, aviso: string) []string = {
+    let ss = objetos.sistemas_de(bases[nombre] else datos.Base())
+    let campo = if modo == gizmo.Escalar { "medidas" } else { "centro" }
+    let que = match choque_en(bases, nombre) {
+        error(_) => ["no choca con nada: f para darle una forma"]
+        ok(c) => {
+            let l = choque.lugar(c)
+            let p = celdas.redondear(if modo == gizmo.Escalar { l.escala } else { l.pos })
+            [(if c.sensor { "sensor: " } else { "choque: " }) + choque.nombre(c.forma),
+                "{campo}  x {fixed(p.x, 3)}  y {fixed(p.y, 3)}  z {fixed(p.z, 3)}"]
+        }
+    }
+    let entrada = if e.eje < 0 { [] } else { ["{campo} {nombres_eje[e.eje]} = {e.texto}_"] }
+    let malo = if aviso == "" { [] } else { lines(aviso) }
+    ["objeto {nombre}", "sistemas: " + (if len(ss) == 0 { "ninguno" } else { join(ss, ", ") })] + que + entrada + malo
+}
+
+fn renglones(c: datos.Celda, elegido: string, modo: gizmo.Modo, p: t.Vec3[float], e: Entrada, aviso: string) []string = {
+    let que = if not contains(c.refs, elegido) { ["nada elegido"] } else {
+        ["{elegido} ({(c.refs[elegido] else datos.Referencia()).base})",
+            "{campo_de(modo)}  x {fixed(p.x, 3)}  y {fixed(p.y, 3)}  z {fixed(p.z, 3)}"]
+    }
+    let entrada = if e.eje < 0 { [] } else { ["{campo_de(modo)} {nombres_eje[e.eje]} = {e.texto}_"] }
+    let malo = if aviso == "" { [] } else { lines(aviso) }
+    que + entrada + malo
+}
+
+// ------------------------------------------------ procesos
+
+process preparar
+on    start
+write recursos.Materiales, objetos.Conocidos
+= {
+    objetos.Conocidos = sistemas.todos
+    recursos.Materiales = fold(keys(escena.materiales), materiales.todos, (m, k) =>
+        m with [k: escena.materiales[k] else recursos.Material()])
+}
+
+process teclear
+on     each(Key)
+read   Key
+update Tecleo, Pedida, Modo, VerChoques
+= {
+    let e = Tecleo
+    if e.eje < 0 {
+        let eje = lists.index_of(nombres_eje, Key)
+        if eje >= 0 { Tecleo = Entrada(eje, "") }
+        if Key == "1" { Modo = gizmo.Mover }
+        if Key == "2" { Modo = gizmo.Girar }
+        if Key == "3" { Modo = gizmo.Escalar }
+        if Key == "tab" { Pedida = Orden(Pedida.n + 1, Siguiente) }
+        if Key == "u" { Pedida = Orden(Pedida.n + 1, Deshacer) }
+        if Key == "enter" { Pedida = Orden(Pedida.n + 1, Abrir) }
+        if Key == "backspace" { Pedida = Orden(Pedida.n + 1, Volver) }
+        if Key == "f" { Pedida = Orden(Pedida.n + 1, Formar) }
+        if Key == "g" { Pedida = Orden(Pedida.n + 1, Ajustar) }
+        if Key == "h" { VerChoques = not VerChoques }
+        if Key == "esc" { exit() }
+    } else {
+        if contains("0123456789.-", Key) { Tecleo = Entrada(e.eje, e.texto + Key) }
+        if Key == "," { Tecleo = Entrada(e.eje, e.texto + ".") }
+        if Key == "backspace" { Tecleo = Entrada(e.eje, e.texto[:max(len(e.texto) - 1, 0)]) }
+        if Key == "esc" { Tecleo = Entrada(-1, "") }
+        if Key == "enter" {
+            match float(e.texto) {
+                ok(x) => { Pedida = Orden(Pedida.n + 1, Poner(Modo, e.eje, x)) }
+                error(_) => {}
+            }
+            Tecleo = Entrada(-1, "")
+        }
+    }
+}
+
+process editar
+on     changed(Frame)
+read   Frame, Mouse, Keys, Args, Pedida, Tecleo, Modo, recursos.Medidas, recursos.Modelos, cargar.Fallas, recursos.Mallas, recursos.Materiales, recursos.Listo, objetos.Errores, objetos.Bases, objetos.Version
+write  Manija
+update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Aviso, Vista, Pivote, Orbita, Elegido, Faltan, Mano, Apretado, Hechos, Atendida, Hud
+= {
+    var celda = Celda
+    var aviso = Aviso
+    var elegido = Elegido
+    var mano = Mano
+    // lo que hay que guardar, y si es de los que se pueden deshacer
+    var guardar: []Cambio = []
+    var hechos = Hechos
+    var bases = Bases
+    if objetos.Version != Version {
+        Version = objetos.Version
+        bases = objetos.Bases
+    }
+    var abierto = Abierto
+    var previos = Previos
+    // el objeto cuyo choque hay que guardar
+    var guardar_objeto = ""
+    // el objeto que se pide abrir
+    var abrir = ""
+    if recursos.Listo and Frame.number % 15 == 0 {
+        Faltan = datos.errores_bases(bases, keys(recursos.Mallas), keys(recursos.Materiales), keys(recursos.Modelos))
+    }
+    if not Empezado and recursos.Listo {
+        Empezado = true
+        if len(Args) > 1 and Args[0] == "objeto" { abrir = Args[1] }
+    }
+
+    // el archivo: con uno a medio escribir se sigue mostrando lo último que estaba bien
+    if mano.eje < 0 and Frame.number % 15 == 0 {
+        match read_file(ruta(Args)) {
+            error(e) => { aviso = e }
+            ok(texto) => {
+                if texto != Texto or aviso != "" {
+                    Texto = texto
+                    match revisar(texto, bases) {
+                        ok(c) => {
+                            celda = c
+                            aviso = ""
+                        }
+                        error(e) => { aviso = e }
+                    }
+                }
+            }
+        }
+    }
+
+    // el teclado
+    if Pedida.n != Atendida {
+        Atendida = Pedida.n
+        match Pedida.que {
+            Siguiente => {
+                if mano.eje < 0 {
+                    if abierto == "" { elegido = siguiente(keys(celda.refs), elegido) } else { abrir = siguiente(keys(bases), abierto) }
+                }
+            }
+            Abrir => {
+                if abierto == "" and mano.eje < 0 {
+                    match celda.refs[elegido] {
+                        ok(r) => { abrir = r.base }
+                        error(_) => { if len(bases) > 0 { abrir = keys(bases)[0] } }
+                    }
+                }
+            }
+            Volver => {
+                if abierto != "" and mano.eje < 0 {
+                    abierto = ""
+                    Vista = VistaEscena
+                }
+            }
+            Formar => {
+                if abierto != "" and mano.eje < 0 {
+                    let a = antes_de(bases, abierto)
+                    let clase = choque.siguiente(if a.choca { choque.nombre(a.choque.forma) } else { "" })
+                    previos = previos + [a]
+                    guardar_objeto = abierto
+                    if clase == "" { bases = volver_a(bases, a with { choca: false }) } else {
+                        let base = if a.choca { a.choque } else { fisica.solido(fisica.Esfera(1.0)) }
+                        bases = con_choque(bases, abierto, choque.ajustar(clase, limites_objeto(bases, abierto, recursos.Medidas, recursos.Modelos), base))
+                    }
+                }
+            }
+            Ajustar => {
+                if abierto != "" and mano.eje < 0 {
+                    let a = antes_de(bases, abierto)
+                    let clase = if a.choca { choque.nombre(a.choque.forma) } else { "caja" }
+                    let base = if a.choca { a.choque } else { fisica.solido(fisica.Esfera(1.0)) }
+                    previos = previos + [a]
+                    guardar_objeto = abierto
+                    bases = con_choque(bases, abierto, choque.ajustar(clase, limites_objeto(bases, abierto, recursos.Medidas, recursos.Modelos), base))
+                }
+            }
+            Poner(modo, eje, x) => {
+                if mano.eje < 0 and abierto != "" {
+                    let a = antes_de(bases, abierto)
+                    if a.choca and modo != gizmo.Girar {
+                        let l = choque.lugar(a.choque)
+                        let nuevo = if modo == gizmo.Escalar { l with { escala: gizmo.con_comp(l.escala, eje, x) } } else { l with { pos: gizmo.con_comp(l.pos, eje, x) } }
+                        previos = previos + [a]
+                        guardar_objeto = abierto
+                        bases = con_choque(bases, abierto, choque.con_lugar(a.choque, nuevo, eje))
+                    }
+                } else if contains(celda.refs, elegido) and mano.eje < 0 {
+                    // lo escrito en el archivo: un giro de 120 no se vuelve otro equivalente
+                    let v = celdas.valor(Texto, elegido, campo_de(modo)) else valor_de(lugar_de(celda, elegido), modo)
+                    let nuevo = if modo == gizmo.Escalar { max(x, gizmo.escala_min) } else { x }
+                    guardar = [Cambio(elegido, campo_de(modo), gizmo.con_comp(v, eje, nuevo))]
+                    hechos = hechos + [Cambio(elegido, campo_de(modo), v)]
+                }
+            }
+            Deshacer => {
+                if abierto != "" {
+                    // solo lo de este objeto: los demás no se ven
+                    let suyos = range(len(previos)) |> filter(i => previos[i].objeto == abierto)
+                    if len(suyos) > 0 and mano.eje < 0 {
+                        let k = suyos[len(suyos) - 1]
+                        bases = volver_a(bases, previos[k])
+                        guardar_objeto = abierto
+                        previos = previos[:k] + previos[k + 1:]
+                    }
+                } else if len(hechos) > 0 and mano.eje < 0 {
+                    guardar = [hechos[len(hechos) - 1]]
+                    hechos = hechos[:len(hechos) - 1]
+                }
+            }
+            Nada => {}
+        }
+    }
+
+    if abrir != "" {
+        if contains(bases, abrir) {
+            if abierto == "" { VistaEscena = Vista }
+            abierto = abrir
+            Vista = choque.encuadrar(limites_objeto(bases, abrir, recursos.Medidas, recursos.Modelos))
+        } else { aviso = "no existe el objeto {abrir}" }
+    }
+
+    // el ratón
+    var vista = volar(Vista, Mouse, Keys, Frame.dt)
+    // con una manija agarrada la vista no gira: se movería el objeto
+    let orbita = Mouse.middle and not Mouse.right and mano.eje < 0
+    var pivote = Pivote
+    if not orbita or not Orbita {
+        if abierto != "" {
+            let l = limites_objeto(bases, abierto, recursos.Medidas, recursos.Modelos)
+            pivote = (l.lo + l.hi) / 2.0
+        } else { pivote = if contains(celda.refs, elegido) { lugar_de(celda, elegido).pos } else { gizmo.mirado(vista) } }
+    }
+    if orbita { vista = gizmo.orbitar(vista, pivote, Mouse.dx * 0.008, -Mouse.dy * 0.008) }
+    if Mouse.wheel != 0 and mano.eje < 0 { vista = gizmo.acercar(vista, pivote, Mouse.wheel) }
+    let tr = agarrable(abierto, celda, elegido, bases) else ecs.sin_transform
+    let hay = match agarrable(abierto, celda, elegido, bases) { ok(_) => abierto == "" or Modo != gizmo.Girar, error(_) => false }
+    var manija = mano.eje
+    if mano.eje < 0 and hay {
+        manija = gizmo.manija_en(Modo, vista, pantalla, tr, Mouse.x, Mouse.y)
+    }
+    if Mouse.left and not Apretado {
+        if manija >= 0 {
+            mano = gizmo.agarrar(Modo, manija, vista, pantalla, tr, Mouse.x, Mouse.y) else gizmo.suelto
+        } else if abierto == "" {
+            elegido = gizmo.elegir(escena.bultos(celda, bases, recursos.Medidas, recursos.Modelos), vista.pos,
+                gizmo.rayo(vista, pantalla, Mouse.x, Mouse.y))
+        }
+    }
+    if mano.eje >= 0 {
+        if Mouse.left {
+            // apretar sin mover el ratón no cambia nada
+            if Mouse.x != mano.x0 or Mouse.y != mano.y0 {
+                let nuevo = gizmo.arrastrar(mano, vista, pantalla, Mouse.x, Mouse.y, lists.has(Keys, "ctrl")) else tr
+                if abierto == "" { celda = con_lugar(celda, elegido, nuevo) } else {
+                    match choque_en(bases, abierto) {
+                        ok(c) => { bases = con_choque(bases, abierto, choque.con_lugar(c, nuevo, mano.eje)) }
+                        error(_) => {}
+                    }
+                }
+            }
+        } else {
+            if tr != mano.tr0 and abierto != "" {
+                match choque_en(bases, abierto) {
+                    ok(c) => { previos = previos + [Antes(abierto, true, choque.con_lugar(c, mano.tr0, -1))] }
+                    error(_) => {}
+                }
+                guardar_objeto = abierto
+            } else if tr != mano.tr0 {
+                let campo = campo_de(mano.modo)
+                hechos = hechos + [Cambio(elegido, campo, celdas.valor(Texto, elegido, campo) else valor_de(mano.tr0, mano.modo))]
+                guardar = [Cambio(elegido, campo, valor_de(tr, mano.modo))]
+            }
+            mano = gizmo.suelto
+        }
+    }
+
+    // se cambia el archivo de ahora, no el que se leyó antes: alguien pudo editarlo
+    if len(guardar) > 0 {
+        let c = guardar[0]
+        match celdas.cambiar(read_file(ruta(Args)) else "", c.nombre, c.campo, c.valor) {
+            error(e) => {
+                aviso = "no se guardó: {e}"
+                celda = Celda
+                Texto = ""
+            }
+            ok(texto) => {
+                write_file(ruta(Args), texto)
+                Texto = texto
+                match revisar(texto, bases) {
+                    ok(n) => { celda = n }
+                    error(e) => { aviso = e }
+                }
+            }
+        }
+    }
+
+    if guardar_objeto != "" {
+        let r = ruta_objeto(guardar_objeto)
+        match objetos.cambiar_choque(read_file(r) else "", bases[guardar_objeto] else datos.Base()) {
+            error(e) => { aviso = "no se guardó: {e}" }
+            ok(texto) => { write_file(r, texto) }
+        }
+    }
+
+    if bases != Bases { Bases = bases }
+    Abierto = abierto
+    Previos = previos
+    Celda = celda
+    Aviso = aviso
+    Vista = vista
+    Pivote = pivote
+    Orbita = orbita
+    Elegido = elegido
+    Mano = mano
+    Manija = manija
+    Apretado = Mouse.left
+    Hechos = hechos
+    // en reposo se muestra lo que dice el archivo; al arrastrar, lo que va a decir
+    let modo = if mano.eje >= 0 { mano.modo } else { Modo }
+    let vivo = valor_de(lugar_de(celda, elegido), modo)
+    let v = if mano.eje >= 0 { vivo } else { celdas.valor(Texto, elegido, campo_de(modo)) else vivo }
+    let avisos = join([aviso] + objetos.Errores + cargar.Fallas + Faltan |> filter(x => x != ""), "\n")
+    let hud = if abierto != "" { renglones_objeto(bases, abierto, modo, Tecleo, avisos) } else { renglones(celda, elegido, modo, v, Tecleo, avisos) }
+    if hud != Hud { Hud = hud }
+}
+
+process dibujar
+on    changed(Frame)
+read  Frame, Time, Bases, Abierto, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion
+write Drawing
+= {
+    let nada: []g.Objeto = []
+    let modo = if Mano.eje >= 0 { Mano.modo } else { Modo }
+    let celda = if Abierto == "" { Celda } else { de_objeto(Celda, Abierto) }
+    let marco = if Abierto != "" { [] } else { escena.bultos(Celda, Bases, recursos.Medidas, recursos.Modelos) |> filter(b => b.nombre == Elegido) }
+    let elegido = fold(marco, nada, (os, b) => os
+        + escena.contorno(b, gizmo.largo(Vista, b.tr.pos) * 0.015)
+        + escena.manijas(modo, Vista, b.tr, Manija))
+    let choques = if Abierto == "" and not VerChoques { nada } else {
+        fold(values(celda.refs), nada, (os, r) => match choque_en(Bases, r.base) {
+            ok(c) => os + choque.lineas(c, r.lugar, gizmo.largo(Vista, r.lugar.pos) * 0.012)
+            error(_) => os
+        })
+    }
+    let manijas = if Abierto == "" or modo == gizmo.Girar { nada } else {
+        match choque_en(Bases, Abierto) {
+            ok(c) => escena.manijas(modo, Vista, choque.lugar(c), Manija)
+            error(_) => nada
+        }
+    }
+    let objetos_ = escena.referencias(celda, Bases) + escena.grilla() + choques + elegido + manijas
+    let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo)
+    Drawing = render.cuadro(e, pantalla.ancho / pantalla.alto, Time, render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos))
+}
+
+process escribir_hud
+on    changed(Hud)
+read  Hud
+write Screen
+= {
+    let ts = range(len(Hud)) |> map(i => graphics.text(Hud[i], 12, 12 + i * 20, 2, graphics.white))
+    Screen = range(ancho * alto) |> map(k => {
+        let y = k / ancho
+        let i = (y - 12) / 20
+        if y < 12 or i >= len(ts) { sandstorm.transparent } else {
+            let x = k % ancho
+            if graphics.in_text(ts[i], x, y) { graphics.white }
+            else if graphics.in_text(ts[i], x - 2, y - 2) { graphics.black }
+            else { sandstorm.transparent }
+        }
+    })
+}
+
+init {
+    window("Visor", ancho, alto)
+    load recursos.Recursos
+    load cargar.Carga
+    load objetos.Objetos
+    load Visor
+    start cargar.cargar_shaders
+    start cargar.cargar_basicos
+    start preparar
+    start objetos.vigilar
+    start cargar.vigilar
+    start cargar.importar on error continue
+    start cargar.incorporar
+    start recursos.subir
+    start teclear
+    start editar on error continue
+    start dibujar on error continue
+    start escribir_hud
+}

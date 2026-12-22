@@ -1,0 +1,34 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/q.duna"
+use "fisica.duna"
+
+// Cuánto cuesta girar la forma alrededor de cada uno de sus ejes (la diagonal del
+// tensor; en estas formas lo demás es 0). La forma ya viene escalada
+fn propia(f: fisica.Forma, masa: float) t.Vec3[float] = match f {
+    Esfera(r) => v3.ONE * (0.4 * masa * r * r)
+    Caja(m) => t.Vec3(m.y * m.y + m.z * m.z, m.x * m.x + m.z * m.z, m.x * m.x + m.y * m.y) * (masa / 3.0)
+    Capsula(r, medio) => {
+        // un cilindro y dos medias esferas; la masa se reparte según el volumen
+        // (los dos sin el factor pi r², que se cancela)
+        let vol_c = 2.0 * medio
+        let vol_e = 4.0 / 3.0 * r
+        let mc = masa * vol_c / (vol_c + vol_e)
+        let me = masa - mc
+        let largo = mc * r * r / 2.0 + me * 0.4 * r * r
+        let ancho = mc * (r * r / 4.0 + medio * medio / 3.0) + me * (0.4 * r * r + medio * medio + 0.75 * medio * r)
+        t.Vec3(ancho, largo, ancho)
+    }
+}
+
+private fn inversa(x: float) float = if x > 0.0 { 1.0 / x } else { 0.0 }
+
+const infinita: t.Mat3[float] = t.Mat3(v3.ZERO, v3.ZERO, v3.ZERO)
+
+// La inversa del tensor en los ejes del mundo: R * I⁻¹ * Rᵀ
+fn inversa_mundo(f: fisica.Forma, masa: float, rot: t.Quat[float]) t.Mat3[float] = {
+    let i = propia(f, masa)
+    let r = q.to_m3(rot)
+    m3.mul(m3.mul(r, m3.scaling(t.Vec3(inversa(i.x), inversa(i.y), inversa(i.z)))), m3.transpose(r))
+}

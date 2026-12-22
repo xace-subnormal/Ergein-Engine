@@ -1,0 +1,71 @@
+use "../avmath/types.duna" as t
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "datos.duna"
+
+fn bases() [string: datos.Base] = [
+    "caja": datos.Base([datos.Dibujo("cubo", "rojo")]),
+    "camara": datos.Base([datos.Ojo(1.0)]),
+    "farol": datos.Base([datos.Dibujo("cubo", "rojo"), datos.Ojo(2.0)]),
+]
+
+fn en(base: string, x: float) datos.Referencia = datos.Referencia(base, ecs.en(t.Vec3(x, 0.0, 0.0)))
+
+fn celda(refs: [string: datos.Referencia]) datos.Celda =
+    datos.Celda(refs, "ojo", ecs.Ambiente(t.Vec3(0.0, 1.0, 0.0), i32(0), 1.0))
+
+// Entidades, por orden alfabético: a = 0, b = 1, ojo = 2
+fn buena() datos.Celda = celda(["ojo": en("camara", 5.0), "b": en("caja", 2.0), "a": en("caja", 1.0)])
+
+test "cada referencia es una entidad con lo de su base" {
+    let i = datos.instanciar(buena(), bases()) else datos.Instancia()
+    assert(keys(i.transforms) == [0, 1, 2])
+    assert(keys(i.visibles) == [0, 1])
+    assert(keys(i.camaras) == [2])
+    assert(i.camara == 2)
+}
+
+test "dos referencias de una base comparten todo menos el lugar" {
+    let i = datos.instanciar(buena(), bases()) else datos.Instancia()
+    assert((i.visibles[0] else ecs.Visible()) == ecs.Visible("cubo", "rojo"))
+    assert((i.visibles[1] else ecs.Visible()) == ecs.Visible("cubo", "rojo"))
+    assert((i.transforms[0] else ecs.sin_transform).pos.x == 1.0)
+    assert((i.transforms[1] else ecs.sin_transform).pos.x == 2.0)
+}
+
+test "una base puede tener varias partes" {
+    let i = datos.instanciar(celda(["ojo": en("farol", 0.0)]), bases()) else datos.Instancia()
+    assert(len(i.visibles) == 1)
+    assert(len(i.camaras) == 1)
+}
+
+test "Solido y Movil llegan a la física" {
+    let forma = fisica.solido(fisica.Esfera(1.0))
+    let bs = bases() with [
+        "roca": datos.Base([datos.Solido(forma)]),
+        "pelota": datos.Base([datos.Solido(forma), datos.Movil(fisica.cuerpo(2.0))]),
+    ]
+    // a = 0, b = 1, ojo = 2
+    let i = datos.instanciar(celda(["ojo": en("camara", 0.0), "a": en("roca", 0.0), "b": en("pelota", 0.0)]), bs) else datos.Instancia()
+    assert(keys(i.colisionadores) == [0, 1])
+    assert(keys(i.cuerpos) == [1])
+    assert((i.cuerpos[1] else fisica.cuerpo(0.0)).masa == 2.0)
+}
+
+test "una referencia a una base que no existe" {
+    let c = celda(["ojo": en("camara", 0.0), "x": en("barril", 0.0)])
+    assert(datos.errores_celda(c, bases()) == ["referencia x: no existe la base barril"])
+    let m = match datos.instanciar(c, bases()) { ok(_) => "", error(e) => e }
+    assert(m == "referencia x: no existe la base barril")
+}
+
+test "la cámara tiene que existir y tener Ojo" {
+    assert(datos.errores_celda(celda(["a": en("caja", 0.0)]), bases()) == ["celda: no existe la referencia ojo, que es su cámara"])
+    assert(datos.errores_celda(celda(["ojo": en("caja", 0.0)]), bases()) == ["celda: la cámara ojo usa la base caja, que no tiene Ojo"])
+}
+
+test "una base con malla y material que no existen" {
+    assert(len(datos.errores_bases(bases(), ["cubo"], ["rojo"], [])) == 0)
+    let malas = ["caja": datos.Base([datos.Dibujo("esfera", "oro")])]
+    assert(datos.errores_bases(malas, ["cubo"], ["rojo"], []) == ["base caja: no existe la malla esfera", "base caja: no existe el material oro"])
+}

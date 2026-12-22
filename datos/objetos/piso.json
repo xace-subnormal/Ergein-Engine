@@ -1,0 +1,4 @@
+{
+  "aspecto": {"malla": "cubo", "material": "gris"},
+  "choque": {"forma": "caja", "medidas": [1.0, 1.0, 1.0]}
+}

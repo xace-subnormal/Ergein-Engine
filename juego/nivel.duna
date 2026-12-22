@@ -1,0 +1,40 @@
+use "../motor/graphics/recursos.duna"
+use "../motor/graphics/modelos.duna"
+use "../motor/ecs/ecs.duna"
+use "../motor/fisica/fisica.duna"
+use "../motor/datos/datos.duna"
+use "../motor/datos/celdas.duna"
+use "../datos/materiales.duna"
+use "../motor/datos/objetos.duna"
+use "sistemas.duna"
+
+// dunac run demo.duna -- cueva   abre datos/referencias/cueva.json
+fn archivo(args: []string) string = "datos/referencias/" + (if len(args) > 0 { args[0] } else { "inicio" }) + ".json"
+
+// Los objetos necesitan saber qué sistemas hay antes de leerse
+process preparar
+on    start
+write objetos.Conocidos
+= sistemas.todos
+
+// Une el contenido (datos/) con el motor: datos/ usa los tipos del motor, y el motor no conoce datos/
+process cargar_nivel
+on     when(recursos.Listo and objetos.Leidos)
+read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Modelos, Args
+update recursos.Materiales
+write  ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+= {
+    let es = objetos.Errores + datos.errores_bases(objetos.Bases, keys(recursos.Mallas), keys(materiales.todos), keys(recursos.Modelos))
+    if len(es) > 0 { error(join(es, "\n")) }
+    let celda = try celdas.leer(try read_file(program_path(archivo(Args))), 960.0 / 540.0)
+    let i = try datos.instanciar(celda, objetos.Bases)
+    recursos.Materiales = modelos.unir(recursos.Materiales, materiales.todos)
+    ecs.Transforms = i.transforms
+    ecs.Visibles = i.visibles
+    ecs.Camaras = i.camaras
+    ecs.Miembros = i.miembros
+    ecs.CamaraActiva = i.camara
+    ecs.Entorno = celda.entorno
+    fisica.Colisionadores = i.colisionadores
+    fisica.Cuerpos = i.cuerpos
+}

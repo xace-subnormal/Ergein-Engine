@@ -1,0 +1,24 @@
+use "types.duna" as t
+use "v3.duna"
+
+const I: t.Quat[float] = t.Quat(t.Vec3(0.0, 0.0, 0.0), 1.0)
+
+fn axis_angle(eje: t.Vec3[float], a: float) t.Quat[float] =
+t.Quat(v3.normalize_or_zero(eje) * sin(a / 2.0), cos(a / 2.0))
+
+// a * b: aplicar b primero y después a
+fn mul(a: t.Quat[float], b: t.Quat[float]) t.Quat[float] =
+t.Quat(b.v * a.w + a.v * b.w + v3.cross(a.v, b.v), a.w * b.w - v3.dot(a.v, b.v))
+
+fn normalize(q: t.Quat[float]) t.Quat[float] = {
+    let n = sqrt(v3.dot(q.v, q.v) + q.w * q.w)
+    t.Quat(q.v / n, q.w / n)
+}
+
+fn rotate(q: t.Quat[float], p: t.Vec3[float]) t.Vec3[float] = {
+    let k = v3.cross(q.v, p) * 2.0
+    p + k * q.w + v3.cross(q.v, k)
+}
+
+// Las columnas son adónde van los ejes
+fn to_m3(q: t.Quat[float]) t.Mat3[float] = t.Mat3(rotate(q, v3.I), rotate(q, v3.J), rotate(q, v3.K))

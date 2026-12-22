@@ -1,0 +1,35 @@
+use "recursos.duna"
+use lists
+
+fn tamano(tipo: string) int = {
+    match tipo {
+        "float" => 1
+        "vec2" => 2
+        "vec3" => 3
+        "vec4" => 4
+        "mat3" => 9
+        "mat4" => 16
+        else => 0
+    }
+}
+
+fn uniformar(linea: string) recursos.Uniform = {
+    let partes: []string = split(trim(replace(linea, ";", "")), " ") |> filter(p => p != "")
+    if len(partes) < 3 {recursos.Uniform("", 0)} else { recursos.Uniform(partes[2], tamano(partes[1]))}
+}
+
+fn uniformados(fuente: string) []recursos.Uniform = lines(fuente)
+    |> map(l => trim(l))
+    |> filter(l => starts_with(l, "uniform "))
+    |> map(l => uniformar(l))
+    |> filter(u => u.tamaño > 0)
+
+
+private fn sin_repetir(us: []recursos.Uniform) []recursos.Uniform = {
+    let vacio: []recursos.Uniform = []
+    fold(us, vacio, (acc, u) => if lists.any(acc, x => x.nombre == u.nombre) {acc} else {acc + [u]})
+}
+
+fn definir (vertex: string, fragment: string) recursos.ShaderDef = {
+    recursos.ShaderDef(vertex, fragment, sin_repetir(uniformados(vertex) + uniformados(fragment)))
+}

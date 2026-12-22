@@ -1,0 +1,132 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/q.duna"
+use "../graphics/types.duna" as g
+use "../graphics/recursos.duna"
+use "../ecs/ecs.duna"
+use "../ecs/dibujo.duna"
+use "../datos/datos.duna"
+use "gizmo.duna"
+
+// Lo que el visor dibuja además del juego: grilla, marcas, selección y flechas
+
+private fn color(shader: string, r: float, g: float, b: float) recursos.Material =
+recursos.Material(shader, ["color": [r, g, b]], [], false)
+
+private const de_eje: []string = ["visor_x", "visor_y", "visor_z"]
+
+const materiales: [string: recursos.Material] = [
+    "visor_grilla": color("solido", 0.28, 0.3, 0.36),
+    "visor_marca": color("solido", 0.9, 0.7, 0.2),
+    "visor_elegido": color("solido", 1.0, 0.85, 0.2),
+    "visor_eje_x": color("solido", 0.6, 0.2, 0.2),
+    "visor_eje_z": color("solido", 0.2, 0.3, 0.7),
+    "visor_choque": color("encima", 0.3, 1.0, 0.45),
+    "visor_sensor": color("encima", 0.35, 0.75, 1.0),
+    "visor_x": color("encima", 0.95, 0.25, 0.25),
+    "visor_y": color("encima", 0.3, 0.9, 0.3),
+    "visor_z": color("encima", 0.3, 0.5, 1.0),
+    "visor_centro": color("encima", 0.85, 0.85, 0.85),
+    "visor_activa": color("encima", 1.0, 0.95, 0.3),
+]
+
+private fn caja(material: string, pos: t.Vec3[float], escala: t.Vec3[float]) g.Objeto =
+g.Objeto("cubo", material, pos, m3.I, escala)
+
+// ------------------------------------------------ las referencias
+
+const lado_marca: float = 0.4
+private const media: t.Vec3[float] = t.Vec3(0.5, 0.5, 0.5)
+
+// Lo que dibuja una base: una malla suelta es un modelo de una pieza
+fn piezas_de(b: datos.Base, modelos: [string: []recursos.Pieza]) []recursos.Pieza = {
+    let nada: []recursos.Pieza = []
+    fold(b.partes, nada, (ps, p) => match p {
+        Dibujo(malla, material) => [recursos.Pieza(malla, material)]
+        Modelo(m) => modelos[m] else nada
+        else => ps
+    })
+}
+
+// Lo que se puede elegir. Lo que no tiene malla (una cámara) ocupa una marca
+fn bultos(c: datos.Celda, bases: [string: datos.Base], medidas: [string: recursos.Limites], modelos: [string: []recursos.Pieza]) []gizmo.Bulto = c.refs |> map(e => {
+    let tr = e.value.lugar
+    match recursos.limites_de(piezas_de(bases[e.value.base] else datos.Base(), modelos), medidas) {
+        error(_) => gizmo.Bulto(e.key, tr with { escala: v3.ONE * lado_marca }, -media, media)
+        ok(l) => gizmo.Bulto(e.key, tr, l.lo, l.hi)
+    }
+})
+
+fn referencias(c: datos.Celda, bases: [string: datos.Base]) []g.Objeto = {
+    let i = datos.armar(c, bases)
+    let marcas = i.transforms
+        |> filter(e => not contains(i.visibles, e.key))
+        |> map(e => g.Objeto("cubo", "visor_marca", e.value.pos, q.to_m3(e.value.rot), v3.ONE * lado_marca))
+    (i.visibles |> map(e => dibujo.objeto(i.transforms[e.key] else ecs.sin_transform, e.value))) + marcas
+}
+
+// ------------------------------------------------ las ayudas
+
+// Líneas cada metro en y = 0, de -10 a 10; las que pasan por el origen llevan el color de su eje
+fn grilla() []g.Objeto = range(42) |> map(k => {
+    let d = float(k / 2 - 10)
+    let centro = k / 2 == 10
+    if k % 2 == 0 {
+        caja(if centro { "visor_eje_x" } else { "visor_grilla" }, t.Vec3(0.0, 0.0, d), t.Vec3(20.0, 0.015, 0.015))
+    } else {
+        caja(if centro { "visor_eje_z" } else { "visor_grilla" }, t.Vec3(d, 0.0, 0.0), t.Vec3(0.015, 0.015, 20.0))
+    }
+})
+
+private fn signo(b: int) float = if b == 0 { -1.0 } else { 1.0 }
+
+// Las 12 aristas de la caja que rodea al bulto
+fn contorno(b: gizmo.Bulto, grosor: float) []g.Objeto = {
+    let m = q.to_m3(b.tr.rot)
+    let e = b.tr.escala
+    let mitad = (b.hi - b.lo) / 2.0
+    let h = t.Vec3(mitad.x * e.x, mitad.y * e.y, mitad.z * e.z)
+    let c0 = (b.lo + b.hi) / 2.0
+    let c = t.Vec3(c0.x * e.x, c0.y * e.y, c0.z * e.z)
+    range(12) |> map(k => {
+        let a = signo(k % 2)
+        let z = signo(k / 2 % 2)
+        let (p, s) = if k < 4 { (t.Vec3(0.0, h.y * a, h.z * z), t.Vec3(h.x * 2.0 + grosor, grosor, grosor)) }
+            else if k < 8 { (t.Vec3(h.x * a, 0.0, h.z * z), t.Vec3(grosor, h.y * 2.0 + grosor, grosor)) }
+            else { (t.Vec3(h.x * a, h.y * z, 0.0), t.Vec3(grosor, grosor, h.z * 2.0 + grosor)) }
+        g.Objeto("cubo", "visor_elegido", b.tr.pos + m3.apply(m, c + p), m, s)
+    })
+}
+
+// Tres flechas de largo l desde p sobre los ejes m; activa es la que está bajo el ratón o agarrada
+private fn flechas(p: t.Vec3[float], m: t.Mat3[float], l: float, activa: int) []g.Objeto = range(6) |> map(k => {
+    let i = k % 3
+    let e = gizmo.columna(m, i)
+    let mat = if i == activa { "visor_activa" } else { de_eje[i] }
+    if k < 3 { g.Objeto("cubo", mat, p + e * (l * 0.5), m, v3.ONE * (l * 0.03) + gizmo.eje(i) * (l * 0.97)) }
+    else { g.Objeto("cubo", mat, p + e * l, m, v3.ONE * (l * 0.11)) }
+})
+
+private fn aros(p: t.Vec3[float], radio: float, activa: int) []g.Objeto = range(3 * gizmo.lados_aro) |> map(k => {
+    let i = k / gizmo.lados_aro
+    let paso = 2.0 * PI / float(gizmo.lados_aro)
+    let a = float(k % gizmo.lados_aro) * paso
+    let de = gizmo.en_aro(p, i, radio, a)
+    let hasta = gizmo.en_aro(p, i, radio, a + paso)
+    let lejos = v3.normalize_or_zero((de + hasta) / 2.0 - p)
+    let e = gizmo.eje(i)
+    let largo = v3.length(hasta - de)
+    g.Objeto("cubo", if i == activa { "visor_activa" } else { de_eje[i] }, (de + hasta) / 2.0,
+        t.Mat3(v3.cross(e, lejos), lejos, e), t.Vec3(largo * 1.05, radio * 0.025, radio * 0.025))
+})
+
+fn manijas(modo: gizmo.Modo, v: gizmo.Vista, tr: ecs.Transform, activa: int) []g.Objeto = {
+    let l = gizmo.largo(v, tr.pos)
+    match modo {
+        Mover => flechas(tr.pos, m3.I, l, activa)
+        Girar => aros(tr.pos, gizmo.radio_aro(v, tr.pos), activa)
+        Escalar => flechas(tr.pos, q.to_m3(tr.rot), l, activa) + [g.Objeto("cubo",
+            if activa == gizmo.centro_escala { "visor_activa" } else { "visor_centro" }, tr.pos, q.to_m3(tr.rot), v3.ONE * (l * 0.13))]
+    }
+}

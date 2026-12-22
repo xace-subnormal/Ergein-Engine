@@ -1,0 +1,82 @@
+use "recursos.duna"
+use "mesh.duna"
+use "gltf.duna"
+use "jpeg.duna"
+use png
+
+// De los archivos a los recursos del motor. Un modelo "silla" da las mallas, materiales y
+// texturas "silla/0", "silla/1"..., y su lista de piezas
+
+// El contenido de un archivo; otros, los que lo acompañan
+type Archivo { nombre: string, bytes: []u8, otros: [](string, []u8) }
+
+type Cargado {
+    mallas: [string: mesh.Malla]
+    materiales: [string: recursos.Material]
+    texturas: [string: Texture]
+    modelos: [string: []recursos.Pieza]
+    fallas: []string
+}
+
+const vacio: Cargado = Cargado([:], [:], [:], [:], [])
+
+// Si una clave está en los dos, vale la de b
+fn unir[V](a: [string: V], b: [string: V]) [string: V] = fold(keys(b), a, (m, k) => match b[k] {
+    ok(v) => m with [k: v]
+    error(_) => m
+})
+
+fn imagen(b: []u8, suave: bool) !Texture = {
+    if len(b) == 0 { error("el archivo está vacío o no se pudo leer") }
+    else if len(b) < 8 or not (jpeg.es_jpeg(b) or b[1:4] == bytes("PNG")) { error("solo se leen PNG y JPEG: conviértela a uno de esos") }
+    else {
+        let i = if jpeg.es_jpeg(b) { try jpeg.leer(b) } else { try png.decode(b) }
+        Texture(i.width, i.height, i.px, suave)
+    }
+}
+
+private fn material(nombre: string, m: gltf.Material) recursos.Material = recursos.Material(
+    "modelo",
+    [
+        "color": [m.color.x, m.color.y, m.color.z, m.color.w],
+        "emision": [m.emision.x, m.emision.y, m.emision.z],
+        "corte": [m.corte],
+        "parejo": [if m.parejo { 1.0 } else { 0.0 }],
+        "repetir": [1.0, 1.0],
+    ],
+    [m.textura, m.brillo] |> map(i => if i < 0 { recursos.blanco } else { "{nombre}/{i}" }),
+    m.mezcla)
+
+private fn uno(a: Archivo) !Cargado = {
+    let m = try gltf.leer(a.bytes, a.otros)
+    let n = a.nombre
+    let mats = m.piezas |> map(p => m.materiales[p.material])
+    // las de relieve, brillo metálico, etc. no se usan: no vale la pena abrirlas
+    let usadas = unique(fold(mats, [], (acc, x) => acc + ([x.textura, x.brillo] |> filter(i => i >= 0))))
+    if (usadas |> filter(i => i >= len(m.texturas)) |> count) > 0 { error("un material usa una textura que no existe") } else {
+        let texs = usadas |> map(i => match imagen(m.texturas[i].bytes, m.texturas[i].suave) {
+            ok(x) => ("{n}/{i}", x)
+            error(e) => error("la textura '{m.texturas[i].nombre}' no se pudo usar: {e}")
+        })
+        let ks = range(len(m.piezas)) |> map(i => i)
+        Cargado(
+            fold(ks, [:], (d, i) => d with ["{n}/{i}": m.piezas[i].malla]),
+            fold(ks, [:], (d, i) => d with ["{n}/{i}": material(n, mats[i])]),
+            fold(texs, [:], (d, x) => d with [x.0: x.1]),
+            [n: ks |> map(i => recursos.Pieza("{n}/{i}", "{n}/{i}"))],
+            [])
+    }
+}
+
+// Uno malo no impide usar los demás: queda en fallas
+fn cargar(modelos: []Archivo, texturas: []Archivo) Cargado = {
+    let con_modelos = fold(modelos, vacio, (c, a) => match uno(a) {
+        error(e) => c with { fallas: c.fallas + ["modelo {a.nombre}: {e}"] }
+        ok(m) => Cargado(unir(c.mallas, m.mallas), unir(c.materiales, m.materiales), unir(c.texturas, m.texturas), unir(c.modelos, m.modelos), c.fallas)
+    })
+    fold(texturas, con_modelos, (c, a) => match imagen(a.bytes, true) {
+        error(e) => c with { fallas: c.fallas + ["textura {a.nombre}: {e}"] }
+        ok(x) => c with { texturas: c.texturas with [a.nombre: x] }
+    })
+}
+

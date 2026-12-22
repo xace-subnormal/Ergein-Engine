@@ -1,0 +1,460 @@
+use graphics
+
+// Lee imágenes JPEG: jpeg.leer(bytes) da una graphics.Image, como png.decode.
+// Secuenciales y progresivas, en gris o color, con cualquier submuestreo y con marcas de
+// reinicio. No lee CMYK, 12 bits, sin pérdida ni codificación aritmética, que casi no se
+// usan: lo dice en el error. La orientación del EXIF no se aplica, como manda glTF.
+//
+// Una imagen son bloques de 8 × 8 coeficientes. Cada pasada (una sola en las secuenciales)
+// lee bits y da una lista de cambios a los coeficientes; al final, cada bloque se
+// vuelve píxeles con la transformada inversa del coseno.
+
+// Un color de la imagen. h y v: cuántos bloques lleva en cada grupo (MCU).
+// ancho y alto: los bloques que se guardan; ancho_real y alto_real: los que tienen imagen.
+// desde: su primer bloque en la lista de coeficientes
+private type Canal {
+    id: int
+    h: int
+    v: int
+    tabla: int
+    ancho: int
+    alto: int
+    ancho_real: int
+    alto_real: int
+    desde: int
+}
+
+private type Marco { ancho: int, alto: int, progresivo: bool, h: int, v: int, canales: []Canal, bloques: int }
+
+private type Lectura {
+    marco: Marco
+    cuantos: []int          // las 4 tablas de cuantización, seguidas
+    dc: [int: []i32]
+    ac: [int: []i32]
+    reinicio: int           // cada cuántos grupos hay una marca; 0: nunca
+    coefs: []i32
+    pasadas: int
+    adobe: int              // la transformación de color que dice Adobe; -1: no dice
+}
+
+// Imágenes más grandes que esto se rechazan antes de reservar memoria
+const max_pixeles: int = 100_000_000
+
+private fn u16be(b: []u8, p: int) int = int(b[p]) * 256 + int(b[p + 1])
+private fn hacia_arriba(a: int, b: int) int = (a + b - 1) / b
+
+// El orden en que vienen los coeficientes de un bloque: en zigzag
+private const zigzag: []int = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+fn es_jpeg(b: []u8) bool = len(b) > 2 and int(b[0]) == 0xff and int(b[1]) == 0xd8 and int(b[2]) == 0xff
+
+fn leer(b: []u8) !graphics.Image = {
+    if not es_jpeg(b) { error("no es un JPEG") } else {
+        let ceros: []int = range(256) |> map(i => 0)
+        let vacio = Lectura(Marco(0, 0, false, 0, 0, [], 0), ceros, [:], [:], 0, [], 0, -1)
+        pintar(try segmentos(b, 2, vacio))
+    }
+}
+
+// ------------------------------------------------ los segmentos
+
+private fn segmentos(b: []u8, p: int, l: Lectura) !Lectura = {
+    if p + 2 > len(b) {
+        // sin la marca del final, pero con la imagen: se usa
+        if l.pasadas > 0 { l } else { error("el JPEG está cortado") }
+    } else if int(b[p]) != 0xff { error("el JPEG está dañado: falta una marca") } else {
+        let m = int(b[p + 1])
+        if m == 0xff { segmentos(b, p + 1, l) }
+        else if m == 0xd9 { if l.pasadas > 0 { l } else { error("el JPEG no trae imagen") } }
+        else if m == 1 or (m >= 0xd0 and m <= 0xd7) { segmentos(b, p + 2, l) }
+        else if p + 4 > len(b) or u16be(b, p + 2) < 2 or p + 2 + u16be(b, p + 2) > len(b) { error("el JPEG está cortado") }
+        else {
+            let fin = p + 2 + u16be(b, p + 2)
+            let s = b[p + 4:fin]
+            if m == 0xda {
+                let hasta = fin_de_datos(b, fin)
+                segmentos(b, hasta, try pasada(b, s, fin, hasta, l))
+            } else { segmentos(b, fin, try segmento(m, s, l)) }
+        }
+    }
+}
+
+private fn segmento(m: int, s: []u8, l: Lectura) !Lectura = {
+    if m == 0xdb { l with { cuantos: try cuantizacion(s, 0, l.cuantos) } }
+    else if m == 0xc4 { huffman(s, 0, l) }
+    else if m == 0xc0 or m == 0xc1 or m == 0xc2 {
+        if l.marco.ancho > 0 { error("el JPEG trae más de una imagen") } else {
+            let f = try marco(s, m == 0xc2)
+            l with { marco: f, coefs: range(f.bloques * 64) |> map(i => i32(0)) }
+        }
+    }
+    else if m > 0xc2 and m < 0xd0 and m != 0xc8 { error("es un JPEG de un tipo raro (sin pérdida o aritmético): guárdalo de nuevo como JPEG común o PNG") }
+    else if m == 0xdd { if len(s) < 2 { error("el JPEG está dañado: el intervalo de reinicio") } else { l with { reinicio: u16be(s, 0) } } }
+    else if m == 0xee and len(s) >= 12 and s[:5] == bytes("Adobe") { l with { adobe: int(s[11]) } }
+    else { l }
+}
+
+private fn cuantizacion(s: []u8, p: int, q: []int) ![]int = {
+    if p >= len(s) { q } else {
+        let ancho = int(s[p]) / 16 + 1
+        let k = int(s[p]) % 16
+        if ancho > 2 or k > 3 or p + 1 + 64 * ancho > len(s) { error("el JPEG está dañado: una tabla de cuantización") } else {
+            let nueva = fold(range(64), q, (t, i) => t with [k * 64 + zigzag[i]: if ancho == 2 { u16be(s, p + 1 + i * 2) } else { int(s[p + 1 + i]) }])
+            cuantizacion(s, p + 1 + 64 * ancho, nueva)
+        }
+    }
+}
+
+private fn huffman(s: []u8, p: int, l: Lectura) !Lectura = {
+    if p >= len(s) { l } else if p + 17 > len(s) { error("el JPEG está dañado: una tabla de Huffman") } else {
+        let n = s[p + 1:p + 17] |> map(x => int(x)) |> sum
+        let k = int(s[p]) % 16
+        let clase = int(s[p]) / 16
+        if k > 3 or clase > 1 or n > 256 or p + 17 + n > len(s) { error("el JPEG está dañado: una tabla de Huffman") } else {
+            let t = try tabla(s[p + 1:p + 17], s[p + 17:p + 17 + n])
+            huffman(s, p + 17 + n, if clase == 0 { l with { dc: l.dc with [k: t] } } else { l with { ac: l.ac with [k: t] } })
+        }
+    }
+}
+
+// Por cada 16 bits que pueden seguir, símbolo * 32 + largo de su código (0: ninguno).
+// Los códigos crecen en orden, así que cada uno ocupa el tramo que sigue al anterior
+private fn tabla(largos: []u8, simbolos: []u8) ![]i32 = {
+    let de = fold(range(16), [], (acc, l) => acc + (range(int(largos[l])) |> map(i => l + 1)))
+    let fines = fold(de, [0], (acc, l) => acc + [acc[len(acc) - 1] + shl(1, 16 - l)])
+    if fines[len(fines) - 1] > 65536 { error("el JPEG está dañado: una tabla de Huffman tiene códigos de más") } else {
+        range(65536) |> map(i => {
+            let k = tramo(fines, i, 0, len(fines) - 1)
+            if k >= len(de) { i32(0) } else { i32(int(simbolos[k]) * 32 + de[k]) }
+        })
+    }
+}
+
+// El k con fines[k] <= i < fines[k + 1], o el último
+private fn tramo(fines: []int, i: int, a: int, b: int) int = {
+    if a >= b { a } else {
+        let m = (a + b + 1) / 2
+        if fines[m] <= i { tramo(fines, i, m, b) } else { tramo(fines, i, a, m - 1) }
+    }
+}
+
+private fn marco(s: []u8, progresivo: bool) !Marco = {
+    if len(s) < 6 or len(s) < 6 + int(s[5]) * 3 { error("el JPEG está dañado: la cabecera") } else {
+        let alto = u16be(s, 1)
+        let ancho = u16be(s, 3)
+        let n = int(s[5])
+        let cs = range(n) |> map(i => (int(s[6 + i * 3]), int(s[7 + i * 3]) / 16, int(s[7 + i * 3]) % 16, int(s[8 + i * 3])))
+        if int(s[0]) != 8 { error("es un JPEG de {s[0]} bits por canal, y solo se leen de 8") }
+        else if n == 4 { error("es un JPEG en CMYK, para imprenta: guárdalo en RGB") }
+        else if n != 1 and n != 3 { error("es un JPEG de {n} canales, y solo se leen de 1 o 3") }
+        else if ancho == 0 or alto == 0 { error("el JPEG mide {ancho}×{alto}") }
+        else if ancho * alto > max_pixeles { error("el JPEG es demasiado grande ({ancho}×{alto})") }
+        else if (cs |> filter(c => c.1 < 1 or c.1 > 4 or c.2 < 1 or c.2 > 4 or c.3 > 3) |> count) > 0 { error("el JPEG está dañado: los canales") }
+        else {
+            let h = cs |> map(c => c.1) |> max
+            let v = cs |> map(c => c.2) |> max
+            let mx = hacia_arriba(ancho, 8 * h)
+            let my = hacia_arriba(alto, 8 * v)
+            let nada: []Canal = []
+            let canales = fold(cs, nada, (acc, c) => {
+                let desde = if len(acc) == 0 { 0 } else { acc[len(acc) - 1].desde + acc[len(acc) - 1].ancho * acc[len(acc) - 1].alto }
+                acc + [Canal(c.0, c.1, c.2, c.3, mx * c.1, my * c.2,
+                    hacia_arriba(hacia_arriba(ancho * c.1, h), 8), hacia_arriba(hacia_arriba(alto * c.2, v), 8), desde)]
+            })
+            Marco(ancho, alto, progresivo, h, v, canales, canales |> map(c => c.ancho * c.alto) |> sum)
+        }
+    }
+}
+
+// ------------------------------------------------ las pasadas
+
+// Dónde termina lo comprimido: en una marca que no es de reinicio. Un 0xff de los datos va seguido de 0
+private fn fin_de_datos(b: []u8, p: int) int = {
+    if p + 1 >= len(b) { len(b) }
+    else if int(b[p]) == 0xff and int(b[p + 1]) != 0 and (int(b[p + 1]) < 0xd0 or int(b[p + 1]) > 0xd7) { p }
+    else { fin_de_datos(b, p + 1) }
+}
+
+// Lo que no cambia durante una pasada
+private type Pasada {
+    canales: []Canal
+    // los bloques de un grupo: (canal, x, y)
+    grupo: [](int, int, int)
+    por_fila: int
+    dc: [][]i32
+    ac: [][]i32
+    ss: int                 // qué coeficientes trae: de ss a se
+    se: int
+    al: int                 // a qué bit corresponden
+    progresivo: bool
+}
+
+private fn pasada(b: []u8, s: []u8, desde: int, hasta: int, l: Lectura) !Lectura = {
+    let n = if len(s) > 0 { int(s[0]) } else { 0 }
+    let f = l.marco
+    if f.ancho == 0 { error("el JPEG está dañado: la imagen va antes que su cabecera") }
+    else if n < 1 or n > 3 or len(s) < 4 + n * 2 { error("el JPEG está dañado: una pasada") }
+    else {
+        let ks = range(n) |> map(i => fold(range(len(f.canales)), -1, (r, k) => if f.canales[k].id == int(s[1 + i * 2]) { k } else { r }))
+        let ss = if f.progresivo { int(s[1 + n * 2]) } else { 0 }
+        let se = if f.progresivo { int(s[2 + n * 2]) } else { 63 }
+        let ah = if f.progresivo { int(s[3 + n * 2]) / 16 } else { 0 }
+        let al = if f.progresivo { int(s[3 + n * 2]) % 16 } else { 0 }
+        let nada: []i32 = []
+        let dc = range(n) |> map(i => l.dc[int(s[2 + i * 2]) / 16] else nada)
+        let ac = range(n) |> map(i => l.ac[int(s[2 + i * 2]) % 16] else nada)
+        let pide_dc = ss == 0 and ah == 0
+        let pide_ac = se > 0
+        if (ks |> filter(k => k < 0) |> count) > 0 { error("el JPEG está dañado: una pasada de un canal que no existe") }
+        else if ss > se or se > 63 or al > 13 or (f.progresivo and ss == 0 and se > 0) or (ss > 0 and n > 1) { error("el JPEG está dañado: una pasada") }
+        else if (pide_dc and (dc |> filter(t => len(t) == 0) |> count) > 0) or (pide_ac and (ac |> filter(t => len(t) == 0) |> count) > 0) { error("el JPEG está dañado: falta una tabla de Huffman") }
+        else {
+            let cs = ks |> map(k => f.canales[k])
+            // un canal solo va bloque por bloque, sin los que rellenan el último grupo
+            let nada2: [](int, int, int) = []
+            let grupo = if n == 1 { [(0, 0, 0)] } else {
+                fold(range(n), nada2, (acc, i) => acc + (range(cs[i].h * cs[i].v) |> map(k => (i, k % cs[i].h, k / cs[i].h))))
+            }
+            let por_fila = if n == 1 { cs[0].ancho_real } else { hacia_arriba(f.ancho, 8 * f.h) }
+            let grupos = por_fila * (if n == 1 { cs[0].alto_real } else { hacia_arriba(f.alto, 8 * f.v) })
+            let ps = Pasada(cs, grupo, por_fila, dc, ac, ss, se, al, f.progresivo)
+            let nuevos = try tramos(b, desde, hasta, ps, l.reinicio, grupos, 0, ah, l.coefs)
+            l with { coefs: nuevos, pasadas: l.pasadas + 1 }
+        }
+    }
+}
+
+// Cada tramo entre marcas de reinicio se lee por su cuenta
+private fn tramos(b: []u8, desde: int, hasta: int, ps: Pasada, reinicio: int, grupos: int, primero: int, ah: int, coefs: []i32) ![]i32 = {
+    if primero >= grupos { coefs } else {
+        let fin = if reinicio == 0 { hasta } else { marca(b, desde, hasta) }
+        let ultimo = if reinicio == 0 { grupos } else { min(primero + reinicio, grupos) }
+        // sin el 0 que sigue a cada 0xff, y con ceros al final: leer unos bits de más no molesta
+        let limpios = range(desde, fin) |> filter(i => not (b[i] == u8(0) and i > desde and int(b[i - 1]) == 0xff)) |> map(i => b[i])
+        let src = limpios + (range(512) |> map(i => u8(0)))
+        let nbits = len(limpios) * 8
+        let n = len(ps.grupo)
+        let e = Estado(0, primero * n, ps.ss, 0, 0, 0, 0, -1, 0)
+        let nada: []int = []
+        let r = if ah == 0 { primera(src, nbits, ps, ultimo * n, e, nada) }
+            else if ps.ss == 0 { afinar_dc(src, nbits, ps, ultimo * n, coefs, e, nada) }
+            else { afinar_ac(src, nbits, ps, ultimo * n, coefs, e, nada) }
+        if r.0 == 1 { error("el JPEG está dañado: un código de Huffman que no existe") }
+        else if r.0 == 2 { error("el JPEG está cortado") }
+        else {
+            let nuevos = fold(r.1, coefs, (c, x) => c with [ushr(x, 16): i32(band(x, 65535) - 32768)])
+            tramos(b, min(fin + 2, hasta), hasta, ps, reinicio, grupos, ultimo, ah, nuevos)
+        }
+    }
+}
+
+private fn marca(b: []u8, p: int, hasta: int) int = {
+    if p + 1 >= hasta { hasta } else if int(b[p]) == 0xff and int(b[p + 1]) != 0 { p } else { marca(b, p + 1, hasta) }
+}
+
+// Por dónde va la lectura: el bit, el bloque y el coeficiente. p0, p1 y p2: el último DC
+// de cada canal, porque se guarda la diferencia. eob: bloques que terminan sin más datos.
+// ceros y valor: solo para afinar, los ceros que faltan saltar y lo que va después
+private type Estado {
+    bit: int
+    bloque: int
+    k: int
+    p0: int
+    p1: int
+    p2: int
+    eob: int
+    ceros: int
+    valor: int
+}
+
+private fn mirar16(src: []u8, bit: int) int = {
+    let p = ushr(bit, 3)
+    band(ushr(int(src[p]) * 65536 + int(src[p + 1]) * 256 + int(src[p + 2]), 8 - band(bit, 7)), 65535)
+}
+
+// Un número de n bits (de 0 a 16)
+private fn numero(src: []u8, bit: int, n: int) int = ushr(mirar16(src, bit), 16 - n)
+
+// Con n bits se escriben los números de n bits y sus negativos: los que empiezan con 0
+private fn con_signo(v: int, n: int) int = if n > 0 and v < shl(1, n - 1) { v - shl(1, n) + 1 } else { v }
+
+// Un cambio: el coeficiente y su valor, en un solo número
+private fn cambio(i: int, v: int) int = i * 65536 + min(max(v, -32768), 32767) + 32768
+
+// La posición del primer coeficiente de un bloque de la pasada
+private fn lugar(ps: Pasada, bloque: int) int = {
+    let n = len(ps.grupo)
+    let g = ps.grupo[bloque % n]
+    let c = ps.canales[g.0]
+    let m = bloque / n
+    let x = if n == 1 { m % ps.por_fila } else { m % ps.por_fila * c.h + g.1 }
+    let y = if n == 1 { m / ps.por_fila } else { m / ps.por_fila * c.v + g.2 }
+    (c.desde + y * c.ancho + x) * 64
+}
+
+// Todas estas dan (0 si salió bien, los cambios). Una pasada secuencial, o la primera de un grupo de bits
+private fn primera(src: []u8, nbits: int, ps: Pasada, fin: int, e: Estado, out: []int) (int, []int) = {
+    if e.bit > nbits { (2, out) }
+    else if e.bloque >= fin { (0, out) }
+    else if e.eob > 0 { primera(src, nbits, ps, fin, e with { eob: e.eob - 1, bloque: e.bloque + 1 }, out) }
+    else if e.k > ps.se { primera(src, nbits, ps, fin, e with { bloque: e.bloque + 1, k: ps.ss }, out) }
+    else {
+        let canal = ps.grupo[e.bloque % len(ps.grupo)].0
+        let t = if e.k == 0 { ps.dc[canal] } else { ps.ac[canal] }
+        let c = int(t[mirar16(src, e.bit)])
+        let bit = e.bit + band(c, 31)
+        let s = ushr(c, 5)
+        if c == 0 { (if e.bit + 16 > nbits { 2 } else { 1 }, out) }
+        else if e.k == 0 {
+            if s > 16 { (1, out) } else {
+                let antes = if canal == 0 { e.p0 } else if canal == 1 { e.p1 } else { e.p2 }
+                let v = antes + con_signo(numero(src, bit, s), s)
+                primera(src, nbits, ps, fin, e with {
+                    bit: bit + s, k: 1,
+                    p0: if canal == 0 { v } else { e.p0 },
+                    p1: if canal == 1 { v } else { e.p1 },
+                    p2: if canal == 2 { v } else { e.p2 }
+                }, out + [cambio(lugar(ps, e.bloque), v * shl(1, ps.al))])
+            }
+        } else {
+            let r = ushr(s, 4)
+            let n = band(s, 15)
+            if n == 0 {
+                if r == 15 { primera(src, nbits, ps, fin, e with { bit: bit, k: e.k + 16 }, out) }
+                else {
+                    let mas = if ps.progresivo { shl(1, r) - 1 + numero(src, bit, r) } else { 0 }
+                    primera(src, nbits, ps, fin, e with { bit: if ps.progresivo { bit + r } else { bit }, eob: mas, bloque: e.bloque + 1, k: ps.ss }, out)
+                }
+            } else if e.k + r > ps.se { (1, out) } else {
+                primera(src, nbits, ps, fin, e with { bit: bit + n, k: e.k + r + 1 },
+                    out + [cambio(lugar(ps, e.bloque) + zigzag[e.k + r], con_signo(numero(src, bit, n), n) * shl(1, ps.al))])
+            }
+        }
+    }
+}
+
+// Un bit más del primer coeficiente. Va en complemento a dos: ese bit estaba en 0, así que se suma
+private fn afinar_dc(src: []u8, nbits: int, ps: Pasada, fin: int, coefs: []i32, e: Estado, out: []int) (int, []int) = {
+    if e.bit > nbits { (2, out) }
+    else if e.bloque >= fin { (0, out) }
+    else { afinar_dc(src, nbits, ps, fin, coefs, e with { bit: e.bit + 1, bloque: e.bloque + 1 },
+        if numero(src, e.bit, 1) == 1 { out + [cambio(lugar(ps, e.bloque), int(coefs[lugar(ps, e.bloque)]) + shl(1, ps.al))] } else { out }) }
+}
+
+// Un bit más de los demás. Los que ya no eran cero traen su bit; entre ellos aparecen nuevos
+private fn afinar_ac(src: []u8, nbits: int, ps: Pasada, fin: int, coefs: []i32, e: Estado, out: []int) (int, []int) = {
+    if e.bit > nbits { (2, out) }
+    else if e.bloque >= fin { (0, out) }
+    else if e.k > ps.se { afinar_ac(src, nbits, ps, fin, coefs, e with { bloque: e.bloque + 1, k: ps.ss, ceros: -1, eob: max(e.eob - 1, 0) }, out) }
+    else if e.eob == 0 and e.ceros < 0 {
+        let c = int(ps.ac[0][mirar16(src, e.bit)])
+        let bit = e.bit + band(c, 31)
+        let r = ushr(c, 9)
+        let n = band(ushr(c, 5), 15)
+        if c == 0 { (if e.bit + 16 > nbits { 2 } else { 1 }, out) }
+        else if n > 1 { (1, out) }
+        else if n == 1 {
+            let v = if numero(src, bit, 1) == 1 { shl(1, ps.al) } else { -shl(1, ps.al) }
+            afinar_ac(src, nbits, ps, fin, coefs, e with { bit: bit + 1, ceros: r, valor: v }, out)
+        }
+        else if r == 15 { afinar_ac(src, nbits, ps, fin, coefs, e with { bit: bit, ceros: 15, valor: 0 }, out) }
+        else { afinar_ac(src, nbits, ps, fin, coefs, e with { bit: bit + r, eob: shl(1, r) + numero(src, bit, r) }, out) }
+    } else {
+        let i = lugar(ps, e.bloque) + zigzag[e.k]
+        let v = int(coefs[i])
+        if v != 0 {
+            let nuevo = if v > 0 { v + shl(1, ps.al) } else { v - shl(1, ps.al) }
+            afinar_ac(src, nbits, ps, fin, coefs, e with { bit: e.bit + 1, k: e.k + 1 },
+                if numero(src, e.bit, 1) == 1 { out + [cambio(i, nuevo)] } else { out })
+        }
+        else if e.eob > 0 { afinar_ac(src, nbits, ps, fin, coefs, e with { k: e.k + 1 }, out) }
+        else if e.ceros > 0 { afinar_ac(src, nbits, ps, fin, coefs, e with { k: e.k + 1, ceros: e.ceros - 1 }, out) }
+        else { afinar_ac(src, nbits, ps, fin, coefs, e with { k: e.k + 1, ceros: -1 }, if e.valor != 0 { out + [cambio(i, e.valor)] } else { out }) }
+    }
+}
+
+// ------------------------------------------------ de coeficientes a píxeles
+
+// cosenos[u * 8 + x]: cuánto pesa la frecuencia u en el píxel x
+private const cosenos: []f32 = range(64) |> map(k => f32(
+    cos(float(2 * (k % 8) + 1) * float(k / 8) * PI / 16.0) * (if k / 8 == 0 { sqrt(0.125) } else { 0.5 })))
+
+// La transformada inversa, primero por filas y después por columnas
+private fn muestras(l: Lectura) []u8 = {
+    let tablas = fold(l.marco.canales, [], (acc, c) => acc + [(c.desde + c.ancho * c.alto, c.tabla)])
+    let filas: []f32 = range(len(l.coefs)) |> map(i => {
+        let base = i - i % 8
+        let q = tabla_de(tablas, i / 64, 0) * 64 + base % 64
+        fila(l.coefs, l.cuantos, base, q, i % 8)
+    })
+    range(len(filas)) |> map(i => u8(min(max(int(floor(columna(filas, i - i % 64 + i % 8, i % 64 / 8) + 128.5)), 0), 255)))
+}
+
+private fn tabla_de(ts: [](int, int), bloque: int, k: int) int = if bloque < ts[k].0 { ts[k].1 } else { tabla_de(ts, bloque, k + 1) }
+
+private fn termino(c: []i32, q: []int, i: int, j: int, u: int, x: int) f32 = f32(int(c[i + u]) * q[j + u]) * cosenos[u * 8 + x]
+
+private fn fila(c: []i32, q: []int, i: int, j: int, x: int) f32 =
+    termino(c, q, i, j, 0, x) + termino(c, q, i, j, 1, x) + termino(c, q, i, j, 2, x) + termino(c, q, i, j, 3, x)
+    + termino(c, q, i, j, 4, x) + termino(c, q, i, j, 5, x) + termino(c, q, i, j, 6, x) + termino(c, q, i, j, 7, x)
+
+private fn columna(f: []f32, i: int, y: int) f32 =
+    f[i] * cosenos[y] + f[i + 8] * cosenos[8 + y] + f[i + 16] * cosenos[16 + y] + f[i + 24] * cosenos[24 + y]
+    + f[i + 32] * cosenos[32 + y] + f[i + 40] * cosenos[40 + y] + f[i + 48] * cosenos[48 + y] + f[i + 56] * cosenos[56 + y]
+
+private fn muestra(m: []u8, c: Canal, x: int, y: int) int =
+    int(m[(c.desde + y / 8 * c.ancho + x / 8) * 64 + y % 8 * 8 + x % 8])
+
+// El canal en el píxel (x, y) de la imagen. Uno más chico se agranda mezclando los vecinos.
+// ancho y alto: las muestras que tienen imagen
+private fn en_pixel(m: []u8, f: Marco, c: Canal, x: int, y: int) int = {
+    if c.h == f.h and c.v == f.v { muestra(m, c, x, y) } else {
+        let ancho = hacia_arriba(f.ancho * c.h, f.h)
+        let alto = hacia_arriba(f.alto * c.v, f.v)
+        // el centro del píxel en el canal, por 2 * f.h (y por 2 * f.v)
+        let px = max((2 * x + 1) * c.h - f.h, 0)
+        let py = max((2 * y + 1) * c.v - f.v, 0)
+        let dx = 2 * f.h
+        let dy = 2 * f.v
+        let x0 = min(px / dx, ancho - 1)
+        let y0 = min(py / dy, alto - 1)
+        let x1 = min(x0 + 1, ancho - 1)
+        let y1 = min(y0 + 1, alto - 1)
+        let kx = px % dx
+        let ky = py % dy
+        let arriba = muestra(m, c, x0, y0) * (dx - kx) + muestra(m, c, x1, y0) * kx
+        let abajo = muestra(m, c, x0, y1) * (dx - kx) + muestra(m, c, x1, y1) * kx
+        (arriba * (dy - ky) + abajo * ky + dx * dy / 2) / (dx * dy)
+    }
+}
+
+private fn pintar(l: Lectura) !graphics.Image = {
+    let f = l.marco
+    let m = muestras(l)
+    let cs = f.canales
+    let letras = cs |> map(c => c.id)
+    // casi todos guardan brillo y dos diferencias de color; unos pocos, RGB
+    let rgb = l.adobe == 0 or (l.adobe < 0 and letras == [82, 71, 66])
+    graphics.Image(f.ancho, f.alto, if len(cs) == 1 {
+        range(f.ancho * f.alto) |> map(i => i32(muestra(m, cs[0], i % f.ancho, i / f.ancho) * 0x010101))
+    } else {
+        range(f.ancho * f.alto) |> map(i => {
+            let x = i % f.ancho
+            let y = i / f.ancho
+            let a = en_pixel(m, f, cs[0], x, y)
+            let b = en_pixel(m, f, cs[1], x, y)
+            let c = en_pixel(m, f, cs[2], x, y)
+            if rgb { graphics.rgb(a, b, c) } else {
+                // los pesos, por 65536
+                graphics.rgb(shr(a * 65536 + 91881 * (c - 128) + 32768, 16),
+                    shr(a * 65536 - 22554 * (b - 128) - 46802 * (c - 128) + 32768, 16),
+                    shr(a * 65536 + 116130 * (b - 128) + 32768, 16))
+            }
+        })
+    })
+}

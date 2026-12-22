@@ -1,0 +1,12 @@
+{
+  "camara": "camara",
+  "entorno": {"fondo":[25,30,45],"luz":[0.4,1.0,-0.6]},
+  "refs": {
+    "cae": {"base":"cubo_rojo","pos":[0.3,3.0,0.0]},
+    "camara": {"base":"camara","giro":[17.2,0.0,0.0],"pos":[0.0,3.0,-8.0]},
+    "centro": {"base":"cubo_verde","pos":[0.0,1.0,0.0]},
+    "derecha": {"base":"cubo_azul","pos":[2.0,0.583,0.0]},
+    "izquierda": {"base":"cubo_rojo","pos":[-2.0,0.646,0.0]},
+    "piso": {"base":"piso","escala":[20.0,0.2,20.0],"pos":[0.0,0.0,0.0]}
+  }
+}

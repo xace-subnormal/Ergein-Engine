@@ -1,0 +1,29 @@
+use "choque.duna"
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "../graphics/recursos.duna"
+
+test "medidas y con_medidas se deshacen" {
+    let fs = [fisica.Caja(t.Vec3(0.5, 1.0, 2.0)), fisica.Esfera(0.5), fisica.Capsula(0.25, 0.5)]
+    let iguales = fs |> map(f => choque.con_medidas(f, choque.medidas(f), -1) == f)
+    assert(iguales == [true, true, true])
+}
+
+test "en una esfera manda el eje que se cambió" {
+    assert(choque.con_medidas(fisica.Esfera(0.5), t.Vec3(1.0, 3.0, 1.0), 1) == fisica.Esfera(1.5))
+}
+
+test "ajustar pone la caja justo sobre el modelo" {
+    let c = choque.ajustar("caja", recursos.Limites(t.Vec3(-1.0, 0.0, -1.0), t.Vec3(1.0, 4.0, 1.0)), fisica.solido(fisica.Esfera(1.0)))
+    assert(c.centro == t.Vec3(0.0, 2.0, 0.0))
+    assert(c.forma == fisica.Caja(t.Vec3(1.0, 2.0, 1.0)))
+}
+
+test "cada forma se dibuja donde choca" {
+    let c = fisica.solido(fisica.Caja(v3.ONE)) with { centro: v3.J }
+    let ls = choque.lineas(c, ecs.en(v3.I) with { escala: v3.ONE * 2.0 }, 0.01)
+    let medio = fold(ls, v3.ZERO, (a, o) => a + o.pos) / float(len(ls))
+    assert(v3.length(medio - t.Vec3(1.0, 2.0, 0.0)) < 0.000001)
+}

@@ -1,0 +1,57 @@
+use "recursos.duna"
+use "mesh.duna"
+
+fn shader_prueba() recursos.ShaderDef = recursos.ShaderDef("", "", [
+    recursos.Uniform("camara", 16),
+    recursos.Uniform("modelo", 16),
+    recursos.Uniform("luz", 3),
+    recursos.Uniform("color", 3)])
+
+fn shaders() [string: recursos.ShaderDef] = ["prueba": shader_prueba()]
+fn mallas() [string: mesh.Malla] = ["cubo": mesh.cubo()]
+
+// ------------------------------------------------ índices
+
+test "los índices siguen el orden de las claves" {
+    let i = recursos.indices_de(["b": 0, "a": 0, "c": 0])
+    assert((i["a"] else -1) == 0)
+    assert((i["b"] else -1) == 1)
+    assert((i["c"] else -1) == 2)
+}
+
+test "gpu sube todo en el orden de los índices" {
+    let ts: [string: Texture] = [:]
+    let r = recursos.gpu(["b": mesh.cubo(), "a": mesh.cubo()], shaders(), ts)
+    assert(len(r.meshes) == 2)
+    assert(len(r.shaders) == 1)
+    assert(r.shaders[0].uniforms == ["camara", "modelo", "luz", "color"])
+}
+
+// ------------------------------------------------ validación
+
+test "un material completo no tiene errores" {
+    let mats = ["gris": recursos.Material("prueba", ["color": [0.8, 0.8, 0.8]], [], false)]
+    assert(len(recursos.errores(mallas(), shaders(), mats)) == 0)
+}
+
+test "un material con un shader que no existe" {
+    let mats = ["raro": recursos.Material("otro", [:], [], false)]
+    assert(len(recursos.errores(mallas(), shaders(), mats)) == 1)
+}
+
+test "a un material le falta un uniforme" {
+    // camara, modelo y luz los pone el motor: solo falta color
+    let mats = ["sin_color": recursos.Material("prueba", [:], [], false)]
+    assert(len(recursos.errores(mallas(), shaders(), mats)) == 1)
+}
+
+test "un uniforme con mal tamaño" {
+    let mats = ["corto": recursos.Material("prueba", ["color": [1.0]], [], false)]
+    assert(len(recursos.errores(mallas(), shaders(), mats)) == 1)
+}
+
+test "una malla mala aparece en los errores" {
+    let mats: [string: recursos.Material] = [:]
+    let ms = mallas() with ["vacia": mesh.Malla()]
+    assert(len(recursos.errores(ms, shaders(), mats)) == 1)
+}

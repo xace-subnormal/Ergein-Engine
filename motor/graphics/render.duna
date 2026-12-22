@@ -1,0 +1,73 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m4.duna"
+use "types.duna" as g
+use "recursos.duna"
+
+// Lo que el render necesita saber de los recursos cargados
+type Contexto {
+    materiales: [string: recursos.Material]
+    shaders: [string: recursos.ShaderDef]
+    ubicacion: recursos.Index
+    modelos: [string: []recursos.Pieza]
+}
+
+private fn ceros(n: int) []f32 = range(n) |> map(i => f32(0.0))
+
+private fn a_f32(xs: []float) []f32 = xs |> map(x => f32(x))
+
+fn vec3_f32(v: t.Vec3[float]) []f32 = [v.x, v.y, v.z] |> map(x => f32(x))
+
+fn camara(c: g.Camara, aspecto: float) []f32 = m4.to_f32(m4.mul(
+    m4.perspective(c.fov_y, aspecto, 0.05, 1000.0),
+    m4.view(c.pos, c.rot.c0, c.rot.c1, c.rot.c2)
+))
+
+fn uniformes_del_motor(e: g.Escena, aspecto: float, tiempo: float) [string: []f32] = [
+    "camara": camara(e.camara, aspecto),
+    "luz": vec3_f32(v3.normalize_or_zero(e.luz)),
+    "tiempo": [f32(tiempo)]
+]
+
+private fn valor(u: recursos.Uniform, motor: [string: []f32], mat: recursos.Material) []f32 = {
+    motor[u.nombre] else a_f32(mat.valores[u.nombre] else [])
+}
+
+
+// Un modelo se dibuja pieza por pieza; lo demás es una sola
+fn partes(o: g.Objeto, modelos: [string: []recursos.Pieza]) []g.Objeto = if o.material != "" { [o] } else {
+    (modelos[o.malla] else []) |> map(p => o with { malla: p.malla, material: p.material })
+}
+
+private fn textura(ts: [string: int], nombre: string) int = ts[nombre] else (ts[recursos.falta] else 0)
+
+fn trazo(o: g.Objeto, motor0: [string: []f32], r: Contexto) !Draw = {
+    let mat = try r.materiales[o.material]
+    let def = try r.shaders[mat.shader]
+    let shader = try r.ubicacion.shaders[mat.shader]
+    let malla = try r.ubicacion.mallas[o.malla]
+    let motor = motor0 with ["modelo": m4.to_f32(m4.model(o.pos, o.rot, o.escala))]
+    let vacio: []f32 = []
+    Draw(
+        shader: shader,
+        mesh: malla,
+        textures: mat.texturas |> map(n => textura(r.ubicacion.texturas, n)),
+        values: def.uniformes |> fold(vacio, (acc, u) => acc + valor(u, motor, mat)),
+        blend: if mat.mezcla { 1 } else { 0 }
+    )
+}
+
+fn cuadro(e: g.Escena, aspecto: float, tiempo: float, r: Contexto) Canvas = {
+    let motor = uniformes_del_motor(e, aspecto, tiempo)
+    let nada: []g.Objeto = []
+    let vacio: [](float, Draw) = []
+    let todos = fold(e.objetos, nada, (os, o) => os + partes(o, r.modelos))
+    let ds = fold(todos, vacio, (ds, o) => match trazo(o, motor, r) {
+        ok(d) => ds + [(v3.length(o.pos - e.camara.pos), d)]
+        error(_) => ds
+    })
+    // lo transparente va al final, de lo más lejano a lo más cercano
+    let opacos = ds |> filter(d => d.1.blend == 0) |> map(d => d.1)
+    let otros = ds |> filter(d => d.1.blend != 0)
+    Canvas(e.fondo, opacos + (sort_desc(otros, d => d.0) |> map(d => d.1)))
+}

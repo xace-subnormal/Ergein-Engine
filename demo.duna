@@ -1,0 +1,35 @@
+use "motor/graphics/recursos.duna"
+use "motor/graphics/cargar.duna"
+use "motor/ecs/ecs.duna"
+use "motor/ecs/dibujo.duna"
+use "motor/fisica/fisica.duna"
+use "motor/datos/objetos.duna"
+use "juego/nivel.duna"
+// después de nivel: los dos escriben Transforms y corren en el orden de los use
+use "motor/fisica/paso.duna"
+
+process salir
+on   each(Key)
+read Key
+= { if Key == "esc" { exit() } }
+
+init {
+    window("Motor", 960, 540)
+    load recursos.Recursos
+    load cargar.Carga
+    load ecs.Mundo
+    load fisica.Fisica
+    load objetos.Objetos
+    start cargar.cargar_shaders
+    start cargar.cargar_basicos
+    start cargar.vigilar
+    start cargar.importar
+    start cargar.incorporar
+    start recursos.subir
+    start nivel.preparar
+    start objetos.vigilar
+    start nivel.cargar_nivel
+    start paso.simular
+    start dibujo.dibujar
+    start salir
+}

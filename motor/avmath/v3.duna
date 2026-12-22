@@ -1,0 +1,26 @@
+use "types.duna" as t
+
+const I = t.Vec3(1.0, 0.0, 0.0)
+const J = t.Vec3(0.0, 1.0, 0.0)
+const K = t.Vec3(0.0, 0.0, 1.0)
+const ZERO = t.Vec3(0.0, 0.0, 0.0)
+const ONE = t.Vec3(1.0, 1.0, 1.0)
+
+fn dot[T](a:t.Vec3[T], b:t.Vec3[T]) T = a.x * b.x + a.y * b.y + a.z * b.z
+
+// Un vector perpendicular a a y b, de largo |a| · |b| · sin(ángulo entre ellos)
+fn cross[T](a: t.Vec3[T], b: t.Vec3[T]) t.Vec3[T] = t.Vec3(
+    a.y * b.z - a.z * b.y,
+    a.z * b.x - a.x * b.z,
+    a.x * b.y - a.y * b.x)
+
+fn length2[T](a: t.Vec3[T]) T = dot(a, a)
+
+fn length[T](a: t.Vec3[T]) T = sqrt(length2(a))
+
+fn normalize[T](a: t.Vec3[T]) !t.Vec3[T] = {
+    let n = length2(a)
+    if n < 0.00000000000001 {error("no se puede normalizar un vector de largo 0")} else {a / sqrt(n)}
+}
+
+fn normalize_or_zero[T](a: t.Vec3[T]) t.Vec3[T] = normalize(a) else a * 0.0

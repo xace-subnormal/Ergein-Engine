@@ -1,0 +1,35 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/q.duna"
+use "fisica.duna"
+use "inercia.duna"
+
+fn cerca(a: t.Vec3[float], b: t.Vec3[float]) bool = v3.length(a - b) < 0.000001
+
+test "esfera: 2/5 m r²" {
+    assert(cerca(inercia.propia(fisica.Esfera(2.0), 5.0), t.Vec3(8.0, 8.0, 8.0)))
+}
+
+test "caja: m/12 por la suma de los cuadrados de los otros dos lados" {
+    assert(cerca(inercia.propia(fisica.Caja(t.Vec3(0.5, 1.0, 1.5)), 12.0), t.Vec3(13.0, 10.0, 5.0)))
+}
+
+test "una cápsula sin cilindro es una esfera" {
+    assert(cerca(inercia.propia(fisica.Capsula(0.7, 0.0), 3.0), inercia.propia(fisica.Esfera(0.7), 3.0)))
+}
+
+test "una cápsula muy fina es una varilla: m/12 L²" {
+    let i = inercia.propia(fisica.Capsula(0.0001, 1.0), 12.0)
+    assert(abs(i.x - 4.0) < 0.01)
+    assert(i.y < 0.0001)
+}
+
+test "la inversa en el mundo gira con el cuerpo" {
+    // acostada sobre x, el eje fácil de girar pasa de y a x
+    let f = fisica.Capsula(0.2, 1.0)
+    let i = inercia.propia(f, 2.0)
+    let m = inercia.inversa_mundo(f, 2.0, q.axis_angle(v3.K, PI / 2.0))
+    assert(cerca(m3.apply(m, v3.I), v3.I / i.y))
+    assert(cerca(m3.apply(m, v3.J), v3.J / i.x))
+}

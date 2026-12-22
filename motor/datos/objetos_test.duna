@@ -1,0 +1,55 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "datos.duna"
+use "objetos.duna"
+
+const conocidos: [string: [string: float]] = ["gira": ["velocidad": 45.0]]
+
+const barril: string = `{"aspecto": {"modelo": "barril"},
+ "choque": {"forma": "capsula", "radio": 0.3, "alto": 1.0, "centro": [0, 0.5, 0]},
+ "sistemas": {"fisica": {"masa": 3}, "gira": {}}}`
+
+fn falla(texto: string) string = match objetos.leer(texto, conocidos) { ok(_) => "", error(e) => e }
+
+test "un objeto es su aspecto, su choque y sus sistemas" {
+    let b = try objetos.leer(barril, conocidos)
+    let c = try objetos.choque_de(b)
+    assert(c.centro == t.Vec3(0.0, 0.5, 0.0))
+    assert((match c.forma { Capsula(r, medio) => r == 0.3 and abs(medio - 0.2) < 0.000001, else => false }))
+    assert(objetos.sistemas_de(b) == ["fisica", "gira"])
+}
+
+test "cada entidad queda en los sistemas de su objeto, con los valores que no se escriben" {
+    let camara = try objetos.leer(`{"sistemas": {"camara": {}}}`, conocidos)
+    let refs = ["a": datos.Referencia("barril", ecs.sin_transform), "ojo": datos.Referencia("camara", ecs.sin_transform)]
+    let i = try datos.instanciar(datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0)),
+        ["barril": try objetos.leer(barril, conocidos), "camara": camara])
+    let ms = ecs.miembros(i.miembros, "gira")
+    assert(keys(ms) == [0])
+    assert(ecs.valor(ms[0] else ecs.Valores(), "velocidad") == 45.0)
+    assert((i.cuerpos[0] else fisica.cuerpo(0.0)).masa == 3.0)
+    assert(keys(i.camaras) == [1])
+}
+
+test "los errores dicen qué está mal y qué se puede poner" {
+    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, gira")
+    assert(falla(`{"sistemas": {"gira": {"rapidez": 1}}}`) == "sistema gira: no existe rapidez; puede llevar velocidad")
+    assert(contains(falla(`{"choque": {"forma": "cono"}}`), "la forma cono no existe"))
+    assert(contains(falla(`{"choque": {"forma": "esfera", "radio": 0}}`), "mayor que 0"))
+    assert(contains(falla(`{"coque": {}}`), "no existe coque"))
+}
+
+test "guardar el choque y leerlo da lo mismo, y no toca lo demás" {
+    let b = try objetos.leer(barril, conocidos)
+    let formas = [fisica.Caja(t.Vec3(0.5, 0.25, 1.0)), fisica.Esfera(0.75), fisica.Capsula(0.25, 0.5)]
+    let vueltas = formas |> map(f => {
+        let c = fisica.sensor(f) with { centro: t.Vec3(0.0, 1.5, 0.0) }
+        let r = try objetos.leer(try objetos.cambiar_choque(barril, objetos.con_choque(b, c)), conocidos)
+        (try objetos.choque_de(r)) == c and objetos.sistemas_de(r) == ["fisica", "gira"]
+    })
+    assert(vueltas == [true, true, true])
+    let sin = try objetos.leer(try objetos.cambiar_choque(barril, objetos.sin_choque(b)), conocidos)
+    assert(len(sin.partes) == 3)
+}

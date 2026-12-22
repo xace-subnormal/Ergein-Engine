@@ -1,0 +1,93 @@
+use "types.duna" as t
+use "v3.duna"
+use "v4.duna"
+use "m3.duna"
+
+const I: t.Mat4[float] = t.Mat4(v4.I, v4.J, v4.K, v4.L)
+
+// m * v: cuánto de cada columna sumar
+fn apply[T](m: t.Mat4[T], v: t.Vec4[T]) t.Vec4[T] =
+m.c0 * v.x + m.c1 * v.y + m.c2 * v.z + m.c3 * v.w
+
+// a * b: aplicar b primero y después a
+fn mul[T](a: t.Mat4[T], b: t.Mat4[T]) t.Mat4[T] =
+t.Mat4(apply(a, b.c0), apply(a, b.c1), apply(a, b.c2), apply(a, b.c3))
+
+fn transpose[T](m: t.Mat4[T]) t.Mat4[T] = t.Mat4(
+    t.Vec4(m.c0.x, m.c1.x, m.c2.x, m.c3.x),
+    t.Vec4(m.c0.y, m.c1.y, m.c2.y, m.c3.y),
+    t.Vec4(m.c0.z, m.c1.z, m.c2.z, m.c3.z),
+    t.Vec4(m.c0.w, m.c1.w, m.c2.w, m.c3.w))
+
+// Un punto se mueve con la traslación (w = 1); una dirección no (w = 0)
+fn transform_point(m: t.Mat4[float], p: t.Vec3[float]) t.Vec3[float] = {
+    let r = apply(m, t.Vec4(p.x, p.y, p.z, 1.0))
+    t.Vec3(r.x, r.y, r.z)
+}
+
+fn transform_dir(m: t.Mat4[float], d: t.Vec3[float]) t.Vec3[float] = {
+    let r = apply(m, t.Vec4(d.x, d.y, d.z, 0.0))
+    t.Vec3(r.x, r.y, r.z)
+}
+
+// ------------------------------------------------ modelo: del objeto al mundo
+
+// Una rotación o escala de 3 × 3 más una posición
+fn from_m3(r: t.Mat3[float], pos: t.Vec3[float]) t.Mat4[float] = t.Mat4(
+    t.Vec4(r.c0.x, r.c0.y, r.c0.z, 0.0),
+    t.Vec4(r.c1.x, r.c1.y, r.c1.z, 0.0),
+    t.Vec4(r.c2.x, r.c2.y, r.c2.z, 0.0),
+    t.Vec4(pos.x, pos.y, pos.z, 1.0))
+
+// La parte de 3 × 3 (rotación y escala), sin la traslación
+fn to_m3(m: t.Mat4[float]) t.Mat3[float] = t.Mat3(
+    t.Vec3(m.c0.x, m.c0.y, m.c0.z),
+    t.Vec3(m.c1.x, m.c1.y, m.c1.z),
+    t.Vec3(m.c2.x, m.c2.y, m.c2.z))
+
+fn translation(pos: t.Vec3[float]) t.Mat4[float] = from_m3(m3.I, pos)
+
+// La matriz de modelo típica: escalar, después girar, después mover
+fn model(pos: t.Vec3[float], rot: t.Mat3[float], escala: t.Vec3[float]) t.Mat4[float] =
+from_m3(m3.mul(rot, m3.scaling(escala)), pos)
+
+// ------------------------------------------------ vista: del mundo a la cámara
+
+// La inversa de colocar la cámara: sus ejes pasan a ser x, y, z (la transpuesta de
+// una rotación es su inversa) y su posición pasa al origen
+fn view(pos: t.Vec3[float], right: t.Vec3[float], up: t.Vec3[float], fwd: t.Vec3[float]) t.Mat4[float] = t.Mat4(
+    t.Vec4(right.x, up.x, fwd.x, 0.0),
+    t.Vec4(right.y, up.y, fwd.y, 0.0),
+    t.Vec4(right.z, up.z, fwd.z, 0.0),
+    t.Vec4(-v3.dot(right, pos), -v3.dot(up, pos), -v3.dot(fwd, pos), 1.0))
+
+// Una cámara con yaw y pitch, como la Camera de three
+fn view_yaw_pitch(pos: t.Vec3[float], yaw: float, pitch: float) t.Mat4[float] = {
+    let fwd = t.Vec3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
+    let right = t.Vec3(cos(yaw), 0.0, -sin(yaw))
+    view(pos, right, v3.cross(fwd, right), fwd)
+}
+
+// ------------------------------------------------ proyección: de la cámara a la pantalla
+
+// fov_y: ángulo vertical en radianes. La GPU dividirá por w, que aquí vale z: esa es la
+// perspectiva. La profundidad queda de -1 (cerca) a 1 (lejos), como espera OpenGL
+fn perspective(fov_y: float, aspecto: float, cerca: float, lejos: float) t.Mat4[float] = {
+    let fy = 1.0 / tan(fov_y / 2.0)
+    let a = (lejos + cerca) / (lejos - cerca)
+    let b = -2.0 * lejos * cerca / (lejos - cerca)
+    t.Mat4(
+    t.Vec4(fy / aspecto, 0.0, 0.0, 0.0),
+    t.Vec4(0.0, fy, 0.0, 0.0),
+    t.Vec4(0.0, 0.0, a, 1.0),
+    t.Vec4(0.0, 0.0, b, 0.0))
+}
+
+// ------------------------------------------------ para el shader
+
+// Los 16 valores por columnas, para un `uniform mat4`
+fn to_f32(m: t.Mat4[float]) []f32 = [
+    m.c0.x, m.c0.y, m.c0.z, m.c0.w,
+    m.c1.x, m.c1.y, m.c1.z, m.c1.w,
+    m.c2.x, m.c2.y, m.c2.z, m.c2.w,
+    m.c3.x, m.c3.y, m.c3.z, m.c3.w] |> map(x => f32(x))

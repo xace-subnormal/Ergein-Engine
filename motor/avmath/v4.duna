@@ -1,0 +1,20 @@
+use "types.duna" as t
+
+const I = t.Vec4(1.0, 0.0, 0.0, 0.0)
+const J = t.Vec4(0.0, 1.0, 0.0, 0.0)
+const K = t.Vec4(0.0, 0.0, 1.0, 0.0)
+const L = t.Vec4(0.0, 0.0, 0.0, 1.0)
+const ZERO = t.Vec4(0.0, 0.0, 0.0, 0.0)
+
+fn dot[T](a:t.Vec4[T], b:t.Vec4[T]) T = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+
+fn length2[T](a: t.Vec4[T]) T = dot(a, a)
+
+fn length[T](a: t.Vec4[T]) T = sqrt(length2(a))
+
+fn normalize[T](a: t.Vec4[T]) !t.Vec4[T] = {
+    let n = length2(a)
+    if n < 0.00000000000001 {error("no se puede normalizar un vector de largo 0")} else {a / sqrt(n)}
+}
+
+fn normalize_or_zero[T](a: t.Vec4[T]) t.Vec4[T] = normalize(a) else a * 0.0

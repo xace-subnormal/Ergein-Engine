@@ -1,0 +1,34 @@
+use "modelos.duna"
+use "recursos.duna"
+use base64
+
+const sin_otros: [](string, []u8) = []
+
+// Un triángulo con su textura en otro archivo, y un PNG de un píxel naranja
+const triangulo: string = `{"asset": {"version": "2.0"}, "buffers": [{"byteLength": 36, "uri": "data:;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}], "bufferViews": [{"buffer": 0, "byteLength": 36}], "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}], "images": [{"uri": "color%20uno.png"}], "textures": [{"source": 0}], "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}], "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}]}`
+const naranja: string = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC"
+
+test "un modelo con su textura afuera da malla, material y textura" {
+    let c = modelos.cargar([modelos.Archivo("tri", bytes(triangulo), [("color uno.png", try base64.decode(naranja))])], [])
+    assert(c.fallas == [])
+    let ps = try c.modelos["tri"]
+    assert(len(ps) == 1)
+    assert(len((try c.mallas[ps[0].malla]).posiciones) == 3)
+    let m = try c.materiales[ps[0].material]
+    assert((try c.texturas[m.texturas[0]]).px == [i32(0xff8000)])
+    // sin textura de brillo lleva la blanca
+    assert(m.texturas[1] == recursos.blanco)
+}
+
+test "un modelo malo no impide usar los demás" {
+    let t = modelos.Archivo("naranja", try base64.decode(naranja), sin_otros)
+    let c = modelos.cargar([modelos.Archivo("roto", bytes("no es un modelo"), sin_otros)], [t])
+    assert(len(c.fallas) == 1)
+    assert(starts_with(c.fallas[0], "modelo roto:"))
+    assert(keys(c.texturas) == ["naranja"])
+}
+
+test "si falta la textura, la falla dice cuál" {
+    let c = modelos.cargar([modelos.Archivo("tri", bytes(triangulo), sin_otros)], [])
+    assert(contains(c.fallas[0], "color uno.png"))
+}

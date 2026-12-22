@@ -1,0 +1,277 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "fisica.duna"
+use "inercia.duna"
+use "colisiones.duna" as colision
+
+const subpaso_s: float = 1.0 / 120.0
+const dt_max: float = 0.1
+const iteraciones: int = 10
+const holgura: float = 0.005            // metros que dos cuerpos pueden quedar metidos
+const correccion: float = 0.2           // parte de lo que sobra que se corrige por subpaso
+const vel_rebote: float = 0.5           // un choque más lento que esto (m/s) no rebota
+const mismo_lugar: float = 0.05         // metros entre un contacto y el del subpaso anterior
+
+// ------------------------------------------------ las entidades, por posición
+
+// Todo lo que la física necesita de una entidad. Sin Cuerpo lleva uno de masa 0.
+// tr.pos es el centro de su forma, no el origen del objeto
+type Item { id: int, tr: ecs.Transform, cuerpo: fisica.Cuerpo, col: fisica.Colisionador, choca: bool }
+
+private const sin_forma: fisica.Colisionador = fisica.Colisionador(fisica.Esfera(0.0), 0.0, false, v3.ZERO)
+
+// Del origen del objeto al centro de su forma, en el mundo
+fn al_centro(tr: ecs.Transform, c: fisica.Colisionador) t.Vec3[float] =
+q.rotate(tr.rot, t.Vec3(c.centro.x * tr.escala.x, c.centro.y * tr.escala.y, c.centro.z * tr.escala.z))
+
+fn items(ts: [int: ecs.Transform], cs: [int: fisica.Cuerpo], cols: [int: fisica.Colisionador]) []Item = ts
+    |> filter(e => contains(cs, e.key) or contains(cols, e.key))
+    |> map(e => {
+        let col = cols[e.key] else sin_forma
+        let tr = e.value with { pos: e.value.pos + al_centro(e.value, col) }
+        Item(e.key, tr, cs[e.key] else fisica.cuerpo(0.0), col, contains(cols, e.key))
+    })
+
+fn movible(i: Item) bool = i.cuerpo.masa > 0.0
+
+// ------------------------------------------------ masas
+
+type Masa { inv: float, inv_inercia: t.Mat3[float] }
+
+fn masa(i: Item) Masa = if not movible(i) { Masa(0.0, inercia.infinita) } else {
+    let gira = i.choca and not i.cuerpo.sin_giro
+    Masa(1.0 / i.cuerpo.masa, if gira {
+        inercia.inversa_mundo(fisica.escalar(i.col.forma, i.tr.escala), i.cuerpo.masa, i.tr.rot)
+    } else { inercia.infinita })
+}
+
+// ------------------------------------------------ impulsos secuenciales
+
+// Un contacto listo para resolver, entre los items a y b
+type Fila {
+    a: int
+    b: int
+    ra: t.Vec3[float]           // del centro de cada uno al punto del contacto
+    rb: t.Vec3[float]
+    n: t.Vec3[float]
+    t1: t.Vec3[float]           // las dos direcciones de la fricción
+    t2: t.Vec3[float]
+    mn: float                   // la masa que se siente al empujar por n, t1 y t2
+    m1: float
+    m2: float
+    meta: float                 // la velocidad de separación que tiene que quedar
+    friccion: float
+    hondo: float
+}
+
+// La velocidad de un item. El solver guarda también aquí los impulsos acumulados de
+// cada fila (lin = por n, t1 y t2): con todo en un solo slice, el fold lo cambia en su
+// lugar en vez de copiarlo
+type Vel { lin: t.Vec3[float], ang: t.Vec3[float] }
+
+private const quieto: Vel = Vel(v3.ZERO, v3.ZERO)
+
+private fn vel_en(v: Vel, r: t.Vec3[float]) t.Vec3[float] = v.lin + v3.cross(v.ang, r)
+
+private fn empujar(v: Vel, m: Masa, r: t.Vec3[float], p: t.Vec3[float]) Vel =
+Vel(v.lin + p * m.inv, v.ang + m3.apply(m.inv_inercia, v3.cross(r, p)))
+
+private fn cuesta(m: Masa, r: t.Vec3[float], d: t.Vec3[float]) float = {
+    let rd = v3.cross(r, d)
+    m.inv + v3.dot(rd, m3.apply(m.inv_inercia, rd))
+}
+
+private fn masa_efectiva(ma: Masa, mb: Masa, ra: t.Vec3[float], rb: t.Vec3[float], d: t.Vec3[float]) float = {
+    let k = cuesta(ma, ra, d) + cuesta(mb, rb, d)
+    if k > 0.0 { 1.0 / k } else { 0.0 }
+}
+
+private fn perpendicular(n: t.Vec3[float]) t.Vec3[float] =
+v3.normalize_or_zero(v3.cross(n, if abs(n.x) < 0.57 { v3.I } else { v3.J }))
+
+fn fila(is: []Item, vs: []Vel, ms: []Masa, c: colision.Contacto) Fila = {
+    let a = is[c.a]
+    let b = is[c.b]
+    let ra = c.punto - a.tr.pos
+    let rb = c.punto - b.tr.pos
+    let t1 = perpendicular(c.normal)
+    let t2 = v3.cross(c.normal, t1)
+    let vn = v3.dot(vel_en(vs[c.b], rb) - vel_en(vs[c.a], ra), c.normal)
+    let rebote = max(a.cuerpo.rebote, b.cuerpo.rebote)
+    Fila(
+        a: c.a, b: c.b, ra: ra, rb: rb, n: c.normal, t1: t1, t2: t2,
+        mn: masa_efectiva(ms[c.a], ms[c.b], ra, rb, c.normal),
+        m1: masa_efectiva(ms[c.a], ms[c.b], ra, rb, t1),
+        m2: masa_efectiva(ms[c.a], ms[c.b], ra, rb, t2),
+        meta: if vn < -vel_rebote { -rebote * vn } else { 0.0 },
+        friccion: sqrt(a.col.friccion * b.col.friccion),
+        hondo: c.hondo)
+}
+
+// Una fila: primero el impulso normal, que en total nunca tira, y después la fricción,
+// que en total no pasa de friccion * normal. Da las velocidades y el acumulado nuevos
+private fn resolver_fila(f: Fila, ma: Masa, mb: Masa, va: Vel, vb: Vel, acc: t.Vec3[float]) (Vel, Vel, t.Vec3[float]) = {
+    let vn = v3.dot(vel_en(vb, f.rb) - vel_en(va, f.ra), f.n)
+    let jn = max(acc.x + f.mn * (f.meta - vn), 0.0)
+    let p = f.n * (jn - acc.x)
+    let va1 = empujar(va, ma, f.ra, -p)
+    let vb1 = empujar(vb, mb, f.rb, p)
+    let dv = vel_en(vb1, f.rb) - vel_en(va1, f.ra)
+    let j1 = acc.y - f.m1 * v3.dot(dv, f.t1)
+    let j2 = acc.z - f.m2 * v3.dot(dv, f.t2)
+    let largo = hypot(j1, j2)
+    let tope = f.friccion * jn
+    let k = if largo > tope { tope / largo } else { 1.0 }
+    let pt = f.t1 * (j1 * k - acc.y) + f.t2 * (j2 * k - acc.z)
+    (empujar(va1, ma, f.ra, -pt), empujar(vb1, mb, f.rb, pt), t.Vec3(jn, j1 * k, j2 * k))
+}
+
+private fn impulso_mundo(f: Fila, j: t.Vec3[float]) t.Vec3[float] = f.n * j.x + f.t1 * j.y + f.t2 * j.z
+
+// Las velocidades después de varias pasadas por todas las filas, y detrás los impulsos.
+// previos: con qué impulsos (por n, t1 y t2) arranca cada fila
+fn resolver(fs: []Fila, ms: []Masa, vs: []Vel, previos: []t.Vec3[float]) []Vel = {
+    let n = len(vs)
+    let nf = len(fs)
+    if nf == 0 { vs } else {
+        let inicio = fold(range(nf), vs + (previos |> map(p => Vel(p, v3.ZERO))), (s, c) => {
+            let f = fs[c]
+            let p = impulso_mundo(f, s[n + c].lin)
+            s with [f.a: empujar(s[f.a], ms[f.a], f.ra, -p), f.b: empujar(s[f.b], ms[f.b], f.rb, p)]
+        })
+        fold(range(nf * iteraciones), inicio, (s, k) => {
+            let c = k % nf
+            let f = fs[c]
+            let x = resolver_fila(f, ms[f.a], ms[f.b], s[f.a], s[f.b], s[n + c].lin)
+            s with [f.a: x.0, f.b: x.1, n + c: Vel(x.2, v3.ZERO)]
+        })
+    }
+}
+
+// Con pocas pasadas el peso de una pila no llega hasta abajo. Pero de un subpaso al
+// siguiente casi nada cambia, así que los contactos arrancan con los impulsos que ya
+// tenían, y la solución se va completando entre subpasos. Cada impulso va a un solo
+// contacto, el más cercano de su par: si el recorte de dos caras pasa de 4 puntos a 8
+// casi repetidos (o al revés), el total sigue siendo el mismo
+fn previos(fs: []Fila, is: []Item, antes: []fisica.Impulso) []t.Vec3[float] = {
+    let por_par = group_by(range(len(fs)), k => (is[fs[k].a].id, is[fs[k].b].id))
+    let ceros = fs |> map(f => v3.ZERO)
+    fold(antes, ceros, (acc, i) => {
+        let ks = por_par[(i.a, i.b)] else []
+        let k = if len(ks) == 0 { -1 } else { min_by(ks, k => v3.length2(fs[k].ra - i.lugar)) }
+        if k < 0 or v3.length(fs[max(k, 0)].ra - i.lugar) > mismo_lugar { acc } else {
+            acc with [k: acc[k] + t.Vec3(i.normal, v3.dot(i.friccion, fs[k].t1), v3.dot(i.friccion, fs[k].t2))]
+        }
+    })
+}
+
+// Velocidades que solo sirven para sacar lo que quedó metido más allá de la holgura.
+// Van aparte y no se guardan: si se sumaran a vel, separar cuerpos les daría energía
+fn separar(fs: []Fila, ms: []Masa, h: float) []Vel = {
+    let hondas = fs |> filter(f => f.hondo > holgura) |> count
+    let cero = ms |> map(m => quieto)
+    if hondas == 0 { cero } else {
+        resolver(fs |> map(f => f with { meta: correccion / h * max(f.hondo - holgura, 0.0), friccion: 0.0 }), ms, cero, fs |> map(f => v3.ZERO))
+    }
+}
+
+// ------------------------------------------------ un subpaso
+
+// La rotación después de girar h segundos con velocidad angular w
+fn girar(rot: t.Quat[float], w: t.Vec3[float], h: float) t.Quat[float] = {
+    let a = v3.length(w) * h
+    if a < 0.000000001 { rot } else { q.normalize(q.mul(q.axis_angle(w, a), rot)) }
+}
+
+private fn mover(i: Item, v: Vel, extra: Vel, h: float) Item = i with {
+    tr: i.tr with { pos: i.tr.pos + (v.lin + extra.lin) * h, rot: girar(i.tr.rot, v.ang + extra.ang, h) }
+    cuerpo: i.cuerpo with { vel: v.lin, giro: v.ang }
+}
+
+// Dos sensores no se ven entre sí, y dos cosas que no se mueven no se empujan
+private fn interesa(a: Item, b: Item) bool =
+if a.col.sensor or b.col.sensor { a.col.sensor != b.col.sensor } else { movible(a) or movible(b) }
+
+// Los contactos entre items, por su posición en is
+fn buscar(is: []Item) []colision.Contacto = {
+    let cuales = range(len(is)) |> filter(i => is[i].choca)
+    colision.contactos(
+        cuales |> map(i => colision.Pieza(is[i].tr, is[i].col.forma)),
+        (a, b) => interesa(is[cuales[a]], is[cuales[b]])
+    ) |> map(c => c with { a: cuales[c.a], b: cuales[c.b] })
+}
+
+// (sensor, lo que lo toca), por id
+private fn toque(a: Item, b: Item) (int, int) = if a.col.sensor { (a.id, b.id) } else { (b.id, a.id) }
+
+// Los items h segundos después, los toques de los sensores y los impulsos de los contactos
+fn subpaso(is: []Item, antes: []fisica.Impulso, gravedad: t.Vec3[float], h: float) ([]Item, [](int, int), []fisica.Impulso) = {
+    let todos = buscar(is)
+    let de_sensor = todos |> filter(c => is[c.a].col.sensor or is[c.b].col.sensor)
+    let choques = todos |> filter(c => not is[c.a].col.sensor and not is[c.b].col.sensor)
+    let ms = is |> map(i => masa(i))
+    let vs = is |> map(i => Vel(if movible(i) { i.cuerpo.vel + gravedad * h } else { i.cuerpo.vel }, i.cuerpo.giro))
+    let fs = choques |> map(c => fila(is, vs, ms, c))
+    let nuevas = resolver(fs, ms, vs, previos(fs, is, antes))
+    let extra = separar(fs, ms, h)
+    (
+        range(len(is)) |> map(k => mover(is[k], nuevas[k], extra[k], h)),
+        de_sensor |> map(c => toque(is[c.a], is[c.b])),
+        range(len(fs)) |> map(k => {
+            let f = fs[k]
+            let j = nuevas[len(is) + k].lin
+            fisica.Impulso(is[f.a].id, is[f.b].id, f.ra, j.x, f.t1 * j.y + f.t2 * j.z)
+        })
+    )
+}
+
+// ------------------------------------------------ un cuadro
+
+// Lleva los items y no diccionarios a propósito: con dunac 0.14.1, un struct con un campo
+// [int: Transform] que se carga antes que ecs.duna corrompe la memoria (la entrada
+// del diccionario queda con un tamaño equivocado)
+type Avance { items: []Item, toques: [int: []int], impulsos: []fisica.Impulso, resto: float, subpasos: int }
+
+fn agrupar(ps: [](int, int)) [int: []int] =
+group_by(sort(unique(ps)), p => p.0) |> fold([:], (m, e) => m with [e.key: e.value |> map(p => p.1)])
+
+// Avanza dt segundos en subpasos fijos. Lo que no alcanza para uno queda en resto para
+// el cuadro siguiente. Los toques son los de todos los subpasos: algo que cruza un
+// sensor a mitad del cuadro también cuenta
+fn avanzar(is: []Item, antes: []fisica.Impulso, gravedad: t.Vec3[float], resto: float, dt: float) Avance = {
+    let total = resto + min(max(dt, 0.0), dt_max)
+    let n = int(floor(total / subpaso_s + 0.000001))
+    let vacio: [](int, int) = []
+    let r = fold(range(n), (is, vacio, antes), (acc, k) => {
+        let s = subpaso(acc.0, acc.2, gravedad, subpaso_s)
+        (s.0, acc.1 + s.1, s.2)
+    })
+    Avance(r.0, agrupar(r.1), r.2, max(total - float(n) * subpaso_s, 0.0), n)
+}
+
+// De vuelta a los componentes: solo cambian las entidades que tienen Cuerpo
+fn transforms(ts: [int: ecs.Transform], cs: [int: fisica.Cuerpo], is: []Item) [int: ecs.Transform] =
+is |> filter(i => contains(cs, i.id)) |> fold(ts, (m, i) => m with [i.id: i.tr with { pos: i.tr.pos - al_centro(i.tr, i.col) }])
+
+fn cuerpos(cs: [int: fisica.Cuerpo], is: []Item) [int: fisica.Cuerpo] =
+is |> filter(i => contains(cs, i.id)) |> fold(cs, (m, i) => m with [i.id: i.cuerpo])
+
+process simular
+    on     changed(Frame)
+    read   Frame, fisica.Colisionadores, fisica.Gravedad
+    update ecs.Transforms, fisica.Cuerpos, fisica.Toques, fisica.Resto, fisica.Impulsos
+= {
+    let is = items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores)
+    let a = avanzar(is, fisica.Impulsos, fisica.Gravedad, fisica.Resto, Frame.dt)
+    fisica.Resto = a.resto
+    // sin subpasos no se movió nada y los toques siguen siendo los de antes
+    if a.subpasos > 0 {
+        ecs.Transforms = transforms(ecs.Transforms, fisica.Cuerpos, a.items)
+        fisica.Cuerpos = cuerpos(fisica.Cuerpos, a.items)
+        fisica.Impulsos = a.impulsos
+        if a.toques != fisica.Toques { fisica.Toques = a.toques }
+    }
+}

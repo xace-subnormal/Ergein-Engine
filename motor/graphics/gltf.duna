@@ -1,0 +1,396 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/m4.duna"
+use "../avmath/q.duna"
+use "mesh.duna"
+use base64
+use json
+
+// Lee modelos glTF 2.0 (.glb o .gltf) y los deja en los tipos del motor. Todo es puro:
+// quien llama lee los archivos. El modelo sale quieto, en su pose de reposo y en una
+// malla por material: los nodos y el esqueleto ya vienen aplicados a los vértices.
+//
+// La lectura de accesores y contenedores está adaptada de gltf, de duna-engine v0.1.0
+// (https://github.com/xace-subnormal/duna-engine).
+// Copyright 2026 xace-subnormal and the Duna contributors. Licencia Apache-2.0.
+// Cambios: tipos propios, sin animaciones, nodos horneados, nombres en español.
+
+type Pieza { malla: mesh.Malla, material: int }
+
+// textura y brillo (la textura de la emisión): posiciones en Modelo.texturas, o -1.
+// Los colores están en sRGB, como los de un material escrito a mano
+type Material {
+    color: t.Vec4[float]
+    textura: int
+    emision: t.Vec3[float]
+    brillo: int
+    corte: float            // un píxel con menos opacidad que esto no se dibuja
+    mezcla: bool            // transparente
+    parejo: bool            // sin luz
+}
+
+// Los bytes de la imagen, sin decodificar
+type Textura { nombre: string, bytes: []u8, suave: bool }
+
+type Modelo { piezas: []Pieza, materiales: []Material, texturas: []Textura }
+
+private const comun: Material = Material(t.Vec4(1.0, 1.0, 1.0, 1.0), -1, v3.ZERO, -1, 0.0, false, false)
+
+// ------------------------------------------------ el contenedor
+
+private type Doc { j: json.Json, bufs: [][]u8 }
+
+private fn u16le(b: []u8, o: int) int = int(b[o]) + int(b[o + 1]) * 256
+private fn u32le(b: []u8, o: int) int = u16le(b, o) + u16le(b, o + 2) * 65536
+
+private fn items(j: json.Json, clave: string) []json.Json = json.items(json.get(j, clave) else json.Null)
+private fn entero(j: json.Json, clave: string, otro: int) int = json.get_int(j, clave) else otro
+private fn texto(j: json.Json, clave: string) string = json.get_str(j, clave) else ""
+private fn objeto(j: json.Json, clave: string) json.Json = json.get(j, clave) else json.Null
+private fn numeros(j: json.Json, clave: string) []float = items(j, clave) |> map(x => json.as_num(x) else 0.0)
+private fn enesimo(j: json.Json, clave: string, i: int) !json.Json = json.at(try json.get(j, clave), i)
+
+// El JSON y el trozo binario de un .glb; en un .gltf, solo el JSON
+private fn partir(src: []u8) !(json.Json, []u8) = {
+    let n = len(src)
+    let nada: []u8 = []
+    if n == 0 { error("el archivo está vacío o no se pudo leer") } else if n < 20 or u32le(src, 0) != 0x46546c67 {
+        (try json.parse(try from_bytes(src)), nada)
+    } else {
+        let o = 20 + u32le(src, 12)
+        if u32le(src, 16) != 0x4e4f534a or o > n { error("el .glb está dañado: no tiene su parte JSON") } else {
+            let bl = if o + 8 <= n { u32le(src, o) } else { 0 }
+            let bin = if bl > 0 and o + 8 + bl <= n { src[o + 8:o + 8 + bl] } else { nada }
+            (try json.parse(try from_bytes(src[20:o])), bin)
+        }
+    }
+}
+
+private fn hex(b: []u8, i: int) int = parse_int(from_bytes(b[i:i + 2]) else "", 16) else -1
+private fn escapado(b: []u8, i: int) bool = i >= 0 and i + 2 < len(b) and int(b[i]) == 37 and hex(b, i + 1) >= 0
+
+// Los nombres vienen como en una URL: "mi%20madera.png" es "mi madera.png"
+private fn sin_escapes(uri: string) string = {
+    let b = bytes(uri)
+    let r = range(len(b))
+        |> filter(i => not escapado(b, i - 1) and not escapado(b, i - 2))
+        |> map(i => if escapado(b, i) { u8(hex(b, i + 1)) } else { b[i] })
+    from_bytes(r) else uri
+}
+
+private fn de_afuera(uri: string) bool = uri != "" and not starts_with(uri, "data:")
+
+// Los otros archivos que pide el modelo, con su ruta desde la carpeta del modelo
+fn archivos(src: []u8) []string = match partir(src) {
+    error(_) => []
+    ok(d) => (items(d.0, "buffers") + items(d.0, "images"))
+        |> map(b => texto(b, "uri")) |> filter(u => de_afuera(u)) |> map(u => sin_escapes(u)) |> unique
+}
+
+private fn de_uri(uri: string, bin: []u8, otros: [](string, []u8)) ![]u8 =
+    if uri == "" { bin } else if de_afuera(uri) {
+        let nombre = sin_escapes(uri)
+        let hay = otros |> filter(f => f.0 == nombre and len(f.1) > 0)
+        if len(hay) == 0 { error("falta el archivo '{nombre}', que va junto al modelo") } else { hay[0].1 }
+    } else {
+        let coma = find(uri, ",")
+        if coma < 0 { error("un dato incrustado está dañado") } else { base64.decode(uri[coma + 1:]) }
+    }
+
+// ------------------------------------------------ accesores
+
+private fn componentes(tipo: string) int = match tipo {
+    "SCALAR" => 1
+    "VEC2" => 2
+    "VEC3" => 3
+    "VEC4" => 4
+    "MAT4" => 16
+    else => 0
+}
+
+private fn bytes_de(ct: int) int = match ct {
+    5120 => 1
+    5121 => 1
+    5122 => 2
+    5123 => 2
+    5125 => 4
+    5126 => 4
+    else => 0
+}
+
+private const pow2: []float = range(256) |> map(e => pow(2.0, float(e - 150)))
+
+private fn float_de_bits(x: int) float = {
+    let e = band(ushr(x, 23), 255)
+    let m = band(x, 0x7fffff)
+    let s = if band(x, 0x80000000) != 0 { -1.0 } else { 1.0 }
+    if e == 0 { s * float(m) * pow2[1] } else { s * float(m + 8388608) * pow2[e] }
+}
+
+private fn con_signo(x: int, tope: int) float = float(if x >= tope { x - 2 * tope } else { x })
+
+private fn componente(b: []u8, o: int, ct: int, norm: bool) float = match ct {
+    5126 => float_de_bits(u32le(b, o))
+    5121 => if norm { float(b[o]) / 255.0 } else { float(b[o]) }
+    5123 => if norm { float(u16le(b, o)) / 65535.0 } else { float(u16le(b, o)) }
+    5125 => float(u32le(b, o))
+    5120 => if norm { max(con_signo(int(b[o]), 128) / 127.0, -1.0) } else { con_signo(int(b[o]), 128) }
+    else => if norm { max(con_signo(u16le(b, o), 32768) / 32767.0, -1.0) } else { con_signo(u16le(b, o), 32768) }
+}
+
+private fn vista(d: Doc, v: int, desde: int, ct: int, nc: int, n: int, norm: bool) ![]float = {
+    let bv = try enesimo(d.j, "bufferViews", v)
+    let bi = entero(bv, "buffer", 0)
+    let cs = bytes_de(ct)
+    let propio = entero(bv, "byteStride", 0)
+    let salto = if propio > 0 { propio } else { cs * nc }
+    let o = entero(bv, "byteOffset", 0) + desde
+    let largo = if n == 0 { 0 } else { (n - 1) * salto + nc * cs }
+    if cs == 0 { error("un accesor tiene un tipo desconocido ({ct})") }
+    else if bi < 0 or bi >= len(d.bufs) or o < 0 or n < 0 or o + largo > len(d.bufs[bi]) { error("un accesor se sale de sus datos") }
+    else {
+        let b = d.bufs[bi]
+        range(n * nc) |> map(k => componente(b, o + k / nc * salto + k % nc * cs, ct, norm))
+    }
+}
+
+// Los valores de un accesor, seguidos, y cuántos tiene cada elemento
+private fn accesor(d: Doc, i: int) !([]float, int) = {
+    let a = try enesimo(d.j, "accessors", i)
+    let nc = componentes(texto(a, "type"))
+    let n = entero(a, "count", 0)
+    let ct = entero(a, "componentType", 5126)
+    let norm = json.get_bool(a, "normalized") else false
+    if nc == 0 { error("el accesor {i} tiene un tipo desconocido") } else {
+        let base = if json.has(a, "bufferView") {
+            try vista(d, entero(a, "bufferView", 0), entero(a, "byteOffset", 0), ct, nc, n, norm)
+        } else { range(n * nc) |> map(k => 0.0) }
+        if not json.has(a, "sparse") { (base, nc) } else {
+            let sp = try json.get(a, "sparse")
+            let cuantos = entero(sp, "count", 0)
+            let si = try json.get(sp, "indices")
+            let sv = try json.get(sp, "values")
+            let is = try vista(d, entero(si, "bufferView", 0), entero(si, "byteOffset", 0), entero(si, "componentType", 5125), 1, cuantos, false)
+            let vs = try vista(d, entero(sv, "bufferView", 0), entero(sv, "byteOffset", 0), ct, nc, cuantos, norm)
+            if (is |> filter(x => int(x) >= n) |> count) > 0 { error("un índice del accesor {i} está fuera de rango") } else {
+                (fold(range(cuantos * nc), base, (acc, k) => acc with [int(is[k / nc]) * nc + k % nc: vs[k]]), nc)
+            }
+        }
+    }
+}
+
+private fn atributo(d: Doc, attrs: json.Json, nombre: string) !([]float, int) = {
+    let nada: []float = []
+    if json.has(attrs, nombre) { accesor(d, entero(attrs, nombre, 0)) } else { (nada, 1) }
+}
+
+// ------------------------------------------------ nodos
+
+private fn m4_de(v: []float, o: int) t.Mat4[float] = t.Mat4(
+    t.Vec4(v[o], v[o + 1], v[o + 2], v[o + 3]), t.Vec4(v[o + 4], v[o + 5], v[o + 6], v[o + 7]),
+    t.Vec4(v[o + 8], v[o + 9], v[o + 10], v[o + 11]), t.Vec4(v[o + 12], v[o + 13], v[o + 14], v[o + 15]))
+
+private fn propia(n: json.Json) t.Mat4[float] = {
+    let m = numeros(n, "matrix")
+    let p = numeros(n, "translation")
+    let r = numeros(n, "rotation")
+    let s = numeros(n, "scale")
+    if len(m) == 16 { m4_de(m, 0) } else {
+        m4.model(
+            if len(p) == 3 { t.Vec3(p[0], p[1], p[2]) } else { v3.ZERO },
+            q.to_m3(if len(r) == 4 { q.normalize(t.Quat(t.Vec3(r[0], r[1], r[2]), r[3])) } else { q.I }),
+            if len(s) == 3 { t.Vec3(s[0], s[1], s[2]) } else { v3.ONE })
+    }
+}
+
+private fn hijos(n: json.Json) []int = items(n, "children") |> map(c => json.as_int(c) else -1)
+
+// Desde el nodo i hacia arriba: su matriz en el mundo y la raíz de la que cuelga
+private fn subir(ms: []t.Mat4[float], padres: []int, i: int, abajo: t.Mat4[float], pasos: int) !(t.Mat4[float], int) = {
+    let m = m4.mul(ms[i], abajo)
+    if pasos > len(padres) { error("los nodos forman un ciclo") }
+    else if padres[i] < 0 { (m, i) }
+    else { subir(ms, padres, padres[i], m, pasos + 1) }
+}
+
+private fn mundos(j: json.Json) ![](t.Mat4[float], int) = {
+    let ns = items(j, "nodes")
+    let n = len(ns)
+    let pares = fold(range(n), [], (acc, i) => acc + (hijos(ns[i]) |> map(c => (c, i))))
+    if (pares |> filter(p => p.0 < 0 or p.0 >= n) |> count) > 0 { error("un nodo tiene un hijo que no existe") } else {
+        let sueltos: []int = range(n) |> map(i => -1)
+        let padres = fold(pares, sueltos, (acc, p) => acc with [p.0: p.1])
+        let ms = ns |> map(x => propia(x))
+        range(n) |> map(i => try subir(ms, padres, i, m4.I, 0))
+    }
+}
+
+// ------------------------------------------------ mallas
+
+// Los triángulos como una lista de vértices, de a 3
+private fn triangulos(modo: int, is: []int) ![]int = {
+    let n = max(len(is) - 2, 0) * 3
+    if modo == 4 { is[:len(is) / 3 * 3] }
+    // en una tira, uno de cada dos gira al revés
+    else if modo == 5 { range(n) |> map(k => is[k / 3 + (if k / 3 % 2 == 0 { k % 3 } else { [1, 0, 2][k % 3] })]) }
+    else if modo == 6 { range(n) |> map(k => if k % 3 == 0 { is[0] } else { is[k / 3 + k % 3] }) }
+    else { error("solo se leen triángulos, y una malla trae líneas o puntos (modo {modo})") }
+}
+
+private fn en3(xs: []float, i: int) t.Vec3[float] = t.Vec3(xs[i * 3], xs[i * 3 + 1], xs[i * 3 + 2])
+
+// glTF es de mano derecha y el motor de mano izquierda: se refleja x
+private fn reflejar(v: t.Vec3[float]) t.Vec3[float] = t.Vec3(-v.x, v.y, v.z)
+
+private fn suma4(a: t.Mat4[float], b: t.Mat4[float], k: float) t.Mat4[float] =
+t.Mat4(a.c0 + b.c0 * k, a.c1 + b.c1 * k, a.c2 + b.c2 * k, a.c3 + b.c3 * k)
+
+private const cero4: t.Mat4[float] = t.Mat4(t.Vec4(0.0, 0.0, 0.0, 0.0), t.Vec4(0.0, 0.0, 0.0, 0.0), t.Vec4(0.0, 0.0, 0.0, 0.0), t.Vec4(0.0, 0.0, 0.0, 0.0))
+
+// Cuánto mueve cada hueso a los vértices en la pose de reposo
+private fn huesos(d: Doc, piel: int, ms: [](t.Mat4[float], int)) ![]t.Mat4[float] = {
+    let nada: []t.Mat4[float] = []
+    if piel < 0 { nada } else {
+        let k = try enesimo(d.j, "skins", piel)
+        let js = items(k, "joints") |> map(x => json.as_int(x) else -1)
+        let sin_inversas: []float = []
+        let inv = if json.has(k, "inverseBindMatrices") { (try accesor(d, entero(k, "inverseBindMatrices", 0))).0 } else { sin_inversas }
+        if (js |> filter(x => x < 0 or x >= len(ms)) |> count) > 0 { error("un hueso del esqueleto no existe") }
+        else if len(inv) > 0 and len(inv) < len(js) * 16 { error("al esqueleto le faltan matrices") }
+        else { range(len(js)) |> map(i => if len(inv) == 0 { ms[js[i]].0 } else { m4.mul(ms[js[i]].0, m4_de(inv, i * 16)) }) }
+    }
+}
+
+// La matriz de un vértice: la mezcla de sus 4 huesos
+private fn mezcla_de(hs: []t.Mat4[float], js: []float, ws: []float, i: int) t.Mat4[float] = {
+    let total = ws[i * 4] + ws[i * 4 + 1] + ws[i * 4 + 2] + ws[i * 4 + 3]
+    if total <= 0.0 { hs[int(js[i * 4])] } else {
+        fold(range(4), cero4, (m, c) => suma4(m, hs[int(js[i * 4 + c])], ws[i * 4 + c] / total))
+    }
+}
+
+private fn primitiva(d: Doc, p: json.Json, mundo: t.Mat4[float], hs: []t.Mat4[float]) !mesh.Malla = {
+    let attrs = try json.get(p, "attributes")
+    let (pos, _) = try atributo(d, attrs, "POSITION")
+    let (nor, _) = try atributo(d, attrs, "NORMAL")
+    let (uv, _) = try atributo(d, attrs, "TEXCOORD_0")
+    let (col, cn) = try atributo(d, attrs, "COLOR_0")
+    let (js, _) = try atributo(d, attrs, "JOINTS_0")
+    let (ws, _) = try atributo(d, attrs, "WEIGHTS_0")
+    let n = len(pos) / 3
+    let crudos = if json.has(p, "indices") { (try accesor(d, entero(p, "indices", 0))).0 |> map(x => int(x)) } else { range(n) |> map(i => i) }
+    let tris = try triangulos(entero(p, "mode", 4), crudos)
+    let con_huesos = len(hs) > 0 and len(js) > 0
+    if n == 0 { error("una malla no tiene vértices") }
+    else if (tris |> filter(x => x < 0 or x >= n) |> count) > 0 { error("una malla usa un vértice que no existe") }
+    else if con_huesos and (len(js) < n * 4 or len(ws) < n * 4 or (js |> filter(x => int(x) >= len(hs)) |> count) > 0) { error("los huesos de una malla están mal") }
+    else {
+        // un reflejo, el de x o el de una escala negativa, da vuelta los triángulos
+        let al_reves = m3.det(m4.to_m3(mundo)) >= 0.0 or con_huesos
+        let orden = if al_reves { range(len(tris)) |> map(k => tris[k / 3 * 3 + [0, 2, 1][k % 3]]) } else { tris }
+        let matriz_de = (range(if con_huesos { n } else { 0 })) |> map(i => mezcla_de(hs, js, ws, i))
+        let ps = range(n) |> map(i => reflejar(m4.transform_point(if con_huesos { matriz_de[i] } else { mundo }, en3(pos, i))))
+        // sin normales, cada cara lleva la suya y no comparte vértices
+        let planas = len(nor) < n * 3
+        let src = if planas { orden } else { range(n) |> map(i => i) }
+        let nm = m3.normal_matrix(m4.to_m3(mundo))
+        mesh.Malla(
+            posiciones: src |> map(i => ps[i]),
+            normales: range(len(src)) |> map(k => if planas {
+                let a = ps[src[k / 3 * 3]]
+                v3.normalize_or_zero(v3.cross(ps[src[k / 3 * 3 + 1]] - a, ps[src[k / 3 * 3 + 2]] - a))
+            } else {
+                let m = if con_huesos { m3.normal_matrix(m4.to_m3(matriz_de[src[k]])) } else { nm }
+                v3.normalize_or_zero(reflejar(m3.apply(m, en3(nor, src[k]))))
+            }),
+            uvs: src |> map(i => if len(uv) < (i + 1) * 2 { t.Vec2(0.0, 0.0) } else { t.Vec2(uv[i * 2], uv[i * 2 + 1]) }),
+            colores: src |> map(i => if cn < 3 or len(col) < (i + 1) * cn { v3.ONE } else { srgb3(t.Vec3(col[i * cn], col[i * cn + 1], col[i * cn + 2])) }),
+            indices: if planas { range(len(src)) |> map(k => k) } else { orden })
+    }
+}
+
+// ------------------------------------------------ materiales
+
+// glTF da los colores en lineal; el motor los usa como se ven en la pantalla
+private fn srgb(x: float) float = pow(max(x, 0.0), 1.0 / 2.2)
+private fn srgb3(v: t.Vec3[float]) t.Vec3[float] = t.Vec3(srgb(v.x), srgb(v.y), srgb(v.z))
+
+private fn material(m: json.Json) Material = {
+    let pbr = objeto(m, "pbrMetallicRoughness")
+    let c = numeros(pbr, "baseColorFactor")
+    let e = numeros(m, "emissiveFactor")
+    Material(
+        color: if len(c) == 4 { t.Vec4(srgb(c[0]), srgb(c[1]), srgb(c[2]), c[3]) } else { comun.color },
+        textura: entero(objeto(pbr, "baseColorTexture"), "index", -1),
+        emision: if len(e) == 3 { srgb3(t.Vec3(e[0], e[1], e[2])) } else { v3.ZERO },
+        brillo: entero(objeto(m, "emissiveTexture"), "index", -1),
+        corte: if texto(m, "alphaMode") == "MASK" { json.get_num(m, "alphaCutoff") else 0.5 } else { 0.0 },
+        mezcla: texto(m, "alphaMode") == "BLEND",
+        parejo: json.has(objeto(m, "extensions"), "KHR_materials_unlit"))
+}
+
+private fn textura(d: Doc, x: json.Json, otros: [](string, []u8)) !Textura = {
+    let im = try enesimo(d.j, "images", entero(x, "source", -1))
+    let nada: []u8 = []
+    let b = if json.has(im, "bufferView") {
+        let bv = try enesimo(d.j, "bufferViews", entero(im, "bufferView", 0))
+        let bi = entero(bv, "buffer", 0)
+        let o = entero(bv, "byteOffset", 0)
+        let n = entero(bv, "byteLength", 0)
+        if bi < 0 or bi >= len(d.bufs) or o < 0 or n < 0 or o + n > len(d.bufs[bi]) { error("una imagen se sale de sus datos") } else { d.bufs[bi][o:o + n] }
+    } else { try de_uri(texto(im, "uri"), nada, otros) }
+    let muestreo = enesimo(d.j, "samplers", entero(x, "sampler", -1)) else json.Null
+    let nombre = if de_afuera(texto(im, "uri")) { sin_escapes(texto(im, "uri")) } else { texto(im, "name") }
+    Textura(nombre, b, entero(muestreo, "magFilter", 9729) != 9728)
+}
+
+// ------------------------------------------------ el modelo
+
+// Junta mallas que comparten material: menos trazos por cuadro
+private fn juntar(ms: []mesh.Malla) mesh.Malla = {
+    let desde = fold(ms, [0], (acc, m) => acc + [acc[len(acc) - 1] + len(m.posiciones)])
+    mesh.Malla(
+        posiciones: fold(ms, [], (a, m) => a + m.posiciones),
+        normales: fold(ms, [], (a, m) => a + m.normales),
+        uvs: fold(ms, [], (a, m) => a + m.uvs),
+        colores: fold(ms, [], (a, m) => a + m.colores),
+        indices: fold(range(len(ms)), [], (a, k) => a + (ms[k].indices |> map(i => i + desde[k]))))
+}
+
+// otros: el contenido de lo que da archivos(src), con esos nombres
+fn leer(src: []u8, otros: [](string, []u8)) !Modelo = {
+    let (j, bin) = try partir(src)
+    let version = texto(objeto(j, "asset"), "version")
+    let pide = items(j, "extensionsRequired") |> map(x => json.as_str(x) else "") |> filter(x => x != "KHR_materials_unlit")
+    if not starts_with(version, "2") { error("no es un modelo glTF 2.0") }
+    else if len(pide) > 0 { error("usa " + join(pide, ", ") + ", que no se lee: expórtalo sin compresión") }
+    else {
+        let d = Doc(j, items(j, "buffers") |> map(b => try de_uri(texto(b, "uri"), bin, otros)))
+        let ns = items(j, "nodes")
+        let ms = try mundos(j)
+        let escenas = items(j, "scenes")
+        let es = entero(j, "scene", 0)
+        let raices = if es < 0 or es >= len(escenas) { range(len(ns)) |> map(i => i) } else { items(escenas[es], "nodes") |> map(x => json.as_int(x) else -1) }
+        let mallas = items(j, "meshes")
+        let visibles = range(len(ns)) |> filter(i => {
+            let k = entero(ns[i], "mesh", -1)
+            k >= 0 and k < len(mallas) and (raices |> filter(r => r == ms[i].1) |> count) > 0
+        })
+        let sueltas = fold(visibles, [], (acc, i) => acc + (items(mallas[entero(ns[i], "mesh", 0)], "primitives") |> map(p => (i, p))))
+        let armadas = sueltas |> map(x => Pieza(
+            try primitiva(d, x.1, ms[x.0].0, try huesos(d, entero(ns[x.0], "skin", -1), ms)),
+            entero(x.1, "material", -1)))
+        let mats = items(j, "materials") |> map(m => material(m))
+        if len(armadas) == 0 { error("no tiene ninguna malla") }
+        else if (armadas |> filter(p => p.material >= len(mats)) |> count) > 0 { error("una malla usa un material que no existe") }
+        else {
+            // el último material es el de las mallas que no traen ninguno
+            let con_material = armadas |> map(p => if p.material < 0 { p with { material: len(mats) } } else { p })
+            Modelo(
+                group_by(con_material, p => p.material) |> map(g => Pieza(juntar(g.value |> map(p => p.malla)), g.key)),
+                mats + [comun],
+                items(j, "textures") |> map(x => try textura(d, x, otros)))
+        }
+    }
+}

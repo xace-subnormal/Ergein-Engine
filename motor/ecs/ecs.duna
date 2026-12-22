@@ -1,0 +1,51 @@
+use "../avmath/types.duna" as t
+use "../avmath/q.duna"
+use "../avmath/v3.duna"
+
+type Transform {pos: t.Vec3[float], rot: t.Quat[float], escala: t.Vec3[float]}
+// Con material "", malla es el nombre de un modelo
+type Visible {malla: string, material: string}
+type Camara {fov_y: float}
+type Ambiente { luz: t.Vec3[float], fondo: i32, aspecto: float}
+
+// Los valores de una entidad en un sistema: ["velocidad": 45.0]
+type Valores { de: [string: float] }
+
+const sin_transform: Transform = Transform(v3.ZERO, q.I, v3.ONE)
+
+fn en(pos: t.Vec3[float]) Transform = sin_transform with {pos: pos}
+
+arena Mundo {
+    data Transforms: [int: Transform] = [:]
+    data Visibles: [int: Visible] = [:]
+    data Camaras: [int: Camara] = [:]
+    // Quién pertenece a cada sistema del juego, con qué valores
+    data Miembros: [string: [int: Valores]] = [:]
+    data CamaraActiva: int = -1
+    data Entorno: Ambiente = Ambiente(t.Vec3(0.4, 1.0, -0.6), i32(0), 16.0 / 9.0)
+}
+
+//helpers
+
+// Las entidades de un sistema. Con esto y las fn cada y con se escribe un sistema:
+//   ecs.Transforms = ecs.con(ecs.Transforms, ecs.miembros(ecs.Miembros, "gira"), (tr, v) => ...)
+fn miembros(ms: [string: [int: Valores]], sistema: string) [int: Valores] = ms[sistema] else [:]
+
+fn valor(v: Valores, nombre: string) float = v.de[nombre] else 0.0
+
+fn cada[C](cs: [int: C], f: fn(C) C) [int: C] = {
+    fold(keys(cs), cs, (acc, id) => match acc[id] {
+        ok(c) => acc with [id: f(c)]
+        error(_) => acc
+    })
+}
+
+fn con[C](ts: [int: Transform], cs: [int: C], f: fn(Transform, C) Transform) [int: Transform] = {
+    fold(keys(cs), ts, (acc, id) => match acc[id] {
+        ok(tr) => match cs[id] {
+            ok(c) => acc with [id: f(tr, c)]
+            error(_) => acc
+        }
+        error(_) => acc
+    })
+}

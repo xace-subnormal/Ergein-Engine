@@ -1,0 +1,21 @@
+use "../motor/graphics/recursos.duna"
+
+// El material: qué shader usa y los valores de sus uniformes propios
+fn lambert(r: float, g: float, b: float) recursos.Material =
+recursos.Material("lambert", ["color": [r, g, b]], [], false)
+
+// Con una imagen de texturas/, sin la extensión; repetir: cuántas veces entra en cada cara
+fn con_textura(textura: string, repetir: float) recursos.Material = recursos.Material("modelo", [
+    "color": [1.0, 1.0, 1.0, 1.0],
+    "emision": [0.0, 0.0, 0.0],
+    "corte": [0.0],
+    "parejo": [0.0],
+    "repetir": [repetir, repetir],
+], [textura, recursos.blanco], false)
+
+const todos: [string: recursos.Material] = [
+    "gris": lambert(0.8, 0.8, 0.8),
+    "rojo": lambert(0.9, 0.3, 0.3),
+    "verde": lambert(0.3, 0.8, 0.4),
+    "azul": lambert(0.3, 0.5, 0.9),
+]

@@ -1,0 +1,104 @@
+use "../avmath/types.duna" as t
+use "../avmath/m3.duna"
+use "../avmath/m4.duna"
+use "types.duna" as g
+use "recursos.duna"
+use "mesh.duna"
+use "render.duna"
+
+fn shader_prueba() recursos.ShaderDef = recursos.ShaderDef("", "", [
+    recursos.Uniform("camara", 16),
+                                                           recursos.Uniform("modelo", 16),
+                                                           recursos.Uniform("luz", 3),
+                                                           recursos.Uniform("color", 3)])
+
+fn contexto() render.Contexto = {
+    let ss = ["prueba": shader_prueba()]
+    let ms = ["cubo": mesh.cubo()]
+    let ts: [string: Texture] = [:]
+    let mats = ["naranja": recursos.Material("prueba", ["color": [1.0, 0.5, 0.25]], [], false)]
+    render.Contexto(mats, ss, recursos.Index(recursos.indices_de(ms), recursos.indices_de(ss), recursos.indices_de(ts)), [:])
+}
+
+const cam: g.Camara = g.Camara(t.Vec3(0.0, 2.0, -6.0), m3.I, 1.0)
+
+fn objeto(material: string) g.Objeto =
+g.Objeto("cubo", material, t.Vec3(0.0, 0.0, 0.0), m3.I, t.Vec3(1.0, 1.0, 1.0))
+
+fn escena(os: []g.Objeto) g.Escena = g.Escena(cam, os, t.Vec3(0.0, 1.0, 0.0), i32(0))
+
+fn primer_trazo() Draw = render.cuadro(escena([objeto("naranja")]), 1.0, 0.0, contexto()).draws[0]
+
+// ------------------------------------------------ los valores del trazo
+
+test "cada trazo lleva los valores de su shader" {
+    assert(len(primer_trazo().values) == 16 + 16 + 3 + 3)
+}
+
+test "la cámara va primero, porque es el primer uniforme" {
+    assert(primer_trazo().values[0:16] == render.camara(cam, 1.0))
+}
+
+test "un objeto en el origen sin girar ni escalar tiene la identidad como modelo" {
+    assert(primer_trazo().values[16:32] == m4.to_f32(m4.I))
+}
+
+test "la luz llega normalizada" {
+    assert(primer_trazo().values[32:35] == [0.0, 1.0, 0.0])
+}
+
+test "el color sale del material" {
+    assert(primer_trazo().values[35:38] == [1.0, 0.5, 0.25])
+}
+
+test "el orden lo pone el shader, no el motor" {
+    let invertido = recursos.ShaderDef("", "", [recursos.Uniform("color", 3), recursos.Uniform("camara", 16)])
+    let r = contexto() with { shaders: ["prueba": invertido] }
+    let d = render.cuadro(escena([objeto("naranja")]), 1.0, 0.0, r).draws[0]
+    assert(len(d.values) == 3 + 16)
+    assert(d.values[0:3] == [1.0, 0.5, 0.25])
+}
+
+// ------------------------------------------------ índices y objetos que no se pueden dibujar
+
+test "el trazo apunta a la malla y al shader por su índice" {
+    let d = primer_trazo()
+    assert(d.mesh == 0)
+    assert(d.shader == 0)
+}
+
+test "un objeto con un material desconocido se salta" {
+    let c = render.cuadro(escena([objeto("naranja"), objeto("no_existe")]), 1.0, 0.0, contexto())
+    assert(len(c.draws) == 1)
+}
+
+// ------------------------------------------------ modelos, texturas y transparencia
+
+fn con_modelo() render.Contexto = {
+    let c = contexto()
+    let naranja = c.materiales["naranja"] else recursos.Material()
+    c with {
+        modelos: ["silla": [recursos.Pieza("cubo", "naranja"), recursos.Pieza("cubo", "vidrio")]],
+        materiales: c.materiales with ["vidrio": naranja with { mezcla: true, texturas: ["no_existe"] }],
+        ubicacion: c.ubicacion with { texturas: [recursos.blanco: 0, recursos.falta: 1] }
+    }
+}
+
+test "un modelo se dibuja con un trazo por pieza" {
+    let o = objeto("") with { malla: "silla" }
+    assert(len(render.cuadro(escena([o]), 1.0, 0.0, con_modelo()).draws) == 2)
+}
+
+test "una textura que no existe se ve como la de falta" {
+    assert(render.cuadro(escena([objeto("vidrio")]), 1.0, 0.0, con_modelo()).draws[0].textures == [1])
+}
+
+test "lo transparente va después de lo opaco, y lo más lejano primero" {
+    let cerca = objeto("vidrio")
+    let lejos = objeto("vidrio") with { pos: t.Vec3(0.0, 0.0, 9.0) }
+    let ds = render.cuadro(escena([cerca, lejos, objeto("naranja")]), 1.0, 0.0, con_modelo()).draws
+    let mezclas: []int = ds |> map(d => d.blend)
+    assert(mezclas == [0, 1, 1])
+    // la columna de la traslación en "modelo", el segundo uniforme
+    assert(ds[1].values[16 + 14] == 9.0)
+}

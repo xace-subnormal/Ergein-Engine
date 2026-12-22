@@ -1,0 +1,108 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "datos.duna"
+use graphics
+use json
+use lists
+use math
+
+// Las celdas se guardan en JSON para que un editor pueda leerlas y escribirlas:
+//   "caja": {"base": "cubo_rojo", "pos": [x, y, z], "giro": [x, y, z], "escala": [x, y, z]}
+// pos va en metros y giro en grados; giro y escala son opcionales
+
+fn vec(j: json.Json, clave: string) !t.Vec3[float] = {
+    let xs = json.items(try json.get(j, clave))
+    if len(xs) != 3 { error("{clave} lleva 3 números, no {len(xs)}") } else {
+        t.Vec3(try json.as_num(xs[0]), try json.as_num(xs[1]), try json.as_num(xs[2]))
+    }
+}
+
+fn vec_o(j: json.Json, clave: string, otro: t.Vec3[float]) !t.Vec3[float] =
+    if json.has(j, clave) { vec(j, clave) } else { otro }
+
+// Primero gira sobre z, después sobre x y al final sobre y
+fn de_grados(g: t.Vec3[float]) t.Quat[float] = q.mul(
+    q.axis_angle(v3.J, math.radians(g.y)),
+    q.mul(q.axis_angle(v3.I, math.radians(g.x)), q.axis_angle(v3.K, math.radians(g.z))))
+
+// Lo inverso de de_grados. Un mismo giro se puede escribir de varias formas: da una
+fn a_grados(r: t.Quat[float]) t.Vec3[float] = {
+    let m = q.to_m3(r)
+    let x = atan2(-m.c2.y, hypot(m.c2.x, m.c2.z))
+    // mirando derecho arriba o abajo, y y z giran sobre lo mismo: todo va en y
+    let (y, z) = if hypot(m.c2.x, m.c2.z) < 0.00001 { (atan2(-m.c0.z, m.c0.x), 0.0) }
+        else { (atan2(m.c2.x, m.c2.z), atan2(m.c0.y, m.c1.y)) }
+    redondear(t.Vec3(math.degrees(x), math.degrees(y), math.degrees(z)))
+}
+
+private const campos: []string = ["base", "pos", "giro", "escala"]
+
+private fn leer_ref(j: json.Json) !datos.Referencia = {
+    let raros = json.keys(j) |> filter(k => not lists.has(campos, k))
+    if len(raros) > 0 { error("no existe el campo {raros[0]}") } else {
+        datos.Referencia(try json.get_str(j, "base"), ecs.Transform(
+            try vec(j, "pos"),
+            de_grados(try vec_o(j, "giro", v3.ZERO)),
+            try vec_o(j, "escala", v3.ONE)))
+    }
+}
+
+fn leer(texto: string, aspecto: float) !datos.Celda = {
+    let j = try json.parse(texto)
+    let entorno = try json.get(j, "entorno")
+    let luz = try vec(entorno, "luz")
+    let f = try vec(entorno, "fondo")
+    let camara = try json.get_str(j, "camara")
+    let rs = try json.get(j, "refs")
+    let nada: json.Json = json.Null
+    let es = json.keys(rs)
+        |> map(k => match leer_ref(json.get(rs, k) else nada) { ok(_) => "", error(e) => "referencia {k}: {e}" })
+        |> filter(e => e != "")
+    if len(es) > 0 { error(join(es, "\n")) } else {
+        let refs: [string: datos.Referencia] = fold(json.keys(rs), [:], (m, k) =>
+            m with [k: leer_ref(json.get(rs, k) else nada) else datos.Referencia()])
+        datos.Celda(refs, camara, ecs.Ambiente(luz, graphics.rgb(int(f.x), int(f.y), int(f.z)), aspecto))
+    }
+}
+
+// ------------------------------------------------ escribir
+
+private fn con(j: json.Json, clave: string, v: json.Json) json.Json = match j {
+    Obj(fs) => json.Obj(fs with [clave: v])
+    else => j
+}
+
+private fn entradas(j: json.Json, sangria: string, valor: fn(string, json.Json) string) string = {
+    let nada: json.Json = json.Null
+    json.keys(j) |> map(k => sangria + json.quote(k) + ": " + valor(k, json.get(j, k) else nada)) |> join(",\n")
+}
+
+// Una referencia por línea
+fn escribir(j: json.Json) string = {
+    let cuerpo = entradas(j, "  ", (k, v) => if k == "refs" {
+        "{{\n" + entradas(v, "    ", (n, r) => json.format(r)) + "\n  }}"
+    } else { json.format(v) })
+    "{{\n" + cuerpo + "\n}}\n"
+}
+
+// Con 3 decimales, y sin -0.0 (sumarle 0.0 da 0.0)
+private fn milesimas(x: float) float = round(x * 1000.0) / 1000.0 + 0.0
+
+// Evita escribir 0.30000000000000004
+fn redondear(p: t.Vec3[float]) t.Vec3[float] = t.Vec3(milesimas(p.x), milesimas(p.y), milesimas(p.z))
+
+// pos, giro o escala de una referencia, como está escrito en el archivo
+fn valor(texto: string, nombre: string, campo: string) !t.Vec3[float] = {
+    let r = try json.get(try json.get(try json.parse(texto), "refs"), nombre)
+    vec_o(r, campo, if campo == "escala" { v3.ONE } else { v3.ZERO })
+}
+
+// El mismo archivo con ese campo de una referencia cambiado; lo demás queda como estaba
+fn cambiar(texto: string, nombre: string, campo: string, v: t.Vec3[float]) !string = {
+    let j = try json.parse(texto)
+    let rs = try json.get(j, "refs")
+    let r = try json.get(rs, nombre)
+    escribir(con(j, "refs", con(rs, nombre, con(r, campo, json.numbers([v.x, v.y, v.z])))))
+}

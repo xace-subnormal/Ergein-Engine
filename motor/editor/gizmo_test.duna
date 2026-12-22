@@ -1,0 +1,146 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "gizmo.duna"
+
+const s: gizmo.Pantalla = gizmo.Pantalla(1.2, 960.0, 540.0)
+const v: gizmo.Vista = gizmo.Vista(t.Vec3(1.0, 3.0, -8.0), 0.3, -0.2)
+const medio: t.Vec3[float] = t.Vec3(0.5, 0.5, 0.5)
+
+fn bulto(nombre: string, tr: ecs.Transform) gizmo.Bulto = gizmo.Bulto(nombre, tr, -medio, medio)
+
+test "rayo y proyectar son inversos" {
+    let p = v.pos + gizmo.rayo(v, s, 700.0, 100.0) * 12.0
+    let (x, y) = gizmo.proyectar(v, s, p) else (0.0, 0.0)
+    assert(abs(x - 700.0) < 0.001)
+    assert(abs(y - 100.0) < 0.001)
+}
+
+test "lo que está detrás no se proyecta" {
+    let r = match gizmo.proyectar(v, s, t.Vec3(0.0, 0.0, -20.0)) { ok(_) => 1, error(_) => 0 }
+    assert(r == 0)
+}
+
+test "sobre_eje encuentra el punto del eje que mira el ratón" {
+    // para cada eje, mira a un punto que está a 1,7 m del centro
+    let c = t.Vec3(0.0, 1.0, 2.0)
+    let malos = range(3) |> filter(i => {
+        let e = gizmo.eje(i)
+        let (x, y) = gizmo.proyectar(v, s, c + e * 1.7) else (0.0, 0.0)
+        abs((gizmo.sobre_eje(c, e, v.pos, gizmo.rayo(v, s, x, y)) else 0.0) - 1.7) > 0.0001
+    })
+    assert(len(malos) == 0)
+}
+
+// Agarra en el punto p, lleva el ratón hasta el punto p2 y suelta
+fn llevar(modo: gizmo.Modo, i: int, tr: ecs.Transform, p: t.Vec3[float], p2: t.Vec3[float], ajustar: bool) ecs.Transform = {
+    let (x, y) = gizmo.proyectar(v, s, p) else (0.0, 0.0)
+    let (x2, y2) = gizmo.proyectar(v, s, p2) else (0.0, 0.0)
+    let a = gizmo.agarrar(modo, i, v, s, tr, x, y) else gizmo.suelto
+    gizmo.arrastrar(a, v, s, x2, y2, ajustar) else ecs.sin_transform
+}
+
+const girado: ecs.Transform = ecs.Transform(t.Vec3(1.0, 0.5, 2.0), q.axis_angle(v3.J, 0.7), t.Vec3(1.0, 2.0, 3.0))
+
+test "cada manija se agarra donde se ve; lejos, ninguna" {
+    let l = gizmo.largo(v, girado.pos)
+    let m = q.to_m3(girado.rot)
+    let malos = range(3) |> filter(i => {
+        let (x, y) = gizmo.proyectar(v, s, girado.pos + gizmo.eje(i) * l * 0.9) else (0.0, 0.0)
+        let (ex, ey) = gizmo.proyectar(v, s, girado.pos + gizmo.columna(m, i) * l * 0.9) else (0.0, 0.0)
+        let (ax, ay) = gizmo.proyectar(v, s, gizmo.en_aro(girado.pos, i, gizmo.radio_aro(v, girado.pos), 0.6)) else (0.0, 0.0)
+        gizmo.manija_en(gizmo.Mover, v, s, girado, x, y) != i
+            or gizmo.manija_en(gizmo.Escalar, v, s, girado, ex, ey) != i
+            or gizmo.manija_en(gizmo.Girar, v, s, girado, ax, ay) != i
+    })
+    assert(malos == [])
+    let (cx, cy) = gizmo.proyectar(v, s, girado.pos) else (0.0, 0.0)
+    assert(gizmo.manija_en(gizmo.Escalar, v, s, girado, cx, cy) == gizmo.centro_escala)
+    assert(gizmo.manija_en(gizmo.Mover, v, s, girado, 5.0, 5.0) == -1)
+    assert(gizmo.manija_en(gizmo.Girar, v, s, girado, 5.0, 5.0) == -1)
+    assert(gizmo.manija_en(gizmo.Escalar, v, s, girado, 5.0, 5.0) == -1)
+}
+
+test "mover: el objeto sigue al ratón, y con ctrl va a la grilla" {
+    let p = girado.pos + v3.J
+    assert(abs(llevar(gizmo.Mover, 1, girado, p, p + v3.J * 1.3, false).pos.y - 1.8) < 0.0001)
+    assert(llevar(gizmo.Mover, 1, girado, p, p + v3.J * 1.3, true).pos.y == 1.75)
+}
+
+test "escalar: estirar la flecha otro tanto duplica solo ese eje" {
+    let l = gizmo.largo(v, girado.pos)
+    let e = gizmo.columna(q.to_m3(girado.rot), 0)
+    let r = llevar(gizmo.Escalar, 0, girado, girado.pos + e * l, girado.pos + e * (l * 2.0), false)
+    assert(v3.length(r.escala - t.Vec3(2.0, 2.0, 3.0)) < 0.0001)
+    assert(r.pos == girado.pos and r.rot == girado.rot)
+    // hacia el otro lado se achica, pero nunca llega a cero
+    assert(llevar(gizmo.Escalar, 0, girado, girado.pos + e * l, girado.pos - e * l, false).escala.x == gizmo.escala_min)
+}
+
+test "escalar desde el centro cambia los tres ejes" {
+    let a = gizmo.agarrar(gizmo.Escalar, gizmo.centro_escala, v, s, girado, 100.0, 100.0) else gizmo.suelto
+    let r = gizmo.arrastrar(a, v, s, 175.0, 100.0, false) else ecs.sin_transform
+    assert(r.escala == t.Vec3(1.5, 3.0, 4.5))
+}
+
+test "girar: el aro sigue al ratón en los tres ejes" {
+    let radio = gizmo.radio_aro(v, girado.pos)
+    let malos = range(3) |> filter(i => {
+        // un arco corto: se arrastra en línea recta
+        let r = llevar(gizmo.Girar, i, girado, gizmo.en_aro(girado.pos, i, radio, 0.6), gizmo.en_aro(girado.pos, i, radio, 0.7), false)
+        let quiero = q.mul(q.axis_angle(gizmo.eje(i), 0.1), girado.rot)
+        v3.length(q.rotate(r.rot, v3.I) - q.rotate(quiero, v3.I)) + v3.length(q.rotate(r.rot, v3.K) - q.rotate(quiero, v3.K)) > 0.03
+    })
+    assert(malos == [])
+}
+
+test "girar con ctrl va de a 15 grados" {
+    let radio = gizmo.radio_aro(v, v3.ZERO)
+    let r = llevar(gizmo.Girar, 1, ecs.en(v3.ZERO), gizmo.en_aro(v3.ZERO, 1, radio, 0.6), gizmo.en_aro(v3.ZERO, 1, radio, 0.8), true)
+    assert(v3.length(q.rotate(r.rot, v3.K) - q.rotate(q.axis_angle(v3.J, PI / 12.0), v3.K)) < 0.000001)
+}
+
+test "elegir toma el más cercano" {
+    let bs = [bulto("lejos", ecs.en(t.Vec3(0.0, 0.0, 9.0))), bulto("cerca", ecs.en(t.Vec3(0.0, 0.0, 4.0)))]
+    assert(gizmo.elegir(bs, v3.ZERO, v3.K) == "cerca")
+    assert(gizmo.elegir(bs, v3.ZERO, v3.J) == "")
+    assert(gizmo.elegir(bs, v3.ZERO, -v3.K) == "")
+}
+
+test "el golpe cuenta el giro y la escala" {
+    // una barra larga en x, girada 90 grados sobre y: queda a lo largo de z
+    let b = bulto("barra", ecs.Transform(v3.ZERO, q.axis_angle(v3.J, PI / 2.0), t.Vec3(10.0, 1.0, 1.0)))
+    let d = gizmo.golpe(b, t.Vec3(0.0, 0.0, -20.0), v3.K) else -1.0
+    assert(abs(d - 15.0) < 0.0001)
+    assert(gizmo.elegir([b], t.Vec3(3.0, 0.0, -20.0), v3.K) == "")
+}
+
+// ------------------------------------------------ la cámara
+
+test "orbitar deja el pivote en el mismo píxel y a la misma distancia" {
+    let p = t.Vec3(2.0, 0.5, 1.0)
+    let r = gizmo.orbitar(v, p, 0.8, -0.3)
+    let (x, y) = gizmo.proyectar(v, s, p) else (0.0, 0.0)
+    let (x2, y2) = gizmo.proyectar(r, s, p) else (0.0, 0.0)
+    assert(hypot(x2 - x, y2 - y) < 0.0001)
+    assert(abs(v3.length(r.pos - p) - v3.length(v.pos - p)) < 0.0001)
+    assert(v3.length(r.pos - v.pos) > 1.0)
+}
+
+test "orbitar no pasa por encima del polo" {
+    assert(gizmo.orbitar(v, v3.ZERO, 0.0, -9.0).pitch == -gizmo.pitch_max)
+}
+
+test "acercar no llega al pivote, y alejar lo deshace" {
+    let r = gizmo.acercar(v, v3.ZERO, 3)
+    assert(v3.length(r.pos) < v3.length(v.pos))
+    assert(v3.length(gizmo.acercar(v, v3.ZERO, 100).pos) > 0.0)
+    assert(v3.length(gizmo.acercar(r, v3.ZERO, -3).pos - v.pos) < 0.0001)
+}
+
+test "mirado: el piso si se ve, o 10 m adelante" {
+    assert(abs(gizmo.mirado(v).y) < 0.0001)
+    let arriba = v with { pitch: 0.5 }
+    assert(abs(v3.length(gizmo.mirado(arriba) - v.pos) - 10.0) < 0.0001)
+}

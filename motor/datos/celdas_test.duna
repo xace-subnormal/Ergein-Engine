@@ -1,0 +1,72 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "datos.duna"
+use "celdas.duna"
+
+fn con_ref(r: string) string =
+`{"camara": "a", "entorno": {"luz": [0, 1, 0], "fondo": [1, 2, 3]}, "refs": {"a": ` + r + `, "b": {"base": "y", "pos": [9, 9, 9], "giro": [0, 90, 0]}}}`
+
+const buena: string = `{"base": "x", "pos": [1, 2.5, -3]}`
+
+fn error_de(texto: string) string = match celdas.leer(texto, 1.0) { ok(_) => "", error(e) => e }
+
+test "leer: giro y escala son opcionales" {
+    let c = celdas.leer(con_ref(buena), 1.5) else datos.Celda()
+    let a = c.refs["a"] else datos.Referencia()
+    assert(len(c.refs) == 2)
+    assert(a.base == "x")
+    assert(a.lugar.pos == t.Vec3(1.0, 2.5, -3.0))
+    assert(a.lugar.escala == v3.ONE)
+    assert(a.lugar.rot == q.I)
+    assert(c.entorno.aspecto == 1.5)
+}
+
+test "el giro va en grados: 90 sobre y lleva z hacia x" {
+    let v = q.rotate(celdas.de_grados(t.Vec3(0.0, 90.0, 0.0)), v3.K)
+    assert(v3.length(v - v3.I) < 0.000001)
+}
+
+test "los errores dicen qué referencia es" {
+    assert(error_de(con_ref(`{"base": "x", "pos": [1, 2]}`)) == "referencia a: pos lleva 3 números, no 2")
+    assert(error_de(con_ref(`{"base": "x", "pos": [1, 2, 3], "gira": [0, 0, 0]}`)) == "referencia a: no existe el campo gira")
+    assert(error_de("{{ a medio escribir") != "")
+}
+
+test "cambiar toca solo la posición de esa referencia" {
+    let antes = celdas.leer(con_ref(buena), 1.0) else datos.Celda()
+    let texto = celdas.cambiar(con_ref(buena), "a", "pos", t.Vec3(7.0, 8.0, 0.25)) else ""
+    let c = celdas.leer(texto, 1.0) else datos.Celda()
+    assert((c.refs["a"] else datos.Referencia()).lugar.pos == t.Vec3(7.0, 8.0, 0.25))
+    assert((c.refs["b"] else datos.Referencia()) == (antes.refs["b"] else datos.Referencia()))
+    assert(c.entorno == antes.entorno)
+    assert(contains(texto, "\n    \"a\": {{"))
+}
+
+test "cambiar algo que no está es un error" {
+    let r = match celdas.cambiar(con_ref(buena), "zz", "pos", v3.ZERO) { ok(_) => "ok", error(_) => "error" }
+    assert(r == "error")
+}
+
+test "a_grados deshace de_grados" {
+    let gs = [t.Vec3(10.0, 20.0, 30.0), t.Vec3(-80.0, 170.0, -100.0), t.Vec3(0.0, 90.0, 0.0),
+        t.Vec3(120.0, 40.0, 5.0), t.Vec3(90.0, 30.0, 20.0), t.Vec3(-90.0, 30.0, 20.0)]
+    let malos = gs |> filter(g => {
+        let a = celdas.de_grados(g)
+        let b = celdas.de_grados(celdas.a_grados(a))
+        v3.length(q.rotate(a, v3.I) - q.rotate(b, v3.I)) + v3.length(q.rotate(a, v3.J) - q.rotate(b, v3.J)) > 0.0002
+    })
+    assert(malos == [])
+    assert(celdas.a_grados(celdas.de_grados(gs[0])) == gs[0])
+}
+
+test "valor da lo escrito, y lo que falta" {
+    let nada = t.Vec3(-1.0, -1.0, -1.0)
+    assert((celdas.valor(con_ref(buena), "b", "giro") else nada) == t.Vec3(0.0, 90.0, 0.0))
+    assert((celdas.valor(con_ref(buena), "a", "giro") else nada) == v3.ZERO)
+    assert((celdas.valor(con_ref(buena), "a", "escala") else nada) == v3.ONE)
+}
+
+test "redondear no deja -0.0" {
+    assert(str(celdas.redondear(t.Vec3(-0.0, -0.0001, 0.30000000000000004))) == str(t.Vec3(0.0, 0.0, 0.3)))
+}

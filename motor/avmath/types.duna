@@ -1,0 +1,11 @@
+type Vec2[T] {x:T, y:T}
+type Vec3[T] {x:T, y:T, z:T}
+type Vec4[T] {x:T, y:T, z:T, w:T}
+
+
+type Mat2[T] {c0: Vec2[T], c1: Vec2[T]}
+type Mat3[T] {c0: Vec3[T], c1: Vec3[T], c2: Vec3[T]}
+type Mat4[T] {c0: Vec4[T], c1: Vec4[T], c2: Vec4[T], c3: Vec4[T]}
+
+
+type Quat[T] {v: Vec3[T], w: T}

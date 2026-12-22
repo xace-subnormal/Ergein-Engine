@@ -1,0 +1,122 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/q.duna"
+use "../graphics/types.duna" as g
+use "../graphics/recursos.duna"
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+use "gizmo.duna"
+
+// Editar y dibujar con qué choca un objeto. Para el gizmo, una colisión es un Transform:
+// pos es su centro y escala son sus medidas
+
+fn medidas(f: fisica.Forma) t.Vec3[float] = match f {
+    Caja(m) => m * 2.0
+    Esfera(r) => v3.ONE * (r * 2.0)
+    Capsula(r, medio) => t.Vec3(r * 2.0, (medio + r) * 2.0, r * 2.0)
+}
+
+private const minima: float = 0.01
+
+// La misma forma con las medidas m. eje dice cuál se cambió, porque en una esfera las tres
+// son una sola, y en una cápsula, el ancho y el largo; otro número: todas
+fn con_medidas(f: fisica.Forma, m: t.Vec3[float], eje: int) fisica.Forma = match f {
+    Caja(_) => fisica.Caja(t.Vec3(max(m.x, minima), max(m.y, minima), max(m.z, minima)) / 2.0)
+    Esfera(_) => fisica.Esfera(max(if eje == 1 { m.y } else if eje == 2 { m.z } else { m.x }, minima) / 2.0)
+    Capsula(_, _) => {
+        let r = max(if eje == 2 { m.z } else { m.x }, minima) / 2.0
+        fisica.Capsula(r, max(m.y / 2.0 - r, 0.0))
+    }
+}
+
+fn lugar(c: fisica.Colisionador) ecs.Transform = ecs.en(c.centro) with { escala: medidas(c.forma) }
+
+fn con_lugar(c: fisica.Colisionador, tr: ecs.Transform, eje: int) fisica.Colisionador =
+    c with { centro: tr.pos, forma: con_medidas(c.forma, tr.escala, eje) }
+
+fn nombre(f: fisica.Forma) string = match f { Caja(_) => "caja", Esfera(_) => "esfera", Capsula(_, _) => "capsula" }
+
+// Una forma de esa clase del tamaño de una caja de medidas m: del mismo alto y del ancho mayor
+fn que_ocupe(clase: string, m: t.Vec3[float]) fisica.Forma = {
+    let ancho = max(m.x, m.z)
+    match clase {
+        "esfera" => fisica.Esfera(max(max(ancho, m.y), minima) / 2.0)
+        "capsula" => con_medidas(fisica.Capsula(1.0, 1.0), t.Vec3(ancho, m.y, ancho), -1)
+        else => con_medidas(fisica.Caja(v3.ONE), m, -1)
+    }
+}
+
+fn ajustar(clase: string, l: recursos.Limites, antes: fisica.Colisionador) fisica.Colisionador =
+    antes with { forma: que_ocupe(clase, l.hi - l.lo), centro: (l.lo + l.hi) / 2.0 }
+
+// ninguna, caja, esfera, capsula y otra vez ninguna
+fn siguiente(clase: string) string = match clase {
+    "" => "caja"
+    "caja" => "esfera"
+    "esfera" => "capsula"
+    else => ""
+}
+
+// ------------------------------------------------ dibujar
+
+private fn linea(a: t.Vec3[float], b: t.Vec3[float], grosor: float, material: string) g.Objeto = {
+    let d = v3.normalize_or_zero(b - a)
+    let u = v3.normalize_or_zero(v3.cross(d, if abs(d.y) < 0.9 { v3.J } else { v3.I }))
+    g.Objeto("cubo", material, (a + b) / 2.0, t.Mat3(d, u, v3.cross(d, u)), t.Vec3(v3.length(b - a) + grosor, grosor, grosor))
+}
+
+private const lados: int = 24
+
+// Un arco de radio r alrededor de c, de u hacia v; vueltas: 1.0 es el círculo entero
+private fn arco(c: t.Vec3[float], u: t.Vec3[float], v: t.Vec3[float], r: float, vueltas: float, grosor: float, material: string) []g.Objeto = {
+    let n = int(float(lados) * vueltas)
+    range(n) |> map(k => {
+        let a = float(k) * 2.0 * PI / float(lados)
+        let b = float(k + 1) * 2.0 * PI / float(lados)
+        linea(c + (u * cos(a) + v * sin(a)) * r, c + (u * cos(b) + v * sin(b)) * r, grosor, material)
+    })
+}
+
+private fn signo(b: int) float = if b == 0 { -1.0 } else { 1.0 }
+
+// Las 12 aristas de una caja con centro en o y ejes m; h: la mitad de cada lado
+private fn aristas(o: t.Vec3[float], m: t.Mat3[float], h: t.Vec3[float], grosor: float, mat: string) []g.Objeto = range(12) |> map(k => {
+    let a = signo(k % 2)
+    let b = signo(k / 2 % 2)
+    let (p, e) = if k < 4 { (t.Vec3(0.0, h.y * a, h.z * b), t.Vec3(h.x, 0.0, 0.0)) }
+        else if k < 8 { (t.Vec3(h.x * a, 0.0, h.z * b), t.Vec3(0.0, h.y, 0.0)) }
+        else { (t.Vec3(h.x * a, h.y * b, 0.0), t.Vec3(0.0, 0.0, h.z)) }
+    linea(o + m3.apply(m, p - e), o + m3.apply(m, p + e), grosor, mat)
+})
+
+// Las líneas de la colisión de un objeto que está en tr: es la que usa la física, con la escala puesta
+fn lineas(c: fisica.Colisionador, tr: ecs.Transform, grosor: float) []g.Objeto = {
+    let mat = if c.sensor { "visor_sensor" } else { "visor_choque" }
+    let o = tr.pos + paso.al_centro(tr, c)
+    let m = q.to_m3(tr.rot)
+    match fisica.escalar(c.forma, tr.escala) {
+        Caja(h) => aristas(o, m, h, grosor, mat)
+        Esfera(r) => arco(o, m.c0, m.c1, r, 1.0, grosor, mat) + arco(o, m.c1, m.c2, r, 1.0, grosor, mat) + arco(o, m.c2, m.c0, r, 1.0, grosor, mat)
+        Capsula(r, medio) => {
+            let arriba = o + m.c1 * medio
+            let abajo = o - m.c1 * medio
+            let lados4: []g.Objeto = range(4) |> map(k => {
+                let d = (if k < 2 { m.c0 } else { m.c2 }) * (signo(k % 2) * r)
+                linea(abajo + d, arriba + d, grosor, mat)
+            })
+            arco(arriba, m.c2, m.c0, r, 1.0, grosor, mat) + arco(abajo, m.c2, m.c0, r, 1.0, grosor, mat)
+                + arco(arriba, m.c0, m.c1, r, 0.5, grosor, mat) + arco(arriba, m.c2, m.c1, r, 0.5, grosor, mat)
+                + arco(abajo, m.c0, -m.c1, r, 0.5, grosor, mat) + arco(abajo, m.c2, -m.c1, r, 0.5, grosor, mat)
+                + lados4
+        }
+    }
+}
+
+// Desde dónde mirar para que lo que hay entre l.lo y l.hi se vea entero
+fn encuadrar(l: recursos.Limites) gizmo.Vista = {
+    let v = gizmo.Vista(v3.ZERO, -0.6, -0.35)
+    let lejos = max(v3.length(l.hi - l.lo), 0.2) * 1.3
+    v with { pos: (l.lo + l.hi) / 2.0 - gizmo.ejes(v).c2 * lejos }
+}

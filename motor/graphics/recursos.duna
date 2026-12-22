@@ -1,0 +1,107 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "mesh.duna"
+use lists
+
+type Uniform {nombre: string, tamaño: int} //tamaño en floats
+type ShaderDef {vertex: string, fragment: string, uniformes: []Uniform}
+// texturas: los nombres de texture0, texture1...; mezcla: transparente
+type Material {shader: string, valores: [string: []float], texturas: []string, mezcla: bool}
+
+// Un modelo es una lista de piezas, cada una con su malla y su material
+type Pieza {malla: string, material: string}
+
+// Entre qué esquinas cabe una malla
+type Limites {lo: t.Vec3[float], hi: t.Vec3[float]}
+
+// Las dos texturas que siempre están: la de lo que no lleva ninguna, y un tablero
+// magenta que se ve de lejos, para lo que pide una que no existe
+const blanco: string = "motor/blanco"
+const falta: string = "motor/falta"
+const texturas_del_motor: [string: Texture] = [
+    blanco: Texture(1, 1, [i32(0xffffff)], false),
+    falta: Texture(2, 2, [i32(0xff00ff), i32(0), i32(0), i32(0xff00ff)], false),
+]
+
+const del_motor: []string = ["camara", "modelo", "luz", "tiempo"]
+
+type Index {mallas: [string: int], shaders: [string: int], texturas: [string: int]}
+
+arena Recursos {
+    data Mallas: [string: mesh.Malla] = [:]
+    data Shaders: [string: ShaderDef] = [:]
+    data Texturas: [string: Texture] = texturas_del_motor
+    data Materiales: [string: Material] = [:]
+    data Modelos: [string: []Pieza] = [:]
+    data Medidas: [string: Limites] = [:]   // de cada malla
+    data Listo: bool = false                // ya se leyeron modelos/ y texturas/
+    data Ubicacion: Index = Index([:], [:], [:])
+}
+
+fn indices_de[V](d: [string: V]) [string: int] = {
+    let ks = keys(d)
+    range(len(ks)) |> fold([:], (m, i) => m with [ks[i]: i])
+}
+
+fn errores_mallas(ms: [string: mesh.Malla]) []string = ms |> map(e => match mesh.validar(e.value) {ok(_) => "", error(x) => "malla {e.key}: {x}"}) |> filter(s => s != "")
+
+private fn errores_uniformes(nombre: string, m: Material, s: ShaderDef) []string = s.uniformes
+    |> filter(u => not lists.has(del_motor, u.nombre))
+    |> map(u => match m.valores[u.nombre]{
+        error(_) => "material {nombre}: falta {u.nombre}"
+        ok(v) => if len(v) != u.tamaño {"material {nombre}: {u.nombre} lleva {u.tamaño} valores, no {len(v)}"} else {""}
+    })
+    |> filter(s => s != "")
+
+fn errores_material(nombre: string, m: Material, ss: [string: ShaderDef]) []string = match ss[m.shader] {
+    error(_) => ["material {nombre}: no existe el shader {m.shader}"]
+    ok(s) => errores_uniformes(nombre, m, s)
+
+}
+
+fn errores(ms: [string: mesh.Malla], ss: [string: ShaderDef], mats: [string: Material]) []string = {
+    errores_mallas(ms) + fold(keys(mats), [], (acc, k) => acc + errores_material(k, mats[k] else Material(), ss))
+}
+
+// Una textura que falta no impide dibujar, pero conviene saberlo
+fn errores_texturas(mats: [string: Material], texturas: []string) []string = fold(keys(mats), [], (acc, k) =>
+    acc + ((mats[k] else Material()).texturas
+        |> filter(n => not lists.has(texturas, n))
+        |> map(n => "material {k}: no existe la textura {n}")))
+
+private fn menor(a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = t.Vec3(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z))
+private fn mayor(a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = t.Vec3(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z))
+
+fn limites(m: mesh.Malla) Limites = if len(m.posiciones) == 0 { Limites(v3.ZERO, v3.ZERO) } else {
+    let p0 = m.posiciones[0]
+    Limites(fold(m.posiciones, p0, (a, p) => menor(a, p)), fold(m.posiciones, p0, (a, p) => mayor(a, p)))
+}
+
+// Los de un modelo entero
+fn limites_de(ps: []Pieza, medidas: [string: Limites]) !Limites = {
+    let ls = ps |> filter(p => contains(medidas, p.malla)) |> map(p => medidas[p.malla] else Limites())
+    if len(ls) == 0 { error("el modelo no tiene mallas") } else {
+        fold(ls, ls[0], (a, l) => Limites(menor(a.lo, l.lo), mayor(a.hi, l.hi)))
+    }
+}
+
+private fn malla_vacia() Mesh = Mesh([], [], [])
+
+fn gpu(ms: [string: mesh.Malla], ss: [string: ShaderDef], ts: [string: Texture]) GpuResources = GpuResources(
+    values(ms) |> map(m => mesh.to_gpu(m) else malla_vacia()),
+    values(ts),
+    values(ss) |> map(s => Shader(s.vertex, s.fragment, s.uniformes |> map(u => u.nombre)))
+)
+
+process subir
+    on changed(Mallas), changed(Shaders), changed(Texturas), changed(Listo)
+    read Mallas, Shaders, Texturas, Materiales, Listo
+    write Gpu, Ubicacion, Medidas
+= {
+    let es = errores(Mallas, Shaders, Materiales)
+        + (if Listo { errores_texturas(Materiales, keys(Texturas)) } else { [] })
+    if len(es) > 0 { print(join(es, "\n")) }
+    Gpu = gpu(Mallas, Shaders, Texturas)
+    Ubicacion = Index(indices_de(Mallas), indices_de(Shaders), indices_de(Texturas))
+    Medidas = fold(keys(Mallas), [:], (m, k) => m with [k: limites(Mallas[k] else mesh.Malla())])
+}

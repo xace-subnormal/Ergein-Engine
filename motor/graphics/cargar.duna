@@ -1,0 +1,110 @@
+use "recursos.duna"
+use "glsl.duna"
+use "mesh.duna"
+use "gltf.duna"
+use "modelos.duna"
+use lists
+use path
+
+const carpeta_shaders: string = "shaders"
+// Lo que se deja en estas carpetas, o en una carpeta dentro de ellas, se puede usar por su
+// nombre sin extensión: modelos/silla.glb o modelos/silla/silla.gltf es el modelo "silla"
+const carpeta_modelos: string = "modelos"
+const carpeta_texturas: string = "texturas"
+
+type Visto { ruta: string, tamaño: int, modificado: float }
+
+arena Carga {
+    // los archivos de las dos carpetas; al principio, algo distinto de cualquier carpeta
+    data Archivos: []Visto = [Visto("", -1, 0.0)]
+    data Importado: modelos.Cargado = modelos.vacio
+    data Vuelta: int = 0                    // cuántas veces se leyeron
+    data Fallas: []string = []
+}
+
+process cargar_shaders
+    on start
+    write recursos.Shaders
+= {
+    let carpeta = program_path(carpeta_shaders)
+    let nombres = (try list_dir(carpeta)) |> filter(f => ends_with(f, ".vert")) |> map(f => path.stem(f))
+    let pares = nombres |> map(n => (n, glsl.definir(
+        try read_file(path.join(carpeta, "{n}.vert")),
+        try read_file(path.join(carpeta, "{n}.frag"))
+    )))
+    recursos.Shaders = pares |> fold([:], (m, p) => m with [p.0: p.1])
+}
+
+process cargar_basicos
+    on start
+    write recursos.Mallas
+= {
+    recursos.Mallas = ["cubo": mesh.cubo()]
+}
+
+// ------------------------------------------------ modelos y texturas
+
+fn termina(ruta: string, extensiones: []string) bool = lists.has(extensiones, lower(path.ext(ruta)))
+
+// Mira las carpetas: un archivo nuevo o cambiado hace que se lean de nuevo
+process vigilar
+    on start, tick(1s)
+    update Archivos
+= {
+    let arriba = [carpeta_modelos, carpeta_texturas]
+        |> map(c => (list_dir(program_path(c)) else []) |> map(f => path.join(c, f)))
+        |> fold([], (acc, fs) => acc + fs)
+    let todos = arriba
+        |> map(r => {
+            let i = file_info(program_path(r)) else FileInfo()
+            if i.is_dir { (list_dir(program_path(r)) else []) |> map(f => path.join(r, f)) } else { [r] }
+        })
+        |> fold([], (acc, fs) => acc + fs)
+    let ahora = todos |> map(r => {
+        let i = file_info(program_path(r)) else FileInfo()
+        Visto(r, i.size, i.modified)
+    })
+    if ahora != Archivos { Archivos = ahora }
+}
+
+// En su propio hilo: una textura de 2048 × 2048 tarda cerca de un segundo
+process importar
+    on changed(Archivos)
+    read Archivos
+    write Importado
+    update Vuelta
+    background
+= {
+    let rutas = Archivos |> map(a => a.ruta)
+    let ms = rutas
+        |> filter(r => starts_with(r, carpeta_modelos + "/") and termina(r, [".glb", ".gltf"]))
+        |> map(r => {
+            let b = read_bytes(program_path(r)) else []
+            let otros = gltf.archivos(b) |> map(f => (f, read_bytes(program_path(path.join(path.dir(r), f))) else []))
+            modelos.Archivo(path.stem(r), b, otros)
+        })
+    let nada: [](string, []u8) = []
+    let ts = rutas
+        |> filter(r => starts_with(r, carpeta_texturas + "/") and termina(r, [".png", ".jpg", ".jpeg"]))
+        |> map(r => modelos.Archivo(path.stem(r), read_bytes(program_path(r)) else [], nada))
+    Importado = modelos.cargar(ms, ts)
+    Vuelta = Vuelta + 1
+}
+
+// Suma lo leído a los recursos. Lo que se borra de las carpetas sigue hasta cerrar el programa
+process incorporar
+    on changed(Vuelta)
+    read Vuelta, Importado
+    update recursos.Mallas, recursos.Materiales, recursos.Texturas, recursos.Modelos
+    write recursos.Listo, Fallas
+= {
+    if Vuelta > 0 {
+        recursos.Mallas = modelos.unir(recursos.Mallas, Importado.mallas)
+        recursos.Materiales = modelos.unir(recursos.Materiales, Importado.materiales)
+        recursos.Texturas = modelos.unir(recursos.Texturas, Importado.texturas)
+        recursos.Modelos = modelos.unir(recursos.Modelos, Importado.modelos)
+        recursos.Listo = true
+        Fallas = Importado.fallas
+        if len(Importado.fallas) > 0 { print(join(Importado.fallas, "\n")) }
+    }
+}

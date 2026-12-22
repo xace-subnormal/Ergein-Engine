@@ -1,0 +1,16 @@
+// Los sistemas del juego. Un objeto entra a uno nombrándolo en su archivo:
+//   "sistemas": {"gira": {"velocidad": 60}}
+// Para agregarlo: su nombre y sus valores en todos, su process aquí y su start en demo.duna.
+//   "gira": ["velocidad": 45.0],
+//
+//   process gira
+//       on     changed(Frame)
+//       read   Frame, ecs.Miembros
+//       update ecs.Transforms
+//   = {
+//       ecs.Transforms = ecs.con(ecs.Transforms, ecs.miembros(ecs.Miembros, "gira"), (tr, v) =>
+//           tr with { rot: q.normalize(q.mul(q.axis_angle(v3.J, math.radians(ecs.valor(v, "velocidad")) * Frame.dt), tr.rot)) })
+//   }
+
+// Cada sistema con sus valores, y cuánto valen si el objeto no los dice
+const todos: [string: [string: float]] = [:]
