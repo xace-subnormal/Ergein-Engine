@@ -1,5 +1,6 @@
 use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
+use "../avmath/q.duna"
 use "../ecs/ecs.duna"
 use "../graphics/types.duna" as g
 use "../fisica/fisica.duna"
@@ -72,4 +73,15 @@ test "varias formas se leen, se guardan una por línea y quedan en la entidad" {
 test "el error dice cuál de las formas está mal" {
     assert(starts_with(falla(`{"choque": [{"forma": "esfera", "radio": 1}, {"forma": "cono"}]}`), "forma 2: "))
     assert(contains(falla(`{"choque": []}`), "vacía"))
+}
+
+test "una forma inclinada se guarda en grados" {
+    let texto = `{"choque": {"forma": "caja", "medidas": [2, 0.1, 1], "giro": [0, 0, 30]}}`
+    let b = try objetos.leer(texto, conocidos)
+    let punta = q.rotate(objetos.choques_de(b)[0].giro, v3.I)
+    assert(abs(punta.y - 0.5) < 0.000001)
+    let otra = try objetos.cambiar_choque(texto, b)
+    assert(contains(otra, `"giro":[0.0,0.0,30.0]`))
+    // sin inclinación no se escribe
+    assert(not contains(try objetos.cambiar_choque(barril, try objetos.leer(barril, conocidos)), "giro"))
 }

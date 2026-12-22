@@ -22,3 +22,13 @@ fn rotate(q: t.Quat[float], p: t.Vec3[float]) t.Vec3[float] = {
 
 // Las columnas son adónde van los ejes
 fn to_m3(q: t.Quat[float]) t.Mat3[float] = t.Mat3(rotate(q, v3.I), rotate(q, v3.J), rotate(q, v3.K))
+
+// Lo inverso de to_m3, para tres ejes de largo 1 que forman un giro. Se parte del componente
+// más grande para no dividir por casi 0
+fn de_m3(m: t.Mat3[float]) t.Quat[float] = {
+    let traza = m.c0.x + m.c1.y + m.c2.z
+    normalize(if traza > 0.0 { t.Quat(t.Vec3(m.c1.z - m.c2.y, m.c2.x - m.c0.z, m.c0.y - m.c1.x), 1.0 + traza) }
+        else if m.c0.x >= m.c1.y and m.c0.x >= m.c2.z { t.Quat(t.Vec3(1.0 + m.c0.x - m.c1.y - m.c2.z, m.c1.x + m.c0.y, m.c2.x + m.c0.z), m.c1.z - m.c2.y) }
+        else if m.c1.y >= m.c2.z { t.Quat(t.Vec3(m.c1.x + m.c0.y, 1.0 + m.c1.y - m.c0.x - m.c2.z, m.c2.y + m.c1.z), m.c2.x - m.c0.z) }
+        else { t.Quat(t.Vec3(m.c2.x + m.c0.z, m.c2.y + m.c1.z, 1.0 + m.c2.z - m.c0.x - m.c1.y), m.c0.y - m.c1.x) })
+}

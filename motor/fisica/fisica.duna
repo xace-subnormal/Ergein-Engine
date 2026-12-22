@@ -1,5 +1,6 @@
 use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
+use "../avmath/q.duna"
 
 // Medidas sin escalar: la escala del Transform se aplica encima. El cubo de la malla
 // "cubo" mide 1, así que le corresponde Caja(t.Vec3(0.5, 0.5, 0.5))
@@ -15,7 +16,8 @@ type Forma {
 // friccion: 0 es hielo; entre dos superficies vale la media geométrica de las dos
 // sensor: no empuja ni lo empujan, solo avisa en Toques qué lo toca
 // centro: dónde está la forma, desde el origen del objeto y sin escalar
-type Colisionador { forma: Forma, friccion: float, sensor: bool, centro: t.Vec3[float] }
+// giro: cuánto está inclinada respecto del objeto
+type Colisionador { forma: Forma, friccion: float, sensor: bool, centro: t.Vec3[float], giro: t.Quat[float] }
 
 // Lo que hace que una entidad se mueva.
 // masa: se reparte entre sus formas según el volumen de cada una; los sensores no pesan. Con 0, ni los choques ni la gravedad la mueven, pero avanza con su vel y su
@@ -31,8 +33,8 @@ type Cuerpo {
     sin_giro: bool
 }
 
-fn solido(f: Forma) Colisionador = Colisionador(f, 0.5, false, v3.ZERO)
-fn sensor(f: Forma) Colisionador = Colisionador(f, 0.0, true, v3.ZERO)
+fn solido(f: Forma) Colisionador = Colisionador(f, 0.5, false, v3.ZERO, q.I)
+fn sensor(f: Forma) Colisionador = Colisionador(f, 0.0, true, v3.ZERO, q.I)
 fn cuerpo(masa: float) Cuerpo = Cuerpo(masa, v3.ZERO, v3.ZERO, 0.0, false)
 
 // Lo que un contacto empujó en el último subpaso, entre las entidades a y b.
@@ -59,5 +61,48 @@ fn escalar(f: Forma, e: t.Vec3[float]) Forma = match f {
     Capsula(r, medio) => {
         let r2 = r * max(abs(e.x), abs(e.z))
         Capsula(r2, max((medio + r) * abs(e.y) - r2, 0.0))
+    }
+}
+
+private fn por_eje(a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = t.Vec3(a.x * b.x, a.y * b.y, a.z * b.z)
+
+// Un colisionador con la escala de su objeto aplicada
+fn escalado(c: Colisionador, e: t.Vec3[float]) Colisionador = {
+    let recto = c with { forma: escalar(c.forma, e), centro: por_eje(c.centro, e) }
+    if c.giro == q.I or (e.x == e.y and e.y == e.z) { recto } else {
+        match c.forma {
+            Esfera(_) => recto
+            Caja(m) => {
+                let (giro, h) = estirar(c.giro, m, e, false)
+                recto with { forma: Caja(h), giro: giro }
+            }
+            Capsula(r, medio) => {
+                let (giro, h) = estirar(c.giro, t.Vec3(r, medio + r, r), e, true)
+                let r2 = max(h.x, h.z)
+                recto with { forma: Capsula(r2, max(h.y - r2, 0.0)), giro: giro }
+            }
+        }
+    }
+}
+
+// Estirar distinto en cada eje algo inclinado cambia su inclinación, y lo deja torcido: aquí
+// queda la caja derecha del mismo volumen que sigue su lado más largo y, después, el segundo.
+// En una cápsula manda su eje, que es y. m: la mitad de cada medida
+private fn estirar(giro: t.Quat[float], m: t.Vec3[float], e: t.Vec3[float], manda_y: bool) (t.Quat[float], t.Vec3[float]) = {
+    let r = q.to_m3(giro)
+    let lados = [por_eje(r.c0, e) * m.x, por_eje(r.c1, e) * m.y, por_eje(r.c2, e) * m.z]
+    let largos = lados |> map(l => v3.length(l))
+    let a = if manda_y { 1 } else if largos[0] >= largos[1] and largos[0] >= largos[2] { 0 } else if largos[1] >= largos[2] { 1 } else { 2 }
+    let b = if largos[(a + 1) % 3] >= largos[(a + 2) % 3] { (a + 1) % 3 } else { (a + 2) % 3 }
+    let c = 3 - a - b
+    let u = v3.normalize_or_zero(lados[a])
+    let resto = lados[b] - u * v3.dot(lados[b], u)
+    let v = v3.normalize_or_zero(resto)
+    let w = if (a + 1) % 3 == b { v3.cross(u, v) } else { v3.cross(v, u) }
+    // aplastado del todo no hay ejes que seguir
+    if v3.length(w) < 0.5 { (giro, t.Vec3(largos[0], largos[1], largos[2])) } else {
+        let ejes = [u, u, u] with [b: v, c: w]
+        let h = largos with [b: v3.length(resto), c: abs(v3.dot(lados[c], w))]
+        (q.de_m3(t.Mat3(ejes[0], ejes[1], ejes[2])), t.Vec3(h[0], h[1], h[2]))
     }
 }

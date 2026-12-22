@@ -16,7 +16,7 @@ use path
 //   "choque":   {"forma": "caja", "medidas": [ancho, alto, largo]}
 //               {"forma": "esfera", "radio": 0.5}
 //               {"forma": "capsula", "radio": 0.3, "alto": 1.8}
-//               y, si hacen falta, "centro": [x, y, z], "friccion": 0.5, "sensor": true.
+//               y, si hacen falta, "centro": [x, y, z], "giro": [x, y, z] en grados, "friccion": 0.5, "sensor": true.
 //               Con varias formas, una lista: [{"forma": "caja", ...}, {"forma": "esfera", ...}]
 //   "sistemas": {"fisica": {"masa": 2}, "gira": {}}
 // Las tres partes son opcionales. Las medidas son del modelo sin escalar
@@ -70,7 +70,7 @@ private fn forma(j: json.Json) !fisica.Forma = {
         "capsula" => ["radio", "alto"]
         else => []
     }
-    let _n = try revisar_campos("choque", j, ["forma", "centro", "friccion", "sensor"] + suyos)
+    let _n = try revisar_campos("choque", j, ["forma", "centro", "giro", "friccion", "sensor"] + suyos)
     if cual == "caja" {
         let m = try celdas.vec(j, "medidas")
         if min(m.x, min(m.y, m.z)) <= 0.0 { error("choque: las medidas tienen que ser mayores que 0") } else { fisica.Caja(m / 2.0) }
@@ -86,7 +86,7 @@ private fn choque(j: json.Json) !fisica.Colisionador = {
     let f = try forma(j)
     let sensor = if json.has(j, "sensor") { try json.get_bool(j, "sensor") } else { false }
     let friccion = if json.has(j, "friccion") { try json.get_num(j, "friccion") } else if sensor { 0.0 } else { 0.5 }
-    fisica.Colisionador(f, friccion, sensor, try celdas.vec_o(j, "centro", v3.ZERO))
+    fisica.Colisionador(f, friccion, sensor, try celdas.vec_o(j, "centro", v3.ZERO), celdas.de_grados(try celdas.vec_o(j, "giro", v3.ZERO)))
 }
 
 private fn numero(sistema: string, j: json.Json, clave: string, otro: float) !float = {
@@ -185,7 +185,9 @@ private fn a_json(c: fisica.Colisionador) json.Json = {
         Capsula(r, medio) => ["forma": json.Str("capsula"), "radio": json.Num(mil(r)), "alto": json.Num(max(mil((r + medio) * 2.0), mil(r) * 2.0))]
     }
     let con_centro = if c.centro == v3.ZERO { f } else { f with ["centro": lista(c.centro)] }
-    let con_friccion = if c.friccion == (if c.sensor { 0.0 } else { 0.5 }) { con_centro } else { con_centro with ["friccion": json.Num(c.friccion)] }
+    let giro = celdas.a_grados(c.giro)
+    let con_giro = if giro == v3.ZERO { con_centro } else { con_centro with ["giro": lista(giro)] }
+    let con_friccion = if c.friccion == (if c.sensor { 0.0 } else { 0.5 }) { con_giro } else { con_giro with ["friccion": json.Num(c.friccion)] }
     json.Obj(if c.sensor { con_friccion with ["sensor": json.Bool(true)] } else { con_friccion })
 }
 

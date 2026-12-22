@@ -62,8 +62,9 @@ fn inversa_junta(cs: []fisica.Colisionador, masa: float) t.Mat3[float] = {
     let i = fold(range(len(ms)), cero, (a, k) => {
         let m = masa * ps[k]
         let d = ms[k].centro
-        let i = propia(ms[k].forma, m) + v3.ONE * (m * v3.dot(d, d))
-        t.Mat3(a.c0 + t.Vec3(i.x, 0.0, 0.0) - d * (m * d.x), a.c1 + t.Vec3(0.0, i.y, 0.0) - d * (m * d.y), a.c2 + t.Vec3(0.0, 0.0, i.z) - d * (m * d.z))
+        let i = al_mundo(m3.scaling(propia(ms[k].forma, m)), ms[k].giro)
+        let lejos = m * v3.dot(d, d)
+        t.Mat3(a.c0 + i.c0 + v3.I * lejos - d * (m * d.x), a.c1 + i.c1 + v3.J * lejos - d * (m * d.y), a.c2 + i.c2 + v3.K * lejos - d * (m * d.z))
     })
     // en algo chico los números son mínimos: se invierte agrandado
     let s = max(i.c0.x, max(i.c1.y, i.c2.z))
@@ -75,7 +76,7 @@ fn inversa_junta(cs: []fisica.Colisionador, masa: float) t.Mat3[float] = {
     }
 }
 
-// En los ejes del mundo: R * I⁻¹ * Rᵀ
+// Un tensor, o su inversa, en los ejes de afuera: R * I * Rᵀ
 fn al_mundo(inv: t.Mat3[float], rot: t.Quat[float]) t.Mat3[float] = {
     let r = q.to_m3(rot)
     m3.mul(m3.mul(r, inv), m3.transpose(r))

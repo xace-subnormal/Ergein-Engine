@@ -23,13 +23,8 @@ const mismo_lugar: float = 0.05         // metros entre un contacto y el del sub
 // inv: la inversa de su inercia, en los ejes del objeto
 type Item { id: int, tr: ecs.Transform, cuerpo: fisica.Cuerpo, cols: []fisica.Colisionador, centro: t.Vec3[float], inv: t.Mat3[float] }
 
-private fn por_eje(a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = t.Vec3(a.x * b.x, a.y * b.y, a.z * b.z)
-
-// Del origen del objeto al centro de una de sus formas, en el mundo
-fn al_centro(tr: ecs.Transform, c: fisica.Colisionador) t.Vec3[float] = q.rotate(tr.rot, por_eje(c.centro, tr.escala))
-
 fn item(id: int, tr: ecs.Transform, cuerpo: fisica.Cuerpo, cols: []fisica.Colisionador) Item = {
-    let escaladas: []fisica.Colisionador = cols |> map(c => c with { forma: fisica.escalar(c.forma, tr.escala), centro: por_eje(c.centro, tr.escala) })
+    let escaladas: []fisica.Colisionador = cols |> map(c => fisica.escalado(c, tr.escala))
     let centro = inercia.centro(escaladas)
     let suyas: []fisica.Colisionador = escaladas |> map(c => c with { centro: c.centro - centro })
     Item(id, tr with { pos: tr.pos + q.rotate(tr.rot, centro) }, cuerpo, suyas, centro,
@@ -215,7 +210,7 @@ fn buscar(is: []Item) []Choque = {
     colision.contactos(
         ps |> map(p => {
             let tr = is[p.item].tr
-            colision.Pieza(ecs.Transform(tr.pos + q.rotate(tr.rot, p.col.centro), tr.rot, v3.ONE), p.col.forma)
+            colision.Pieza(ecs.Transform(tr.pos + q.rotate(tr.rot, p.col.centro), q.mul(tr.rot, p.col.giro), v3.ONE), p.col.forma)
         }),
         (a, b) => interesa(is, ps[a], ps[b])
     ) |> map(c => Choque(c with { a: ps[c.a].item, b: ps[c.b].item }, ps[c.a].col, ps[c.b].col))

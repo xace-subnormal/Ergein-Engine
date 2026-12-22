@@ -340,3 +340,50 @@ test "un objeto puede tener un sensor además de lo sólido" {
     // el sensor lo ve, pero no lo empuja
     assert(paso.avanzar(e, nada, v3.ZERO, 0.0, cuadro).items[1].tr.pos == t.Vec3(1.5, 0.5, 0.0))
 }
+
+fn inclinada(c: fisica.Colisionador, grados: float) fisica.Colisionador = c with { giro: q.axis_angle(v3.K, grados * PI / 180.0) }
+
+test "una rampa hecha con una forma inclinada es igual a un objeto inclinado" {
+    let bola = item(2, ecs.en(t.Vec3(1.0, 2.0, 0.0)), fisica.cuerpo(1.0), fisica.solido(fisica.Esfera(0.3)))
+    let caja = tabla(0.0, 0.0, 6.0, 0.4)
+    let forma = segundos([paso.item(1, ecs.en(v3.ZERO), fisica.cuerpo(0.0), [inclinada(caja, 20.0)]), bola], 1.0)
+    let objeto = segundos([paso.item(1, ecs.en(v3.ZERO) with { rot: q.axis_angle(v3.K, 20.0 * PI / 180.0) }, fisica.cuerpo(0.0), [caja]), bola], 1.0)
+    assert(v3.length(pos(forma, 2) - pos(objeto, 2)) < 0.000001)
+    // y la bola bajó hacia -x
+    assert(pos(forma, 2).x < 0.5)
+}
+
+test "lo que cae sobre un techo a dos aguas resbala hacia su lado" {
+    let techo = [inclinada(tabla(-0.9, 1.0, 2.2, 0.1), 30.0), inclinada(tabla(0.9, 1.0, 2.2, 0.1), -30.0)]
+    let bolas = [-0.5, 0.5] |> map(x => item(int(x * 2.0) + 3, ecs.en(t.Vec3(x, 2.5, 0.0)), fisica.cuerpo(1.0), fisica.solido(fisica.Esfera(0.2))))
+    let fin = segundos([paso.item(1, ecs.en(v3.ZERO), fisica.cuerpo(0.0), techo)] + bolas, 1.5)
+    assert(pos(fin, 2).x < -1.0 and pos(fin, 4).x > 1.0)
+}
+
+fn cerca(a: t.Vec3[float], b: t.Vec3[float]) bool = v3.length(a - b) < 0.000001
+
+test "estirar algo inclinado lo inclina menos y conserva el volumen" {
+    let c = inclinada(tabla(0.0, 0.0, 2.0, 0.1), 45.0)
+    let e = fisica.escalado(c, t.Vec3(2.0, 1.0, 1.0))
+    // a 45 grados, el doble de ancho es una pendiente de 1 a 2
+    let eje = q.rotate(e.giro, v3.I)
+    assert(abs(eje.y / eje.x - 0.5) < 0.000001)
+    assert((match e.forma { Caja(h) => abs(h.x * h.y * h.z - 1.0 * 0.05 * 0.5 * 2.0) < 0.000001, else => false }))
+}
+
+test "una vuelta de 90 grados cambia qué lado se estira" {
+    let c = inclinada(tabla(0.0, 0.0, 2.0, 0.2), 90.0)
+    let e = fisica.escalado(c, t.Vec3(3.0, 1.0, 1.0))
+    assert((match e.forma { Caja(h) => cerca(h, t.Vec3(1.0, 0.3, 0.5)), else => false }))
+    let k = fisica.escalado(inclinada(fisica.solido(fisica.Capsula(0.2, 0.8)), 90.0), t.Vec3(3.0, 1.0, 1.0))
+    assert((match k.forma { Capsula(r, medio) => abs(r - 0.2) < 0.000001 and abs(medio - 2.8) < 0.000001, else => false }))
+}
+
+test "de_m3 deshace to_m3" {
+    let giros = range(40) |> map(i => q.axis_angle(t.Vec3(float(i % 5) - 2.0, float(i % 3) - 1.0, float(i % 7) - 3.1), float(i) * 0.31))
+    let malos = giros |> filter(r => {
+        let s = q.de_m3(q.to_m3(r))
+        not (cerca(q.rotate(r, v3.I), q.rotate(s, v3.I)) and cerca(q.rotate(r, v3.J), q.rotate(s, v3.J)))
+    }) |> count
+    assert(malos == 0)
+}
