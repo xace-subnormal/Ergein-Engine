@@ -1,15 +1,16 @@
 use "../avmath/types.duna" as t
+use "../graphics/types.duna" as g
 use "ecs.duna"
 use "dibujo.duna"
 
-const amb: ecs.Ambiente = ecs.Ambiente(t.Vec3(0.0, 1.0, 0.0), i32(0), 1.0)
+const amb: ecs.Ambiente = ecs.Ambiente(t.Vec3(0.0, 1.0, 0.0), i32(0), 1.0, g.despejado)
 
 fn ts() [int: ecs.Transform] = [0: ecs.sin_transform, 1: ecs.sin_transform, 2: ecs.sin_transform]
 fn vs() [int: ecs.Visible] = [1: ecs.Visible("cubo", "gris"), 3: ecs.Visible("cubo", "gris")]
 fn cs() [int: ecs.Camara] = [0: ecs.Camara(1.0)]
 
 test "solo se dibuja lo que tiene Visible y Transform" {
-    let n = match dibujo.escena(ts(), vs(), cs(), 0, amb) {
+    let n = match dibujo.escena(ts(), vs(), cs(), 0, [:], amb) {
         ok(e) => len(e.objetos)
         error(_) => -1
     }

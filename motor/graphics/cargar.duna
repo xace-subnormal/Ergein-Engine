@@ -27,10 +27,15 @@ process cargar_shaders
     write recursos.Shaders
 = {
     let carpeta = program_path(carpeta_shaders)
-    let nombres = (try list_dir(carpeta)) |> filter(f => ends_with(f, ".vert")) |> map(f => path.stem(f))
+    let archivos = try list_dir(carpeta)
+    let nombres = archivos |> filter(f => ends_with(f, ".vert")) |> map(f => path.stem(f))
+    let nada: [string: string] = [:]
+    let comunes = archivos |> filter(f => ends_with(f, ".glsl"))
+        |> map(f => (f, try read_file(path.join(carpeta, f))))
+        |> fold(nada, (m, p) => m with [p.0: p.1])
     let pares = nombres |> map(n => (n, glsl.definir(
-        try read_file(path.join(carpeta, "{n}.vert")),
-        try read_file(path.join(carpeta, "{n}.frag"))
+        glsl.incluir(try read_file(path.join(carpeta, "{n}.vert")), comunes),
+        glsl.incluir(try read_file(path.join(carpeta, "{n}.frag")), comunes)
     )))
     recursos.Shaders = pares |> fold([:], (m, p) => m with [p.0: p.1])
 }
@@ -39,7 +44,7 @@ process cargar_basicos
     on start
     write recursos.Mallas
 = {
-    recursos.Mallas = ["cubo": mesh.cubo()]
+    recursos.Mallas = ["cubo": mesh.cubo(), recursos.pantalla: mesh.cuadro()]
 }
 
 // ------------------------------------------------ modelos y texturas

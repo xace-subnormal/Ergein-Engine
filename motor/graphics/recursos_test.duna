@@ -13,15 +13,22 @@ fn mallas() [string: mesh.Malla] = ["cubo": mesh.cubo()]
 // ------------------------------------------------ índices
 
 test "los índices siguen el orden de las claves" {
-    let i = recursos.indices_de(["b": 0, "a": 0, "c": 0])
+    let i = recursos.indices_de([:], ["b": 0, "a": 0, "c": 0])
     assert((i["a"] else -1) == 0)
     assert((i["b"] else -1) == 1)
     assert((i["c"] else -1) == 2)
 }
 
+test "lo que ya estaba subido no cambia de índice" {
+    let antes = recursos.indices_de([:], ["b": 0, "d": 0])
+    let i = recursos.indices_de(antes, ["a": 0, "b": 0, "c": 0, "d": 0])
+    assert((i["b"] else -1) == 0 and (i["d"] else -1) == 1)
+    assert((i["a"] else -1) == 2 and (i["c"] else -1) == 3)
+}
+
 test "gpu sube todo en el orden de los índices" {
     let ts: [string: Texture] = [:]
-    let r = recursos.gpu(["b": mesh.cubo(), "a": mesh.cubo()], shaders(), ts)
+    let r = recursos.gpu(["b": mesh.cubo(), "a": mesh.cubo()], shaders(), ts, recursos.Index(["b": 0, "a": 1], ["lambert": 0], [:]))
     assert(len(r.meshes) == 2)
     assert(len(r.shaders) == 1)
     assert(r.shaders[0].uniforms == ["camara", "modelo", "luz", "color"])

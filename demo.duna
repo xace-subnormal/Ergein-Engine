@@ -1,5 +1,6 @@
 use "motor/graphics/recursos.duna"
 use "motor/graphics/cargar.duna"
+use "motor/graphics/render.duna"
 use "motor/ecs/ecs.duna"
 use "motor/ecs/dibujo.duna"
 use "motor/fisica/fisica.duna"
@@ -17,6 +18,7 @@ init {
     window("Motor", 960, 540)
     load recursos.Recursos
     load cargar.Carga
+    load render.Memoria
     load ecs.Mundo
     load fisica.Fisica
     load objetos.Objetos

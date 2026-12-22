@@ -28,6 +28,12 @@ type Material {
     corte: float            // un píxel con menos opacidad que esto no se dibuja
     mezcla: bool            // transparente
     parejo: bool            // sin luz
+    metal: float
+    rugosidad: float
+    orm: int                // la textura de oclusión, rugosidad y metal, en rojo, verde y azul
+    con_oclusion: bool      // si el rojo de orm es la oclusión
+    relieve: int
+    hondura: float          // cuánto se nota el relieve
 }
 
 // Los bytes de la imagen, sin decodificar
@@ -35,7 +41,7 @@ type Textura { nombre: string, bytes: []u8, suave: bool }
 
 type Modelo { piezas: []Pieza, materiales: []Material, texturas: []Textura }
 
-private const comun: Material = Material(t.Vec4(1.0, 1.0, 1.0, 1.0), -1, v3.ZERO, -1, 0.0, false, false)
+private const comun: Material = Material(t.Vec4(1.0, 1.0, 1.0, 1.0), -1, v3.ZERO, -1, 0.0, false, false, 0.0, 0.8, -1, false, -1, 1.0)
 
 // ------------------------------------------------ el contenedor
 
@@ -320,14 +326,22 @@ private fn material(m: json.Json) Material = {
     let pbr = objeto(m, "pbrMetallicRoughness")
     let c = numeros(pbr, "baseColorFactor")
     let e = numeros(m, "emissiveFactor")
+    let fuerza = json.get_num(objeto(objeto(m, "extensions"), "KHR_materials_emissive_strength"), "emissiveStrength") else 1.0
+    let orm = entero(objeto(pbr, "metallicRoughnessTexture"), "index", -1)
     Material(
         color: if len(c) == 4 { t.Vec4(srgb(c[0]), srgb(c[1]), srgb(c[2]), c[3]) } else { comun.color },
         textura: entero(objeto(pbr, "baseColorTexture"), "index", -1),
-        emision: if len(e) == 3 { srgb3(t.Vec3(e[0], e[1], e[2])) } else { v3.ZERO },
+        emision: if len(e) == 3 { srgb3(t.Vec3(e[0], e[1], e[2]) * fuerza) } else { v3.ZERO },
         brillo: entero(objeto(m, "emissiveTexture"), "index", -1),
         corte: if texto(m, "alphaMode") == "MASK" { json.get_num(m, "alphaCutoff") else 0.5 } else { 0.0 },
         mezcla: texto(m, "alphaMode") == "BLEND",
-        parejo: json.has(objeto(m, "extensions"), "KHR_materials_unlit"))
+        parejo: json.has(objeto(m, "extensions"), "KHR_materials_unlit"),
+        metal: json.get_num(pbr, "metallicFactor") else 1.0,
+        rugosidad: json.get_num(pbr, "roughnessFactor") else 1.0,
+        orm: orm,
+        con_oclusion: orm >= 0 and entero(objeto(m, "occlusionTexture"), "index", -1) == orm,
+        relieve: entero(objeto(m, "normalTexture"), "index", -1),
+        hondura: json.get_num(objeto(m, "normalTexture"), "scale") else 1.0)
 }
 
 private fn textura(d: Doc, x: json.Json, otros: [](string, []u8)) !Textura = {
@@ -362,7 +376,7 @@ private fn juntar(ms: []mesh.Malla) mesh.Malla = {
 fn leer(src: []u8, otros: [](string, []u8)) !Modelo = {
     let (j, bin) = try partir(src)
     let version = texto(objeto(j, "asset"), "version")
-    let pide = items(j, "extensionsRequired") |> map(x => json.as_str(x) else "") |> filter(x => x != "KHR_materials_unlit")
+    let pide = items(j, "extensionsRequired") |> map(x => json.as_str(x) else "") |> filter(x => x != "KHR_materials_unlit" and x != "KHR_materials_emissive_strength")
     if not starts_with(version, "2") { error("no es un modelo glTF 2.0") }
     else if len(pide) > 0 { error("usa " + join(pide, ", ") + ", que no se lee: expórtalo sin compresión") }
     else {

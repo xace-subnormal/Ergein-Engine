@@ -1,4 +1,5 @@
 use "../ecs/ecs.duna"
+use "../graphics/types.duna" as g
 use "../fisica/fisica.duna"
 use lists
 
@@ -11,6 +12,7 @@ type Parte {
     // un modelo de la carpeta modelos/, con sus materiales
     Modelo(nombre: string)
     Ojo(fov_y: float)
+    Luz(l: g.Luz)
     // con qué choca; sin Movil, es estático
     Solido(c: fisica.Colisionador)
     // lo que lo hace moverse y caer
@@ -32,6 +34,7 @@ type Instancia {
     transforms: [int: ecs.Transform]
     visibles: [int: ecs.Visible]
     camaras: [int: ecs.Camara]
+    luces: [int: g.Luz]
     colisionadores: [int: fisica.Colisionador]
     cuerpos: [int: fisica.Cuerpo]
     miembros: [string: [int: ecs.Valores]]
@@ -80,6 +83,7 @@ private fn poner(i: Instancia, id: int, p: Parte) Instancia = match p {
     Dibujo(malla, material) => i with { visibles: i.visibles with [id: ecs.Visible(malla, material)] }
     Modelo(m) => i with { visibles: i.visibles with [id: ecs.Visible(m, "")] }
     Ojo(fov_y) => i with { camaras: i.camaras with [id: ecs.Camara(fov_y)] }
+    Luz(l) => i with { luces: i.luces with [id: l] }
     Solido(c) => i with { colisionadores: i.colisionadores with [id: c] }
     Movil(c) => i with { cuerpos: i.cuerpos with [id: c] }
     Sistema(nombre, valores) => {
@@ -97,7 +101,7 @@ fn instanciar(c: Celda, bases: [string: Base]) !Instancia = {
 // Sin revisar: lo que usa una base que no existe solo queda con su lugar
 fn armar(c: Celda, bases: [string: Base]) Instancia = {
     let ids = entidades(c)
-    let vacia = Instancia([:], [:], [:], [:], [:], [:], ids[c.camara] else -1)
+    let vacia = Instancia([:], [:], [:], [:], [:], [:], [:], ids[c.camara] else -1)
     fold(keys(c.refs), vacia, (acc, k) => {
         let r = c.refs[k] else Referencia()
         let id = ids[k] else -1

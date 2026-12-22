@@ -1,12 +1,14 @@
 use "../avmath/types.duna" as t
 use "../avmath/q.duna"
 use "../avmath/v3.duna"
+use "../graphics/types.duna" as g
 
 type Transform {pos: t.Vec3[float], rot: t.Quat[float], escala: t.Vec3[float]}
 // Con material "", malla es el nombre de un modelo
 type Visible {malla: string, material: string}
 type Camara {fov_y: float}
-type Ambiente { luz: t.Vec3[float], fondo: i32, aspecto: float}
+// luz: hacia dónde está el sol; fondo: el color del horizonte
+type Ambiente { luz: t.Vec3[float], fondo: i32, aspecto: float, clima: g.Clima}
 
 // Los valores de una entidad en un sistema: ["velocidad": 45.0]
 type Valores { de: [string: float] }
@@ -19,10 +21,12 @@ arena Mundo {
     data Transforms: [int: Transform] = [:]
     data Visibles: [int: Visible] = [:]
     data Camaras: [int: Camara] = [:]
+    // con pos y dir vistas desde el objeto
+    data Luces: [int: g.Luz] = [:]
     // Quién pertenece a cada sistema del juego, con qué valores
     data Miembros: [string: [int: Valores]] = [:]
     data CamaraActiva: int = -1
-    data Entorno: Ambiente = Ambiente(t.Vec3(0.4, 1.0, -0.6), i32(0), 16.0 / 9.0)
+    data Entorno: Ambiente = Ambiente(t.Vec3(0.4, 1.0, -0.6), i32(0), 16.0 / 9.0, g.despejado)
 }
 
 //helpers

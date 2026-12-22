@@ -1,0 +1,81 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/m4.duna"
+use "types.duna" as g
+use "luces.duna"
+use "glsl.duna"
+
+const cam: g.Camara = g.Camara(v3.ZERO, m3.I, 1.0)
+
+fn lampara(x: float, y: float, z: float, alcance: float) g.Luz =
+    g.Luz(t.Vec3(x, y, z), v3.K, v3.ONE, alcance, 2.0, -2.0, true)
+
+fn foco(z: float) g.Luz = lampara(0.0, 0.0, z, 10.0) with { cos_int: 0.95, cos_ext: 0.9 }
+
+fn escena(ls: []g.Luz) g.Escena = g.Escena(cam, [], v3.J, i32(0), ls, g.despejado)
+
+fn o() luces.Ojo = luces.ojo(cam, 1.0)
+
+fn partes(ls: []g.Luz) []luces.Parte = ls |> map(l => luces.parte(o(), l.pos, l.alcance) else luces.Parte(1.0, -1.0, 1.0, -1.0, 0.0, 0.0))
+
+fn cuantas(ms: []f32) int = fold(ms, 0, (n, m) => if float(m) > 0.0 { n + 1 } else { n })
+
+test "quedan las luces que alcanzan algo a la vista, de cerca a lejos" {
+    let ls = luces.a_la_vista(o(), [lampara(0.0, 0.0, 20.0, 1.0), lampara(0.0, 0.0, -5.0, 1.0), lampara(50.0, 0.0, 5.0, 1.0), lampara(0.0, 0.0, 5.0, 1.0)])
+    assert(len(ls) == 2)
+    assert(ls[0].pos.z == 5.0)
+}
+
+test "si hay luces de más quedan las más cercanas" {
+    let muchas = range(100) |> map(i => lampara(0.0, 0.0, float(200 - i), 1.0))
+    let ls = luces.a_la_vista(o(), muchas)
+    assert(len(ls) == luces.max_luces)
+    assert(ls[0].pos.z == 101.0)
+}
+
+test "una luz chica ocupa pocas zonas, y una que envuelve a la cámara, todas" {
+    let chica = cuantas(luces.mascaras_zonas(partes([lampara(0.0, 0.0, 10.0, 0.3)])))
+    assert(chica > 0 and chica <= 6)
+    assert(cuantas(luces.mascaras_zonas(partes([lampara(0.0, 0.0, 0.0, 5.0)]))) == luces.zonas_x * luces.zonas_y)
+}
+
+test "la luz 25 va en la segunda máscara" {
+    let ms = luces.mascaras_zonas(partes(range(25) |> map(i => lampara(0.0, 0.0, 0.0, 5.0))))
+    assert(float(ms[0]) == 16777215.0)
+    assert(float(ms[1]) == 1.0)
+}
+
+test "las franjas avanzan con la distancia" {
+    assert(luces.franja(0.1) == 0)
+    assert(luces.franja(1.0) < luces.franja(2.0))
+    assert(luces.franja(100000.0) == luces.franjas - 1)
+}
+
+test "el bloque mide lo mismo con cualquier cantidad de luces" {
+    let e = escena([])
+    let cajas = luces.cajas_sol(e)
+    let ls = [foco(1.0), foco(2.0), lampara(0.0, 0.0, 3.0, 2.0)]
+    assert(len(luces.bloque(e, o(), 0.0, [], cajas)) == luces.largo_bloque)
+    assert(len(luces.bloque(e, o(), 0.0, ls, cajas)) == luces.largo_bloque)
+}
+
+test "solo los focos dan sombra, y hasta 4" {
+    assert(luces.con_sombra([lampara(0.0, 0.0, 1.0, 1.0), foco(1.0)]) == [1])
+    assert(len(luces.con_sombra(range(9) |> map(i => foco(1.0)))) == luces.max_focos)
+}
+
+test "la caja del sol no se mueve con pasos chicos" {
+    let a = luces.caja_sol(v3.J, v3.ZERO, 8.0)
+    assert(luces.caja_sol(v3.J, t.Vec3(0.3, 0.2, -0.3), 8.0) == a)
+    assert(luces.caja_sol(v3.J, t.Vec3(0.0, 0.0, 3.0), 8.0) != a)
+    assert(luces.en_caja(a, t.Vec3(7.0, 0.0, 0.0), 0.5))
+    assert(not luces.en_caja(a, t.Vec3(20.0, 0.0, 0.0), 0.5))
+}
+
+test "los shaders pueden incluir archivos, y un bloque cuenta como un uniforme" {
+    let s = glsl.incluir("#incluir a.glsl\nuniform float x;", ["a.glsl": "layout(std140) uniform Luces " + "{{\n    vec4 ojo;\n}};"])
+    let us = glsl.uniformados(s) |> map(u => u.nombre)
+    let nombres: []string = us
+    assert(nombres == ["Luces", "x"])
+}

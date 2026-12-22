@@ -99,3 +99,10 @@ fn cubo() Malla = Malla(
     uvs: range (24) |> map(k => t.Vec2((esquinas[k % 4].0 + 1.0) / 2.0, (esquinas[k % 4].1 + 1.0) / 2.0)),
     indices: range(36) |> map(k => k / 6 * 4 + patron[k % 6])
 )
+
+// De -1 a 1 en x y en y: cubre toda la pantalla
+fn cuadro() Malla = Malla(
+    posiciones: esquinas |> map(e => t.Vec3(e.0, e.1, 0.0)),
+    normales: esquinas |> map(e => -v3.K),
+    indices: patron
+)

@@ -1,6 +1,7 @@
 use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "../ecs/ecs.duna"
+use "../graphics/types.duna" as g
 use "../fisica/fisica.duna"
 use "datos.duna"
 use "objetos.duna"
@@ -24,7 +25,7 @@ test "un objeto es su aspecto, su choque y sus sistemas" {
 test "cada entidad queda en los sistemas de su objeto, con los valores que no se escriben" {
     let camara = try objetos.leer(`{"sistemas": {"camara": {}}}`, conocidos)
     let refs = ["a": datos.Referencia("barril", ecs.sin_transform), "ojo": datos.Referencia("camara", ecs.sin_transform)]
-    let i = try datos.instanciar(datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0)),
+    let i = try datos.instanciar(datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0, g.despejado)),
         ["barril": try objetos.leer(barril, conocidos), "camara": camara])
     let ms = ecs.miembros(i.miembros, "gira")
     assert(keys(ms) == [0])
@@ -34,7 +35,7 @@ test "cada entidad queda en los sistemas de su objeto, con los valores que no se
 }
 
 test "los errores dicen qué está mal y qué se puede poner" {
-    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, gira")
+    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, luz, gira")
     assert(falla(`{"sistemas": {"gira": {"rapidez": 1}}}`) == "sistema gira: no existe rapidez; puede llevar velocidad")
     assert(contains(falla(`{"choque": {"forma": "cono"}}`), "la forma cono no existe"))
     assert(contains(falla(`{"choque": {"forma": "esfera", "radio": 0}}`), "mayor que 0"))

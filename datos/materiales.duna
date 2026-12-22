@@ -1,21 +1,20 @@
+use "../motor/avmath/types.duna" as t
 use "../motor/graphics/recursos.duna"
 
-// El material: qué shader usa y los valores de sus uniformes propios
-fn lambert(r: float, g: float, b: float) recursos.Material =
-recursos.Material("lambert", ["color": [r, g, b]], [], false)
+// Un color parejo; ver recursos.liso
+fn color(r: float, g: float, b: float, rugosidad: float) recursos.Material = recursos.liso(t.Vec3(r, g, b), rugosidad, 0.0)
+
+fn metal(r: float, g: float, b: float, rugosidad: float) recursos.Material = recursos.liso(t.Vec3(r, g, b), rugosidad, 1.0)
 
 // Con una imagen de texturas/, sin la extensión; repetir: cuántas veces entra en cada cara
-fn con_textura(textura: string, repetir: float) recursos.Material = recursos.Material("modelo", [
-    "color": [1.0, 1.0, 1.0, 1.0],
-    "emision": [0.0, 0.0, 0.0],
-    "corte": [0.0],
-    "parejo": [0.0],
-    "repetir": [repetir, repetir],
-], [textura, recursos.blanco], false)
+fn con_textura(textura: string, repetir: float, rugosidad: float) recursos.Material = {
+    let m = color(1.0, 1.0, 1.0, rugosidad)
+    m with { valores: m.valores with ["repetir": [repetir, repetir]], texturas: [textura] + m.texturas[1:] }
+}
 
 const todos: [string: recursos.Material] = [
-    "gris": lambert(0.8, 0.8, 0.8),
-    "rojo": lambert(0.9, 0.3, 0.3),
-    "verde": lambert(0.3, 0.8, 0.4),
-    "azul": lambert(0.3, 0.5, 0.9),
+    "gris": color(0.8, 0.8, 0.8, 0.6),
+    "rojo": color(0.9, 0.3, 0.3, 0.6),
+    "verde": color(0.3, 0.8, 0.4, 0.6),
+    "azul": color(0.3, 0.5, 0.9, 0.6),
 ]

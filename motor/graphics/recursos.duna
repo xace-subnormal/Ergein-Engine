@@ -8,22 +8,58 @@ type ShaderDef {vertex: string, fragment: string, uniformes: []Uniform}
 // texturas: los nombres de texture0, texture1...; mezcla: transparente
 type Material {shader: string, valores: [string: []float], texturas: []string, mezcla: bool}
 
+// Un material que recibe luz. color y emision, como se ven en la pantalla (de 0 a 1; más de 1
+// en emision brilla); rugosidad: 0 es un espejo y 1, tiza; metal: 0 o 1
+fn liso(color: t.Vec3[float], rugosidad: float, metal: float) Material = Material(superficie, [
+    "color": [color.x, color.y, color.z, 1.0],
+    "emision": [0.0, 0.0, 0.0],
+    "corte": [0.0],
+    "parejo": [0.0],
+    "rugosidad": [rugosidad],
+    "metal": [metal],
+    "relieve": [0.0],
+    "oclusion": [0.0],
+    "repetir": [1.0, 1.0],
+], [blanco, blanco, plano, blanco], false)
+
 // Un modelo es una lista de piezas, cada una con su malla y su material
 type Pieza {malla: string, material: string}
 
 // Entre qué esquinas cabe una malla
 type Limites {lo: t.Vec3[float], hi: t.Vec3[float]}
 
-// Las dos texturas que siempre están: la de lo que no lleva ninguna, y un tablero
+// La resolución de la escena y de las sombras. Bajarlas es lo que más alivia a una GPU lenta
+const escena_ancho: int = 1280
+const escena_alto: int = 720
+const lado_sombra: int = 2048
+
+const escena: string = "motor/escena"
+const texturas_sombra: []string = ["motor/sombra_cerca", "motor/sombra_lejos", "motor/sombra_focos"]
+const plano: string = "motor/plano"             // el relieve de lo que no tiene
+
+private const vacia: []i32 = []
+
+// Las que siempre están: la de lo que no lleva ninguna, y un tablero
 // magenta que se ve de lejos, para lo que pide una que no existe
 const blanco: string = "motor/blanco"
 const falta: string = "motor/falta"
 const texturas_del_motor: [string: Texture] = [
     blanco: Texture(1, 1, [i32(0xffffff)], false),
+    plano: Texture(1, 1, [i32(0x8080ff)], false),
+    escena: Texture(escena_ancho, escena_alto, vacia, true),
+    texturas_sombra[0]: Texture(lado_sombra, lado_sombra, vacia, false),
+    texturas_sombra[1]: Texture(lado_sombra, lado_sombra, vacia, false),
+    texturas_sombra[2]: Texture(lado_sombra, lado_sombra, vacia, false),
     falta: Texture(2, 2, [i32(0xff00ff), i32(0), i32(0), i32(0xff00ff)], false),
 ]
 
-const del_motor: []string = ["camara", "modelo", "luz", "tiempo"]
+// Los uniformes que pone el motor; los demás los trae el material
+const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar"]
+
+// Los shaders que el render conoce: el de todo lo que recibe luz, y el de lo que nada tapa
+const superficie: string = "superficie"
+const encima: string = "encima"
+const pantalla: string = "motor/pantalla"       // la malla que cubre toda la pantalla
 
 type Index {mallas: [string: int], shaders: [string: int], texturas: [string: int]}
 
@@ -38,10 +74,14 @@ arena Recursos {
     data Ubicacion: Index = Index([:], [:], [:])
 }
 
-fn indices_de[V](d: [string: V]) [string: int] = {
-    let ks = keys(d)
-    range(len(ks)) |> fold([:], (m, i) => m with [ks[i]: i])
+// Lo que ya estaba subido conserva su índice y lo nuevo va al final: los trazos armados
+// antes de una carga siguen valiendo hasta el cuadro siguiente
+fn indices_de[V](antes: [string: int], d: [string: V]) [string: int] = {
+    let base: [string: int] = if lists.any(keys(antes), k => not contains(d, k)) { [:] } else { antes }
+    keys(d) |> filter(k => not contains(base, k)) |> fold(base, (m, k) => m with [k: len(m)])
 }
+
+private fn en_orden[V](d: [string: V], indices: [string: int]) []string = sort_by(keys(d), k => indices[k] else 0)
 
 fn errores_mallas(ms: [string: mesh.Malla]) []string = ms |> map(e => match mesh.validar(e.value) {ok(_) => "", error(x) => "malla {e.key}: {x}"}) |> filter(s => s != "")
 
@@ -87,21 +127,22 @@ fn limites_de(ps: []Pieza, medidas: [string: Limites]) !Limites = {
 
 private fn malla_vacia() Mesh = Mesh([], [], [])
 
-fn gpu(ms: [string: mesh.Malla], ss: [string: ShaderDef], ts: [string: Texture]) GpuResources = GpuResources(
-    values(ms) |> map(m => mesh.to_gpu(m) else malla_vacia()),
-    values(ts),
-    values(ss) |> map(s => Shader(s.vertex, s.fragment, s.uniformes |> map(u => u.nombre)))
+fn gpu(ms: [string: mesh.Malla], ss: [string: ShaderDef], ts: [string: Texture], i: Index) GpuResources = GpuResources(
+    en_orden(ms, i.mallas) |> map(k => mesh.to_gpu(ms[k] else mesh.Malla()) else malla_vacia()),
+    en_orden(ts, i.texturas) |> map(k => ts[k] else Texture(1, 1, [i32(0)], false)),
+    en_orden(ss, i.shaders) |> map(k => ss[k] else ShaderDef("", "", [])) |> map(s => Shader(s.vertex, s.fragment, s.uniformes |> map(u => u.nombre)))
 )
 
 process subir
     on changed(Mallas), changed(Shaders), changed(Texturas), changed(Listo)
     read Mallas, Shaders, Texturas, Materiales, Listo
-    write Gpu, Ubicacion, Medidas
+    write Gpu, Medidas
+    update Ubicacion
 = {
     let es = errores(Mallas, Shaders, Materiales)
         + (if Listo { errores_texturas(Materiales, keys(Texturas)) } else { [] })
     if len(es) > 0 { print(join(es, "\n")) }
-    Gpu = gpu(Mallas, Shaders, Texturas)
-    Ubicacion = Index(indices_de(Mallas), indices_de(Shaders), indices_de(Texturas))
+    Ubicacion = Index(indices_de(Ubicacion.mallas, Mallas), indices_de(Ubicacion.shaders, Shaders), indices_de(Ubicacion.texturas, Texturas))
+    Gpu = gpu(Mallas, Shaders, Texturas, Ubicacion)
     Medidas = fold(keys(Mallas), [:], (m, k) => m with [k: limites(Mallas[k] else mesh.Malla())])
 }

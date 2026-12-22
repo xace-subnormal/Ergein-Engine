@@ -31,6 +31,7 @@ use "motor/graphics/recursos.duna"
 use "motor/graphics/cargar.duna"
 use "motor/graphics/render.duna"
 use "motor/ecs/ecs.duna"
+use "motor/ecs/dibujo.duna" as dibujo
 use "motor/datos/datos.duna"
 use "motor/datos/celdas.duna"
 use "motor/editor/gizmo.duna"
@@ -63,7 +64,7 @@ type Cambio { nombre: string, campo: string, valor: t.Vec3[float] }
 
 arena Visor {
     data Texto: string = ""                 // el archivo como se leyó por última vez
-    data Celda: datos.Celda = datos.Celda([:], "", ecs.Ambiente(t.Vec3(0.4, 1.0, -0.6), graphics.rgb(25, 30, 45), 1.0))
+    data Celda: datos.Celda = datos.Celda([:], "", ecs.Ambiente(t.Vec3(0.4, 1.0, -0.6), graphics.rgb(25, 30, 45), 1.0, g.despejado))
     data Aviso: string = ""
     data Vista: gizmo.Vista = gizmo.Vista(t.Vec3(4.0, 5.0, -10.0), -0.35, -0.4)
     data Pivote: t.Vec3[float] = v3.ZERO    // alrededor de qué gira el botón central
@@ -479,7 +480,8 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Texto, Celda, Av
 process dibujar
 on    changed(Frame)
 read  Frame, Time, Bases, Abierto, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion
-write Drawing
+write Drawing, Passes
+update render.Sombras, render.Con
 = {
     let nada: []g.Objeto = []
     let modo = if Mano.eje >= 0 { Mano.modo } else { Modo }
@@ -501,8 +503,15 @@ write Drawing
         }
     }
     let objetos_ = escena.referencias(celda, Bases) + escena.grilla() + choques + elegido + manijas
-    let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo)
-    Drawing = render.cuadro(e, pantalla.ancho / pantalla.alto, Time, render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos))
+    let armada = datos.armar(celda, Bases)
+    let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo, dibujo.luces(armada.transforms, armada.luces), Celda.entorno.clima)
+    let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas)
+    let nada_: []Pass = []
+    let c = render.cuadro(e, pantalla.ancho / pantalla.alto, Time, r, if render.Con == recursos.Ubicacion { render.Sombras } else { nada_ })
+    Passes = c.pases
+    Drawing = c.lienzo
+    render.Sombras = c.sombras
+    render.Con = recursos.Ubicacion
 }
 
 process escribir_hud
@@ -527,6 +536,7 @@ init {
     window("Visor", ancho, alto)
     load recursos.Recursos
     load cargar.Carga
+    load render.Memoria
     load objetos.Objetos
     load Visor
     start cargar.cargar_shaders

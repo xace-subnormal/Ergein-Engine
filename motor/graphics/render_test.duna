@@ -17,7 +17,7 @@ fn contexto() render.Contexto = {
     let ms = ["cubo": mesh.cubo()]
     let ts: [string: Texture] = [:]
     let mats = ["naranja": recursos.Material("prueba", ["color": [1.0, 0.5, 0.25]], [], false)]
-    render.Contexto(mats, ss, recursos.Index(recursos.indices_de(ms), recursos.indices_de(ss), recursos.indices_de(ts)), [:])
+    render.Contexto(mats, ss, recursos.Index(recursos.indices_de([:], ms), recursos.indices_de([:], ss), recursos.indices_de([:], ts)), [:], [:])
 }
 
 const cam: g.Camara = g.Camara(t.Vec3(0.0, 2.0, -6.0), m3.I, 1.0)
@@ -25,9 +25,11 @@ const cam: g.Camara = g.Camara(t.Vec3(0.0, 2.0, -6.0), m3.I, 1.0)
 fn objeto(material: string) g.Objeto =
 g.Objeto("cubo", material, t.Vec3(0.0, 0.0, 0.0), m3.I, t.Vec3(1.0, 1.0, 1.0))
 
-fn escena(os: []g.Objeto) g.Escena = g.Escena(cam, os, t.Vec3(0.0, 1.0, 0.0), i32(0))
+fn escena(os: []g.Objeto) g.Escena = g.Escena(cam, os, t.Vec3(0.0, 1.0, 0.0), i32(0), [], g.despejado)
 
-fn primer_trazo() Draw = render.cuadro(escena([objeto("naranja")]), 1.0, 0.0, contexto()).draws[0]
+fn dibujar(e: g.Escena, r: render.Contexto) []Draw = render.de_escena(e, render.cosas_de(e, r), 1.0, render.motor_de(e, 1.0, 0.0, r), r)
+
+fn primer_trazo() Draw = dibujar(escena([objeto("naranja")]), contexto())[0]
 
 // ------------------------------------------------ los valores del trazo
 
@@ -54,7 +56,7 @@ test "el color sale del material" {
 test "el orden lo pone el shader, no el motor" {
     let invertido = recursos.ShaderDef("", "", [recursos.Uniform("color", 3), recursos.Uniform("camara", 16)])
     let r = contexto() with { shaders: ["prueba": invertido] }
-    let d = render.cuadro(escena([objeto("naranja")]), 1.0, 0.0, r).draws[0]
+    let d = dibujar(escena([objeto("naranja")]), r)[0]
     assert(len(d.values) == 3 + 16)
     assert(d.values[0:3] == [1.0, 0.5, 0.25])
 }
@@ -68,8 +70,8 @@ test "el trazo apunta a la malla y al shader por su índice" {
 }
 
 test "un objeto con un material desconocido se salta" {
-    let c = render.cuadro(escena([objeto("naranja"), objeto("no_existe")]), 1.0, 0.0, contexto())
-    assert(len(c.draws) == 1)
+    let c = dibujar(escena([objeto("naranja"), objeto("no_existe")]), contexto())
+    assert(len(c) == 1)
 }
 
 // ------------------------------------------------ modelos, texturas y transparencia
@@ -86,17 +88,17 @@ fn con_modelo() render.Contexto = {
 
 test "un modelo se dibuja con un trazo por pieza" {
     let o = objeto("") with { malla: "silla" }
-    assert(len(render.cuadro(escena([o]), 1.0, 0.0, con_modelo()).draws) == 2)
+    assert(len(dibujar(escena([o]), con_modelo())) == 2)
 }
 
 test "una textura que no existe se ve como la de falta" {
-    assert(render.cuadro(escena([objeto("vidrio")]), 1.0, 0.0, con_modelo()).draws[0].textures == [1])
+    assert(dibujar(escena([objeto("vidrio")]), con_modelo())[0].textures == [1])
 }
 
 test "lo transparente va después de lo opaco, y lo más lejano primero" {
     let cerca = objeto("vidrio")
     let lejos = objeto("vidrio") with { pos: t.Vec3(0.0, 0.0, 9.0) }
-    let ds = render.cuadro(escena([cerca, lejos, objeto("naranja")]), 1.0, 0.0, con_modelo()).draws
+    let ds = dibujar(escena([cerca, lejos, objeto("naranja")]), con_modelo())
     let mezclas: []int = ds |> map(d => d.blend)
     assert(mezclas == [0, 1, 1])
     // la columna de la traslación en "modelo", el segundo uniforme

@@ -1,8 +1,15 @@
 use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
+use "../avmath/m3.duna"
 use "../avmath/m4.duna"
 use "types.duna" as g
 use "recursos.duna"
+use "luces.duna"
+use lists
+
+// Un cuadro se dibuja en tres tiempos: las sombras, solo si algo cambió; la escena, en la
+// textura motor/escena; y de ahí a la pantalla, con shaders/final.frag. Las copias de una
+// misma malla con el mismo material van en un solo trazo
 
 // Lo que el render necesita saber de los recursos cargados
 type Contexto {
@@ -10,9 +17,16 @@ type Contexto {
     shaders: [string: recursos.ShaderDef]
     ubicacion: recursos.Index
     modelos: [string: []recursos.Pieza]
+    medidas: [string: recursos.Limites]
 }
 
-private fn ceros(n: int) []f32 = range(n) |> map(i => f32(0.0))
+// Las sombras que ya están dibujadas, y con qué recursos
+arena Memoria {
+    data Sombras: []Pass = []
+    data Con: recursos.Index = recursos.Index([:], [:], [:])
+}
+
+type Cuadro { pases: []Pass, lienzo: Canvas, sombras: []Pass }
 
 private fn a_f32(xs: []float) []f32 = xs |> map(x => f32(x))
 
@@ -23,16 +37,9 @@ fn camara(c: g.Camara, aspecto: float) []f32 = m4.to_f32(m4.mul(
     m4.view(c.pos, c.rot.c0, c.rot.c1, c.rot.c2)
 ))
 
-fn uniformes_del_motor(e: g.Escena, aspecto: float, tiempo: float) [string: []f32] = [
-    "camara": camara(e.camara, aspecto),
-    "luz": vec3_f32(v3.normalize_or_zero(e.luz)),
-    "tiempo": [f32(tiempo)]
-]
-
 private fn valor(u: recursos.Uniform, motor: [string: []f32], mat: recursos.Material) []f32 = {
     motor[u.nombre] else a_f32(mat.valores[u.nombre] else [])
 }
-
 
 // Un modelo se dibuja pieza por pieza; lo demás es una sola
 fn partes(o: g.Objeto, modelos: [string: []recursos.Pieza]) []g.Objeto = if o.material != "" { [o] } else {
@@ -41,33 +48,160 @@ fn partes(o: g.Objeto, modelos: [string: []recursos.Pieza]) []g.Objeto = if o.ma
 
 private fn textura(ts: [string: int], nombre: string) int = ts[nombre] else (ts[recursos.falta] else 0)
 
-fn trazo(o: g.Objeto, motor0: [string: []f32], r: Contexto) !Draw = {
-    let mat = try r.materiales[o.material]
-    let def = try r.shaders[mat.shader]
-    let shader = try r.ubicacion.shaders[mat.shader]
-    let malla = try r.ubicacion.mallas[o.malla]
-    let motor = motor0 with ["modelo": m4.to_f32(m4.model(o.pos, o.rot, o.escala))]
+// ------------------------------------------------ trazos
+
+private fn matriz(o: g.Objeto) []f32 = m4.to_f32(m4.model(o.pos, o.rot, o.escala))
+
+private const por_copia: []int = [4, 4, 4, 4]
+
+// shader "": el del material. os: con la misma malla y el mismo material
+private fn trazo(os: []g.Objeto, shader: string, motor: [string: []f32], r: Contexto) ![]Draw = {
+    let mat = try r.materiales[os[0].material]
+    let nombre = if shader == "" { mat.shader } else { shader }
+    let def = try r.shaders[nombre]
+    let cual = try r.ubicacion.shaders[nombre]
+    let malla = try r.ubicacion.mallas[os[0].malla]
     let vacio: []f32 = []
-    Draw(
-        shader: shader,
-        mesh: malla,
-        textures: mat.texturas |> map(n => textura(r.ubicacion.texturas, n)),
-        values: def.uniformes |> fold(vacio, (acc, u) => acc + valor(u, motor, mat)),
-        blend: if mat.mezcla { 1 } else { 0 }
-    )
+    let luz = if lists.any(def.uniformes, u => u.nombre == "Luces") { recursos.texturas_sombra } else { [] }
+    let texturas = mat.texturas + luz |> map(n => textura(r.ubicacion.texturas, n))
+    let mezcla = if mat.mezcla { 1 } else { 0 }
+    // un shader con `uniform mat4 modelo` dibuja de a uno; los demás reciben las copias juntas
+    if lists.any(def.uniformes, u => u.nombre == "modelo") {
+        os |> map(o => {
+            let m = motor with ["modelo": matriz(o)]
+            Draw(shader: cual, mesh: malla, textures: texturas, blend: mezcla,
+                values: def.uniformes |> fold(vacio, (acc, u) => acc + valor(u, m, mat)))
+        })
+    } else {
+        [Draw(shader: cual, mesh: malla, textures: texturas, blend: mezcla,
+            values: def.uniformes |> fold(vacio, (acc, u) => acc + valor(u, motor, mat)),
+            instances: fold(os, vacio, (acc, o) => acc + matriz(o)), per_instance: por_copia)]
+    }
 }
 
-fn cuadro(e: g.Escena, aspecto: float, tiempo: float, r: Contexto) Canvas = {
-    let motor = uniformes_del_motor(e, aspecto, tiempo)
+private fn agrupados(os: []g.Objeto, shader: string, motor: [string: []f32], r: Contexto) []Draw = {
+    let nada: []Draw = []
+    fold(values(group_by(os, o => (o.malla, o.material))), nada, (ds, grupo) => ds + (trazo(grupo, shader, motor, r) else nada))
+}
+
+// ------------------------------------------------ qué se dibuja
+
+// Un objeto y la esfera que lo contiene
+type Cosa { o: g.Objeto, centro: t.Vec3[float], radio: float }
+
+private fn cosa(o: g.Objeto, medidas: [string: recursos.Limites]) Cosa = match medidas[o.malla] {
+    error(_) => Cosa(o, o.pos, 1000000.0)
+    ok(l) => {
+        let e = o.escala
+        let c = (l.lo + l.hi) / 2.0
+        let h = (l.hi - l.lo) / 2.0
+        Cosa(o, o.pos + m3.apply(o.rot, t.Vec3(c.x * e.x, c.y * e.y, c.z * e.z)), v3.length(t.Vec3(h.x * e.x, h.y * e.y, h.z * e.z)))
+    }
+}
+
+private fn cosas(e: g.Escena, r: Contexto) []Cosa = {
     let nada: []g.Objeto = []
-    let vacio: [](float, Draw) = []
-    let todos = fold(e.objetos, nada, (os, o) => os + partes(o, r.modelos))
-    let ds = fold(todos, vacio, (ds, o) => match trazo(o, motor, r) {
-        ok(d) => ds + [(v3.length(o.pos - e.camara.pos), d)]
-        error(_) => ds
+    fold(e.objetos, nada, (os, o) => os + partes(o, r.modelos)) |> map(o => cosa(o, r.medidas))
+}
+
+private fn material_de(c: Cosa, r: Contexto) recursos.Material = r.materiales[c.o.material] else recursos.Material()
+
+private fn uniformes_del_motor(e: g.Escena, aspecto: float, tiempo: float, cajas: []luces.Caja, ls: []g.Luz) [string: []f32] = {
+    let o = luces.ojo(e.camara, aspecto)
+    let m = e.camara.rot
+    [
+        "camara": camara(e.camara, aspecto),
+        "luz": vec3_f32(v3.normalize_or_zero(e.luz)),
+        "tiempo": [f32(tiempo)],
+        "Luces": luces.bloque(e, o, tiempo, ls, cajas),
+        "lente": [f32(o.kx), f32(o.ky), f32(0.0), f32(0.0)],
+        "mirada": m4.to_f32(m4.from_m3(m, v3.ZERO)),
+        "exposicion": [f32(e.clima.exposicion)],
+        "adaptar": [f32(e.clima.adaptar)]
+    ]
+}
+
+// Lo que se ve de la escena, sin el gizmo: primero lo opaco, y después lo transparente,
+// de lo más lejano a lo más cercano
+fn de_escena(e: g.Escena, cs: []Cosa, aspecto: float, motor: [string: []f32], r: Contexto) []Draw = {
+    let o = luces.ojo(e.camara, aspecto)
+    let vistas = cs |> filter(c => luces.se_ve(o, c.centro, c.radio) and material_de(c, r).shader != recursos.encima)
+    let opacas = vistas |> filter(c => not material_de(c, r).mezcla) |> map(c => c.o)
+    let otras = sort_desc(vistas |> filter(c => material_de(c, r).mezcla), c => v3.length(c.centro - e.camara.pos))
+    let nada: []Draw = []
+    agrupados(opacas, "", motor, r) + fold(otras, nada, (ds, c) => ds + (trazo([c.o], "", motor, r) else nada))
+}
+
+fn cosas_de(e: g.Escena, r: Contexto) []Cosa = cosas(e, r)
+
+fn motor_de(e: g.Escena, aspecto: float, tiempo: float, r: Contexto) [string: []f32] =
+    uniformes_del_motor(e, aspecto, tiempo, luces.cajas_sol(e), luces.a_la_vista(luces.ojo(e.camara, aspecto), e.luces))
+
+// ------------------------------------------------ sombras
+
+private fn sombra(matriz: t.Mat4[float], casilla: []f32, os: []g.Objeto, r: Contexto) []Draw =
+    agrupados(os, "sombra", ["desde_luz": m4.to_f32(matriz), "casilla": casilla], r)
+        |> map(d => d with { textures: d.textures[:min(len(d.textures), 1)] })
+
+// Todas las sombras de la escena; cuáles hay que dibujar lo dice cambiadas
+private fn sombras(e: g.Escena, cs: []Cosa, cajas: []luces.Caja, ls: []g.Luz, r: Contexto) []Pass = {
+    let tapan = cs |> filter(c => {
+        let m = material_de(c, r)
+        m.shader == recursos.superficie and not m.mezcla
     })
-    // lo transparente va al final, de lo más lejano a lo más cercano
-    let opacos = ds |> filter(d => d.1.blend == 0) |> map(d => d.1)
-    let otros = ds |> filter(d => d.1.blend != 0)
-    Canvas(e.fondo, opacos + (sort_desc(otros, d => d.0) |> map(d => d.1)))
+    let blanco = i32(0xffffff)
+    let cero = f32(0.0)
+    let nada: []Pass = []
+    let del_sol = if v3.length(e.clima.sol) <= 0.0 { nada } else {
+        range(2) |> map(k => Pass(textura(r.ubicacion.texturas, recursos.texturas_sombra[k]), blanco,
+            sombra(cajas[k].matriz, [cero, cero, cero, cero], tapan |> filter(c => luces.en_caja(cajas[k], c.centro, c.radio)) |> map(c => c.o), r)))
+    }
+    let focos = luces.con_sombra(ls)
+    let vacio: []Draw = []
+    let de_focos = if len(focos) == 0 { nada } else {
+        [Pass(textura(r.ubicacion.texturas, recursos.texturas_sombra[2]), blanco, fold(range(len(focos)), vacio, (ds, k) => {
+            let l = ls[focos[k]]
+            // la casilla k: columna k % 2 y fila k / 2, contando desde arriba
+            let donde = [f32(float(k % 2) - 0.5), f32(0.5 - float(k / 2)), f32(l.alcance), cero]
+            ds + sombra(luces.matriz_foco(l), donde, tapan |> filter(c => v3.length(c.centro - l.pos) < c.radio + l.alcance) |> map(c => c.o), r)
+        }))]
+    }
+    del_sol + de_focos
+}
+
+// ------------------------------------------------ el cuadro
+
+private fn plano(shader: string, texturas: []int, motor: [string: []f32], r: Contexto) []Draw = {
+    let vacio: []f32 = []
+    match r.shaders[shader] {
+        error(_) => []
+        ok(def) => [Draw(shader: r.ubicacion.shaders[shader] else 0, mesh: r.ubicacion.mallas[recursos.pantalla] else 0, textures: texturas,
+            values: def.uniformes |> fold(vacio, (acc, u) => acc + (motor[u.nombre] else [])))]
+    }
+}
+
+// antes: las sombras que ya están dibujadas con estos mismos recursos
+fn cuadro(e: g.Escena, aspecto: float, tiempo: float, r: Contexto, antes: []Pass) Cuadro = {
+    // recién al subirse los recursos hay dónde dibujar
+    if contains(r.ubicacion.texturas, recursos.escena) { completo(e, aspecto, tiempo, r, antes) } else { Cuadro([], Canvas(e.fondo, []), []) }
+}
+
+private fn completo(e: g.Escena, aspecto: float, tiempo: float, r: Contexto, antes: []Pass) Cuadro = {
+    let o = luces.ojo(e.camara, aspecto)
+    let cs = cosas(e, r)
+    let cajas = luces.cajas_sol(e)
+    let ls = luces.a_la_vista(o, e.luces)
+    let motor = uniformes_del_motor(e, aspecto, tiempo, cajas, ls)
+    let ss = sombras(e, cs, cajas, ls, r)
+    let nuevas = ss |> filter(s => not lists.has(antes, s))
+    let escena = textura(r.ubicacion.texturas, recursos.escena)
+    let gizmo = cs |> filter(c => material_de(c, r).shader == recursos.encima) |> map(c => c.o)
+    // el cielo va después de lo opaco: solo se calcula donde se ve
+    let ds = de_escena(e, cs, aspecto, motor, r)
+    let opacos = ds |> filter(d => d.blend == 0)
+    let otros = ds |> filter(d => d.blend != 0)
+    Cuadro(
+        nuevas + [Pass(escena, i32(0), opacos + plano("cielo", [], motor, r) + otros)],
+        Canvas(i32(0), plano("final", [escena], motor, r) + agrupados(gizmo, "", motor, r)),
+        ss)
 }

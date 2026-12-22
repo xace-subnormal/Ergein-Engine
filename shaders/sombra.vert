@@ -1,0 +1,22 @@
+// sombra.vert: la escena vista desde una luz; guarda a qué distancia está lo más cercano
+layout(location = 0) in vec3 pos;
+layout(location = 2) in vec2 uv;
+layout(location = 8) in vec4 m0;
+layout(location = 9) in vec4 m1;
+layout(location = 10) in vec4 m2;
+layout(location = 11) in vec4 m3;
+uniform mat4 desde_luz;
+uniform vec4 casilla;       // qué parte de la textura le toca: escala y corrimiento; z: el alcance, o 0 si es el sol
+uniform vec2 repetir;
+out vec2 coord;
+out float distancia;
+out vec3 adentro;
+
+void main() {
+    vec4 q = desde_luz * mat4(m0, m1, m2, m3) * vec4(pos, 1.0);
+    coord = uv * repetir;
+    distancia = casilla.z > 0.0 ? q.w / casilla.z : q.z * 0.5 + 0.5;
+    adentro = vec3(q.xy, casilla.z > 0.0 ? q.w : 0.0);
+    float k = casilla.z > 0.0 ? 0.5 : 1.0;
+    gl_Position = vec4(q.xy * k + casilla.xy * q.w, q.zw);
+}

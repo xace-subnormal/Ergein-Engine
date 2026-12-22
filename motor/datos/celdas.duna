@@ -2,6 +2,7 @@ use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "../avmath/q.duna"
 use "../ecs/ecs.duna"
+use "../graphics/types.duna" as g
 use "datos.duna"
 use graphics
 use json
@@ -37,6 +38,22 @@ fn a_grados(r: t.Quat[float]) t.Vec3[float] = {
     redondear(t.Vec3(math.degrees(x), math.degrees(y), math.degrees(z)))
 }
 
+// La luz del lugar; lo que falta queda como en g.despejado. sol, ambiente y suelo son cuánta
+// luz de cada color, y pueden pasar de 1
+private const de_clima: []string = ["luz", "fondo", "sol", "ambiente", "suelo", "niebla", "altura_niebla", "exposicion", "adaptar"]
+
+private fn num_o(j: json.Json, clave: string, otro: float) !float = if json.has(j, clave) { json.get_num(j, clave) } else { otro }
+
+private fn clima(j: json.Json) !g.Clima = {
+    let d = g.despejado
+    let raros = json.keys(j) |> filter(k => not lists.has(de_clima, k))
+    if len(raros) > 0 { error("entorno: no existe {raros[0]}; puede llevar " + join(de_clima, ", ")) } else {
+        g.Clima(try vec_o(j, "sol", d.sol), try vec_o(j, "ambiente", d.ambiente), try vec_o(j, "suelo", d.suelo),
+            try num_o(j, "niebla", d.niebla), try num_o(j, "altura_niebla", d.altura_niebla),
+            try num_o(j, "exposicion", d.exposicion), try num_o(j, "adaptar", d.adaptar))
+    }
+}
+
 private const campos: []string = ["base", "pos", "giro", "escala"]
 
 private fn leer_ref(j: json.Json) !datos.Referencia = {
@@ -54,6 +71,7 @@ fn leer(texto: string, aspecto: float) !datos.Celda = {
     let entorno = try json.get(j, "entorno")
     let luz = try vec(entorno, "luz")
     let f = try vec(entorno, "fondo")
+    let cl = try clima(entorno)
     let camara = try json.get_str(j, "camara")
     let rs = try json.get(j, "refs")
     let nada: json.Json = json.Null
@@ -63,7 +81,7 @@ fn leer(texto: string, aspecto: float) !datos.Celda = {
     if len(es) > 0 { error(join(es, "\n")) } else {
         let refs: [string: datos.Referencia] = fold(json.keys(rs), [:], (m, k) =>
             m with [k: leer_ref(json.get(rs, k) else nada) else datos.Referencia()])
-        datos.Celda(refs, camara, ecs.Ambiente(luz, graphics.rgb(int(f.x), int(f.y), int(f.z)), aspecto))
+        datos.Celda(refs, camara, ecs.Ambiente(luz, graphics.rgb(int(f.x), int(f.y), int(f.z)), aspecto, cl))
     }
 }
 

@@ -1,0 +1,166 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/m4.duna"
+use "types.duna" as g
+
+// Prepara la iluminación de un cuadro para shaders/luz.glsl. La pantalla se parte en zonas y
+// la distancia en franjas; de cada una se anota qué luces la tocan, y un píxel solo mira las
+// que están en su zona y en su franja. Así cuesta casi lo mismo tener 5 luces que 40 repartidas
+
+const max_luces: int = 48               // a la vista a la vez; si hay más, quedan las más cercanas
+const por_mascara: int = 24             // un f32 guarda exactos los enteros de 24 bits
+const zonas_x: int = 16
+const zonas_y: int = 9
+const franjas: int = 32
+const max_focos: int = 4                // los que dan sombra a la vez
+
+// Hasta dónde llegan las sombras del sol: finas cerca de la cámara y gruesas más lejos
+const radio_cerca: float = 9.0
+const radio_lejos: float = 40.0
+const fondo_sol: float = 90.0
+
+// Lo que ve la cámara: kx y ky, cuánto se abre a lo ancho y a lo alto
+type Ojo { pos: t.Vec3[float], ejes: t.Mat3[float], kx: float, ky: float }
+
+fn ojo(c: g.Camara, aspecto: float) Ojo = {
+    let k = tan(c.fov_y / 2.0)
+    Ojo(c.pos, c.rot, k * aspecto, k)
+}
+
+private const cerca: float = 0.05
+
+// La parte de la pantalla que puede ocupar una esfera, de -1 a 1, y entre qué distancias está
+type Parte { x0: float, x1: float, y0: float, y1: float, z0: float, z1: float }
+
+fn parte(o: Ojo, centro: t.Vec3[float], r: float) !Parte = {
+    let d = centro - o.pos
+    let x = v3.dot(d, o.ejes.c0)
+    let y = v3.dot(d, o.ejes.c1)
+    let z = v3.dot(d, o.ejes.c2)
+    let z0 = z - r
+    let z1 = z + r
+    if z1 < cerca { error("está detrás") } else if z0 < cerca { Parte(-1.0, 1.0, -1.0, 1.0, 0.0, z1) } else {
+        let p = Parte(
+            min((x - r) / z0, (x - r) / z1) / o.kx, max((x + r) / z0, (x + r) / z1) / o.kx,
+            min((y - r) / z0, (y - r) / z1) / o.ky, max((y + r) / z0, (y + r) / z1) / o.ky, z0, z1)
+        if p.x1 < -1.0 or p.x0 > 1.0 or p.y1 < -1.0 or p.y0 > 1.0 { error("queda afuera") } else { p }
+    }
+}
+
+fn se_ve(o: Ojo, centro: t.Vec3[float], r: float) bool = match parte(o, centro, r) { ok(_) => true, error(_) => false }
+
+// Las luces que alcanzan algo a la vista, de la más cercana a la más lejana
+fn a_la_vista(o: Ojo, ls: []g.Luz) []g.Luz = {
+    let vistas = ls |> filter(l => l.alcance > 0.0 and se_ve(o, l.pos, l.alcance))
+    let orden = sort_by(vistas, l => v3.length(l.pos - o.pos) - l.alcance)
+    orden[:min(len(orden), max_luces)]
+}
+
+// En qué franja cae una distancia; igual que en superficie.frag
+fn franja(z: float) int = min(max(int(log(max(z, 0.01) * 2.0) / log(2.0) * 4.0) + 1, 0), franjas - 1)
+
+private fn casilla(x: float, n: int) int = min(max(int(floor((x * 0.5 + 0.5) * float(n))), 0), n - 1)
+
+private fn mascara(ps: []Parte, grupo: int, toca: fn(Parte) bool) f32 = {
+    let desde = grupo * por_mascara
+    f32(float(fold(range(max(min(len(ps) - desde, por_mascara), 0)), 0, (m, i) => if toca(ps[desde + i]) { m + shl(1, i) } else { m })))
+}
+
+fn mascaras_zonas(ps: []Parte) []f32 = range(zonas_x * zonas_y * 2) |> map(k => {
+    let x = k / 2 % zonas_x
+    let y = k / 2 / zonas_x
+    mascara(ps, k % 2, p => casilla(p.x0, zonas_x) <= x and x <= casilla(p.x1, zonas_x) and casilla(p.y0, zonas_y) <= y and y <= casilla(p.y1, zonas_y))
+})
+
+fn mascaras_franjas(ps: []Parte) []f32 = range(franjas * 2) |> map(k =>
+    mascara(ps, k % 2, p => franja(p.z0) <= k / 2 and k / 2 <= franja(p.z1)))
+
+// ------------------------------------------------ sombras
+
+// Unos ejes con z hacia d
+fn mirando(d: t.Vec3[float]) t.Mat3[float] = {
+    let z = v3.normalize_or_zero(d)
+    let x = v3.normalize_or_zero(v3.cross(if abs(z.y) > 0.99 { v3.K } else { v3.J }, z))
+    t.Mat3(x, v3.cross(z, x), z)
+}
+
+// Una caja de luz del sol: centro, ejes, medio ancho y matriz
+type Caja { centro: t.Vec3[float], ejes: t.Mat3[float], radio: float, matriz: t.Mat4[float] }
+
+// El centro avanza a saltos: así las sombras no tiemblan al moverse, y mientras la cámara
+// no se aleje mucho no hay que volver a dibujarlas
+fn caja_sol(sol: t.Vec3[float], centro: t.Vec3[float], radio: float) Caja = {
+    let e = mirando(-sol)
+    let paso = radio / 8.0
+    let a = round(v3.dot(centro, e.c0) / paso) * paso
+    let b = round(v3.dot(centro, e.c1) / paso) * paso
+    let c = round(v3.dot(centro, e.c2) / paso) * paso
+    let fijo = e.c0 * a + e.c1 * b + e.c2 * c
+    let achicar = m4.from_m3(m3.scaling(t.Vec3(1.0 / radio, 1.0 / radio, 1.0 / fondo_sol)), v3.ZERO)
+    Caja(fijo, e, radio, m4.mul(achicar, m4.view(fijo, e.c0, e.c1, e.c2)))
+}
+
+fn en_caja(c: Caja, centro: t.Vec3[float], r: float) bool = {
+    let d = centro - c.centro
+    abs(v3.dot(d, c.ejes.c0)) < c.radio + r and abs(v3.dot(d, c.ejes.c1)) < c.radio + r and abs(v3.dot(d, c.ejes.c2)) < fondo_sol + r
+}
+
+fn cajas_sol(e: g.Escena) []Caja = {
+    let adelante = e.camara.rot.c2
+    let sol = v3.normalize_or_zero(e.luz)
+    [caja_sol(sol, e.camara.pos + adelante * (radio_cerca * 0.75), radio_cerca),
+        caja_sol(sol, e.camara.pos + adelante * (radio_lejos * 0.75), radio_lejos)]
+}
+
+fn matriz_foco(l: g.Luz) t.Mat4[float] = {
+    let e = mirando(l.dir)
+    let c = max(l.cos_ext, 0.1)
+    m4.mul(m4.perspective(2.0 * atan2(sqrt(1.0 - c * c), c), 1.0, 0.05, l.alcance), m4.view(l.pos, e.c0, e.c1, e.c2))
+}
+
+fn es_foco(l: g.Luz) bool = l.cos_ext > -1.5
+
+// Qué luces de la lista dan sombra: sus posiciones
+fn con_sombra(ls: []g.Luz) []int = {
+    let ks = range(len(ls)) |> filter(i => ls[i].sombra and es_foco(ls[i]))
+    let todos: []int = ks
+    todos[:min(len(todos), max_focos)]
+}
+
+// ------------------------------------------------ el bloque
+
+private fn v4_de(v: t.Vec3[float], w: float) []f32 = [f32(v.x), f32(v.y), f32(v.z), f32(w)]
+
+private fn relleno(n: int) []f32 = range(n) |> map(i => f32(0.0))
+
+// Un color como se ve en la pantalla (0xRRGGBB) a cantidad de luz
+fn de_pantalla(c: i32) t.Vec3[float] = {
+    let k = range(3) |> map(i => pow(float(band(shr(int(c), 16 - i * 8), 255)) / 255.0, 2.2))
+    let v: []float = k
+    t.Vec3(v[0], v[1], v[2])
+}
+
+// Los valores de `uniform Luces`, en su orden. ls: a_la_vista
+fn bloque(e: g.Escena, o: Ojo, tiempo: float, ls: []g.Luz, cajas: []Caja) []f32 = {
+    let sol = v3.normalize_or_zero(e.luz)
+    let c = e.clima
+    let focos = con_sombra(ls)
+    let ps = ls |> map(l => parte(o, l.pos, l.alcance) else Parte(1.0, -1.0, 1.0, -1.0, 0.0, 0.0))
+    let nada: []f32 = []
+    let de_luces = fold(range(len(ls)), nada, (acc, i) => {
+        let l = ls[i]
+        let cual = fold(range(len(focos)), 0, (r, k) => if focos[k] == i { k + 1 } else { r })
+        acc + v4_de(l.pos, l.alcance) + v4_de(l.color, l.cos_int) + v4_de(v3.normalize_or_zero(l.dir), l.cos_ext + 4.0 * float(cual))
+    })
+    let de_focos = fold(focos, nada, (acc, i) => acc + m4.to_f32(matriz_foco(ls[i])))
+    v4_de(o.pos, tiempo) + v4_de(o.ejes.c2, 0.0)
+        + v4_de(sol, if v3.length(c.sol) > 0.0 { 1.0 } else { 0.0 }) + v4_de(c.sol, c.niebla)
+        + v4_de(c.ambiente, c.altura_niebla) + v4_de(c.suelo, 0.0) + v4_de(de_pantalla(e.fondo), 0.0)
+        + m4.to_f32(cajas[0].matriz) + m4.to_f32(cajas[1].matriz)
+        + de_focos + relleno((max_focos - len(focos)) * 16)
+        + de_luces + relleno((max_luces - len(ls)) * 12)
+        + mascaras_zonas(ps) + mascaras_franjas(ps)
+}
+
+const largo_bloque: int = 263 * 4

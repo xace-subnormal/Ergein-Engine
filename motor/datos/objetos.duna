@@ -2,6 +2,7 @@ use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "../ecs/ecs.duna"
 use "../fisica/fisica.duna"
+use "../graphics/types.duna" as g
 use "datos.duna"
 use "celdas.duna"
 use json
@@ -26,6 +27,9 @@ const carpeta: string = "datos/objetos"
 const del_motor: [string: [string: float]] = [
     "camara": ["fov": 70.0],
     "fisica": ["masa": 1.0, "rebote": 0.0, "sin_giro": 0.0],
+    // angulo: 0 alumbra para todos lados; otro, un foco hacia el frente del objeto, de tantos
+    // grados de lado a lado. baja: grados que se inclina. alto: metros sobre el origen
+    "luz": ["rojo": 1.0, "verde": 0.8, "azul": 0.55, "fuerza": 5.0, "alcance": 8.0, "angulo": 0.0, "baja": 0.0, "alto": 0.0, "sombra": 1.0],
 ]
 
 arena Objetos {
@@ -105,7 +109,21 @@ private fn sistema(nombre: string, j: json.Json, conocidos: [string: [string: fl
     if nombre == "camara" { datos.Ojo(math.radians(v["fov"] else 70.0)) }
     else if nombre == "fisica" {
         datos.Movil(fisica.cuerpo(v["masa"] else 1.0) with { rebote: v["rebote"] else 0.0, sin_giro: (v["sin_giro"] else 0.0) != 0.0 })
-    } else { datos.Sistema(nombre, ecs.Valores(v)) }
+    } else if nombre == "luz" { datos.Luz(luz(v)) } else { datos.Sistema(nombre, ecs.Valores(v)) }
+}
+
+private fn luz(v: [string: float]) g.Luz = {
+    let angulo = min(v["angulo"] else 0.0, 160.0)
+    let baja = math.radians(v["baja"] else 0.0)
+    let foco = angulo > 0.0
+    g.Luz(
+        pos: t.Vec3(0.0, v["alto"] else 0.0, 0.0),
+        dir: t.Vec3(0.0, -sin(baja), cos(baja)),
+        color: t.Vec3(v["rojo"] else 0.0, v["verde"] else 0.0, v["azul"] else 0.0) * (v["fuerza"] else 0.0),
+        alcance: v["alcance"] else 0.0,
+        cos_int: if foco { cos(math.radians(angulo * 0.35)) } else { 2.0 },
+        cos_ext: if foco { cos(math.radians(angulo * 0.5)) } else { -2.0 },
+        sombra: (v["sombra"] else 0.0) != 0.0)
 }
 
 fn leer(texto: string, conocidos: [string: [string: float]]) !datos.Base = {
@@ -137,6 +155,7 @@ fn con_choque(b: datos.Base, c: fisica.Colisionador) datos.Base = datos.Base(sin
 fn sistemas_de(b: datos.Base) []string = b.partes |> map(p => match p {
     Ojo(_) => "camara"
     Movil(_) => "fisica"
+    Luz(_) => "luz"
     Sistema(nombre, _) => nombre
     else => ""
 }) |> filter(s => s != "")

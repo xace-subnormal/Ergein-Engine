@@ -11,4 +11,32 @@ type Objeto {
     escala: t.Vec3[float]
 }
 
-type Escena { camara: Camara, objetos: []Objeto, luz: t.Vec3[float], fondo: i32 }
+// Una lámpara (cos_ext: -2, alumbra para todos lados) o un foco, que alumbra hacia dir en un
+// cono: pleno hasta cos_int y nada desde cos_ext, los cosenos del ángulo con dir.
+// color: cuánta luz de cada color; con 1, algo blanco a 1 m se ve blanco
+type Luz {
+    pos: t.Vec3[float]
+    dir: t.Vec3[float]
+    color: t.Vec3[float]
+    alcance: float
+    cos_int: float
+    cos_ext: float
+    sombra: bool            // solo los focos
+}
+
+// La luz de un lugar. sol, ambiente (del cielo) y suelo (lo que rebota): cuánta luz de cada
+// color. niebla: cuánto tapa cada metro; altura_niebla: a cuántos metros baja a un tercio.
+// adaptar: cuánto se acostumbra el ojo a la luz que hay, de 0 a 1
+type Clima {
+    sol: t.Vec3[float]
+    ambiente: t.Vec3[float]
+    suelo: t.Vec3[float]
+    niebla: float
+    altura_niebla: float
+    exposicion: float
+    adaptar: float
+}
+
+const despejado: Clima = Clima(t.Vec3(1.7, 1.6, 1.45), t.Vec3(0.24, 0.29, 0.37), t.Vec3(0.1, 0.095, 0.09), 0.0, 10.0, 1.0, 0.3)
+
+type Escena { camara: Camara, objetos: []Objeto, luz: t.Vec3[float], fondo: i32, luces: []Luz, clima: Clima }

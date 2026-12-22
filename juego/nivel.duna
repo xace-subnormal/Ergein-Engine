@@ -22,7 +22,7 @@ process cargar_nivel
 on     when(recursos.Listo and objetos.Leidos)
 read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Modelos, Args
 update recursos.Materiales
-write  ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+write  ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
 = {
     let es = objetos.Errores + datos.errores_bases(objetos.Bases, keys(recursos.Mallas), keys(materiales.todos), keys(recursos.Modelos))
     if len(es) > 0 { error(join(es, "\n")) }
@@ -33,6 +33,7 @@ write  ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.CamaraActiva, ecs.Entorno,
     ecs.Visibles = i.visibles
     ecs.Camaras = i.camaras
     ecs.Miembros = i.miembros
+    ecs.Luces = i.luces
     ecs.CamaraActiva = i.camara
     ecs.Entorno = celda.entorno
     fisica.Colisionadores = i.colisionadores

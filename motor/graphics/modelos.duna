@@ -1,3 +1,4 @@
+use "../avmath/types.duna" as t
 use "recursos.duna"
 use "mesh.duna"
 use "gltf.duna"
@@ -35,24 +36,30 @@ fn imagen(b: []u8, suave: bool) !Texture = {
     }
 }
 
-private fn material(nombre: string, m: gltf.Material) recursos.Material = recursos.Material(
-    "modelo",
-    [
-        "color": [m.color.x, m.color.y, m.color.z, m.color.w],
-        "emision": [m.emision.x, m.emision.y, m.emision.z],
-        "corte": [m.corte],
-        "parejo": [if m.parejo { 1.0 } else { 0.0 }],
-        "repetir": [1.0, 1.0],
-    ],
-    [m.textura, m.brillo] |> map(i => if i < 0 { recursos.blanco } else { "{nombre}/{i}" }),
-    m.mezcla)
+private fn material(nombre: string, m: gltf.Material) recursos.Material = {
+    let base = recursos.liso(t.Vec3(m.color.x, m.color.y, m.color.z), m.rugosidad, m.metal)
+    base with {
+        valores: base.valores with [
+            "color": [m.color.x, m.color.y, m.color.z, m.color.w],
+            "emision": [m.emision.x, m.emision.y, m.emision.z],
+            "corte": [m.corte],
+            "parejo": [if m.parejo { 1.0 } else { 0.0 }],
+            "relieve": [if m.relieve < 0 { 0.0 } else { m.hondura }],
+            "oclusion": [if m.con_oclusion { 1.0 } else { 0.0 }],
+        ]
+        texturas: range(4) |> map(k => {
+            let i = [m.textura, m.brillo, m.relieve, m.orm][k]
+            if i < 0 { base.texturas[k] } else { "{nombre}/{i}" }
+        })
+        mezcla: m.mezcla
+    }
+}
 
 private fn uno(a: Archivo) !Cargado = {
     let m = try gltf.leer(a.bytes, a.otros)
     let n = a.nombre
     let mats = m.piezas |> map(p => m.materiales[p.material])
-    // las de relieve, brillo metálico, etc. no se usan: no vale la pena abrirlas
-    let usadas = unique(fold(mats, [], (acc, x) => acc + ([x.textura, x.brillo] |> filter(i => i >= 0))))
+    let usadas = unique(fold(mats, [], (acc, x) => acc + ([x.textura, x.brillo, x.relieve, x.orm] |> filter(i => i >= 0))))
     if (usadas |> filter(i => i >= len(m.texturas)) |> count) > 0 { error("un material usa una textura que no existe") } else {
         let texs = usadas |> map(i => match imagen(m.texturas[i].bytes, m.texturas[i].suave) {
             ok(x) => ("{n}/{i}", x)

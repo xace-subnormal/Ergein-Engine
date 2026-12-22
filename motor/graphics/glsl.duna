@@ -18,8 +18,16 @@ fn uniformar(linea: string) recursos.Uniform = {
     if len(partes) < 3 {recursos.Uniform("", 0)} else { recursos.Uniform(partes[2], tamano(partes[1]))}
 }
 
+// Un bloque entero cuenta como un uniforme; su largo lo sabe quien lo llena
+private fn sin_layout(linea: string) string =
+    if starts_with(linea, "layout(std140) uniform ") { "uniform vec4 " + trim(replace(linea[23:], "{{", "")) } else { linea }
+
+// Cambia cada línea `#incluir archivo` por el archivo
+fn incluir(fuente: string, archivos: [string: string]) string = join(lines(fuente) |> map(l =>
+    if starts_with(l, "#incluir ") { archivos[trim(l[9:])] else l } else { l }), "\n") + "\n"
+
 fn uniformados(fuente: string) []recursos.Uniform = lines(fuente)
-    |> map(l => trim(l))
+    |> map(l => sin_layout(trim(l)))
     |> filter(l => starts_with(l, "uniform "))
     |> map(l => uniformar(l))
     |> filter(u => u.tamaño > 0)
