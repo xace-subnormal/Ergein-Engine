@@ -1,5 +1,6 @@
 use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
+use "../ecs/ecs.duna"
 use "../avmath/q.duna"
 use "datos.duna"
 use "celdas.duna"
@@ -91,4 +92,17 @@ test "cambiar la hora no toca lo demás" {
     let texto = celdas.cambiar_hora(con_entorno(`{"hora": 8, "niebla": 0.5}`), 18.504) else ""
     let c = celdas.leer(texto, 1.0) else datos.Celda()
     assert(c.entorno.hora == 18.5 and c.entorno.clima.niebla == 0.5)
+}
+
+test "poner una referencia y quitarla deja el archivo como estaba" {
+    let antes = try celdas.cambiar(con_ref(buena), "a", "pos", v3.ONE)
+    let r = datos.Referencia("arbol", ecs.Transform(t.Vec3(1.0, 2.0, 3.0), celdas.de_grados(v3.J * 30.0), v3.ONE))
+    let con = try celdas.poner(antes, "nuevo", celdas.como_texto(r))
+    let leida = try (try celdas.leer(con, 1.0)).refs["nuevo"]
+    assert(leida.base == "arbol" and v3.length(leida.lugar.pos - r.lugar.pos) < 0.001)
+    assert(contains(celdas.como_texto(r), "giro") and not contains(celdas.como_texto(r), "escala"))
+    assert(try celdas.quitar(con, "nuevo") == antes)
+    // y al revés, con lo que decía el archivo
+    let texto = try celdas.texto_de(antes, "a")
+    assert(try celdas.poner(try celdas.quitar(antes, "a"), "a", texto) == antes)
 }

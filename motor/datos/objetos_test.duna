@@ -48,18 +48,18 @@ test "guardar el choque y leerlo da lo mismo, y no toca lo demás" {
     let formas = [fisica.Caja(t.Vec3(0.5, 0.25, 1.0)), fisica.Esfera(0.75), fisica.Capsula(0.25, 0.5)]
     let vueltas = formas |> map(f => {
         let c = fisica.sensor(f) with { centro: t.Vec3(0.0, 1.5, 0.0) }
-        let r = try objetos.leer(try objetos.cambiar_choque(barril, objetos.con_choques(b, [c])), conocidos)
+        let r = try objetos.leer(try objetos.cambiar_choque(barril, objetos.con_choques(b, [c]), false), conocidos)
         objetos.choques_de(r) == [c] and objetos.sistemas_de(r) == ["fisica", "gira"]
     })
     assert(vueltas == [true, true, true])
-    let sin = try objetos.leer(try objetos.cambiar_choque(barril, objetos.con_choques(b, [])), conocidos)
+    let sin = try objetos.leer(try objetos.cambiar_choque(barril, objetos.con_choques(b, []), false), conocidos)
     assert(len(sin.partes) == 3)
 }
 
 test "varias formas se leen, se guardan una por línea y quedan en la entidad" {
     let b = try objetos.leer(barril, conocidos)
     let cs = [fisica.solido(fisica.Caja(t.Vec3(1.0, 0.25, 1.0))), fisica.sensor(fisica.Esfera(2.0)) with { centro: v3.J }]
-    let texto = try objetos.cambiar_choque(barril, objetos.con_choques(b, cs))
+    let texto = try objetos.cambiar_choque(barril, objetos.con_choques(b, cs), false)
     let r = try objetos.leer(texto, conocidos)
     assert(objetos.choques_de(r) == cs)
     assert((lines(texto) |> filter(l => contains(l, "forma")) |> count) == 2)
@@ -72,7 +72,6 @@ test "varias formas se leen, se guardan una por línea y quedan en la entidad" {
 
 test "el error dice cuál de las formas está mal" {
     assert(starts_with(falla(`{"choque": [{"forma": "esfera", "radio": 1}, {"forma": "cono"}]}`), "forma 2: "))
-    assert(contains(falla(`{"choque": []}`), "vacía"))
 }
 
 test "una forma inclinada se guarda en grados" {
@@ -80,8 +79,39 @@ test "una forma inclinada se guarda en grados" {
     let b = try objetos.leer(texto, conocidos)
     let punta = q.rotate(objetos.choques_de(b)[0].giro, v3.I)
     assert(abs(punta.y - 0.5) < 0.000001)
-    let otra = try objetos.cambiar_choque(texto, b)
+    let otra = try objetos.cambiar_choque(texto, b, false)
     assert(contains(otra, `"giro":[0.0,0.0,30.0]`))
     // sin inclinación no se escribe
-    assert(not contains(try objetos.cambiar_choque(barril, try objetos.leer(barril, conocidos)), "giro"))
+    assert(not contains(try objetos.cambiar_choque(barril, try objetos.leer(barril, conocidos), false), "giro"))
+}
+
+fn descrito() datos.Base = datos.Base([datos.Modelo("barril"), datos.Solido(fisica.solido(fisica.Esfera(1.0))),
+    datos.sistema("fisica", ["masa": 3.0]), datos.sistema("gira", [:])])
+
+test "describirlo con código o en un archivo da lo mismo" {
+    let texto = `{"aspecto": {"modelo": "barril"}, "choque": {"forma": "esfera", "radio": 1}, "sistemas": {"fisica": {"masa": 3}, "gira": {}}}`
+    assert(try objetos.completar(descrito(), conocidos) == try objetos.leer(texto, conocidos))
+}
+
+test "el archivo manda en lo que dice, y lo demás queda como en el código" {
+    let sin: [string: datos.Base] = [:]
+    let r = objetos.juntar(["barril": descrito()], ["barril": `{"sistemas": {"fisica": {"masa": 9}}}`, "caja": `{}`], conocidos, sin)
+    assert(r.errores == [] and keys(r.bases) == ["barril", "caja"])
+    let b = try r.bases["barril"]
+    assert(objetos.sistemas_de(b) == ["gira", "fisica"] and len(objetos.choques_de(b)) == 1)
+    assert(b.partes |> filter(p => match p { Movil(c) => c.masa == 9.0, Modelo(m) => m == "barril", else => false }) |> count == 2)
+}
+
+test "un error en el código o en un archivo dice de qué objeto es" {
+    let malo = datos.Base([datos.sistema("gira", ["velosidad": 1.0])])
+    let r = objetos.juntar(["a": malo, "b": descrito()], ["b": "roto"], conocidos, ["b": datos.Base([])])
+    assert(len(r.errores) == 2 and starts_with(r.errores[0], "objeto a: sistema gira: no existe velosidad") and starts_with(r.errores[1], "objeto b: "))
+    // y de b sigue lo último que estaba bien
+    assert((try r.bases["b"]).partes == [])
+}
+
+test "a uno del código se le puede quitar el choque desde el visor" {
+    let texto = try objetos.cambiar_choque("{{}}", datos.Base([]), true)
+    let b = try objetos.leer_sobre(texto, conocidos, descrito())
+    assert(len(objetos.choques_de(b)) == 0)
 }

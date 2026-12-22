@@ -1,0 +1,26 @@
+use "../motor/avmath/v3.duna"
+use "../motor/fisica/fisica.duna"
+use "../motor/datos/datos.duna"
+
+// Los objetos que se describen con código: cómodo cuando son varios parecidos, o cuando van
+// junto a un sistema. También pueden ser un archivo de datos/objetos/ (ver
+// motor/datos/objetos.duna). De los dos modos se ponen igual: en una escena por su nombre,
+// con p en el visor, o desde un sistema con instancias.poner.
+//
+// Si hay un archivo con el nombre de uno de estos, lo que dice (aspecto, choque o un sistema)
+// reemplaza a lo de aquí. Es lo que guarda el visor al ajustarle el choque.
+//
+// Los sistemas van por su nombre con los valores que no sean los de siempre:
+//   datos.sistema("luz", ["alcance": 12.0])
+
+fn cubo(material: string) datos.Base = datos.Base([
+    datos.Dibujo("cubo", material),
+    datos.Solido(fisica.solido(fisica.Caja(v3.ONE * 0.5))),
+    datos.sistema("fisica", ["masa": 1.0]),
+])
+
+const todos: [string: datos.Base] = [
+    "cubo_rojo": cubo("rojo"),
+    "cubo_verde": cubo("verde"),
+    "cubo_azul": cubo("azul"),
+]

@@ -1,5 +1,0 @@
-{
-  "aspecto": {"malla": "cubo", "material": "verde"},
-  "choque": {"forma": "caja", "medidas": [1.0, 1.0, 1.0]},
-  "sistemas": {"fisica": {"masa": 1}}
-}

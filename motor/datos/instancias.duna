@@ -1,0 +1,76 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "datos.duna"
+use "objetos.duna"
+
+// Poner y quitar objetos mientras se juega. Un sistema lo pide agregando a Pedidos, y se
+// cumple al empezar el cuadro siguiente:
+//   update instancias.Pedidos
+//   instancias.Pedidos = instancias.Pedidos + [instancias.poner("bala", ecs.en(p))]
+//   instancias.Pedidos = instancias.Pedidos + [instancias.Quitar(id)]
+// Da igual si el objeto se describió en el código o en un archivo
+
+type Pedido {
+    // vel: con qué velocidad empieza, si tiene física
+    Poner(objeto: string, lugar: ecs.Transform, vel: t.Vec3[float])
+    Quitar(id: int)
+}
+
+fn poner(objeto: string, lugar: ecs.Transform) Pedido = Poner(objeto, lugar, v3.ZERO)
+
+arena Instancias {
+    data Pedidos: []Pedido = []
+    // El id de la próxima. Los de lo que se quitó no se vuelven a usar
+    data Proximo: int = 0
+}
+
+type Cambio { i: datos.Instancia, proximo: int, fallas: []string }
+
+private fn uno(c: Cambio, p: Pedido, bases: [string: datos.Base]) Cambio = match p {
+    Poner(objeto, lugar, vel) => match bases[objeto] {
+        error(_) => c with { fallas: c.fallas + ["no se puede poner {objeto}: no existe ese objeto"] }
+        ok(b) => {
+            let i = datos.agregar(c.i, c.proximo, "", lugar, b)
+            let con_vel = match i.cuerpos[c.proximo] {
+                ok(cuerpo) => i with { cuerpos: i.cuerpos with [c.proximo: cuerpo with { vel: vel }] }
+                error(_) => i
+            }
+            c with { i: con_vel, proximo: c.proximo + 1 }
+        }
+    }
+    Quitar(id) =>
+        if id == c.i.camara { c with { fallas: c.fallas + ["no se puede quitar la cámara que está mirando"] } }
+        else { c with { i: datos.quitar(c.i, id) } }
+}
+
+// Los pedidos, en orden. Quitar algo que ya no está no hace nada
+fn aplicar(i: datos.Instancia, proximo: int, ps: []Pedido, bases: [string: datos.Base]) Cambio = {
+    let desde = fold(keys(i.transforms), proximo, (m, id) => max(m, id + 1))
+    let nada: []string = []
+    fold(ps, Cambio(i, desde, nada), (c, p) => uno(c, p, bases))
+}
+
+// unsafe solo para cortar el ciclo: los sistemas leen lo que esto escribe, y esto lee lo que
+// ellos piden. Corre primero en el cuadro, con los pedidos del anterior
+unsafe process atender
+    on     changed(Frame)
+    read   objetos.Bases, ecs.CamaraActiva
+    update Pedidos, Proximo, ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+= {
+    if len(Pedidos) > 0 and ecs.CamaraActiva >= 0 {
+        let c = aplicar(datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva),
+            Proximo, Pedidos, objetos.Bases)
+        ecs.Transforms = c.i.transforms
+        ecs.Visibles = c.i.visibles
+        ecs.Camaras = c.i.camaras
+        ecs.Luces = c.i.luces
+        ecs.Miembros = c.i.miembros
+        fisica.Colisionadores = c.i.colisionadores
+        fisica.Cuerpos = c.i.cuerpos
+        Proximo = c.proximo
+        Pedidos = []
+        if len(c.fallas) > 0 { print(join(unique(c.fallas), "\n")) }
+    }
+}

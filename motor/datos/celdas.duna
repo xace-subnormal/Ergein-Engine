@@ -121,7 +121,7 @@ fn escribir(j: json.Json) string = {
     let cuerpo = entradas(j, "  ", (k, v) => if k == "refs" {
         "{{\n" + entradas(v, "    ", (n, r) => json.format(r)) + "\n  }}"
     } else { match v {
-        Arr(xs) => if k == "choque" { "[\n" + join(xs |> map(x => "    " + json.format(x)), ",\n") + "\n  ]" } else { json.format(v) }
+        Arr(xs) => if k == "choque" and len(xs) > 0 { "[\n" + join(xs |> map(x => "    " + json.format(x)), ",\n") + "\n  ]" } else { json.format(v) }
         else => json.format(v)
     } })
     "{{\n" + cuerpo + "\n}}\n"
@@ -145,6 +145,35 @@ fn cambiar(texto: string, nombre: string, campo: string, v: t.Vec3[float]) !stri
     let rs = try json.get(j, "refs")
     let r = try json.get(rs, nombre)
     escribir(con(j, "refs", con(rs, nombre, con(r, campo, json.numbers([v.x, v.y, v.z])))))
+}
+
+// ------------------------------------------------ agregar y quitar referencias
+
+private fn trio(v: t.Vec3[float]) json.Json = json.numbers([v.x, v.y, v.z])
+
+// Una referencia como va en el archivo; giro y escala, solo si hacen falta
+fn como_texto(r: datos.Referencia) string = {
+    let giro = a_grados(r.lugar.rot)
+    let escala = redondear(r.lugar.escala)
+    let fs: [string: json.Json] = ["base": json.Str(r.base), "pos": trio(redondear(r.lugar.pos))]
+    let con_giro = if giro == v3.ZERO { fs } else { fs with ["giro": trio(giro)] }
+    json.format(json.Obj(if escala == v3.ONE { con_giro } else { con_giro with ["escala": trio(escala)] }))
+}
+
+// El texto de una referencia del archivo, para poder volver a ponerla
+fn texto_de(texto: string, nombre: string) !string = json.format(try json.get(try json.get(try json.parse(texto), "refs"), nombre))
+
+fn poner(texto: string, nombre: string, referencia: string) !string = {
+    let j = try json.parse(texto)
+    escribir(con(j, "refs", con(try json.get(j, "refs"), nombre, try json.parse(referencia))))
+}
+
+fn quitar(texto: string, nombre: string) !string = {
+    let j = try json.parse(texto)
+    match try json.get(j, "refs") {
+        Obj(rs) => escribir(con(j, "refs", json.Obj(remove(rs, nombre))))
+        else => error("refs no es un objeto")
+    }
 }
 
 // La hora como se escribe: con 2 decimales

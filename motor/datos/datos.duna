@@ -23,6 +23,9 @@ type Parte {
 
 type Base { partes: []Parte }
 
+// Para describir una base con código. Vale para todos, también "fisica", "luz" y "camara"
+fn sistema(nombre: string, valores: [string: float]) Parte = Sistema(nombre, ecs.Valores(valores))
+
 type Referencia { base: string, lugar: ecs.Transform }
 
 // Un lugar del juego. Las claves de refs son los nombres de las referencias;
@@ -97,6 +100,22 @@ private fn poner(i: Instancia, id: int, referencia: string, p: Parte) Instancia 
     }
 }
 
+const vacia: Instancia = Instancia([:], [:], [:], [:], [:], [:], [:], -1)
+
+// Una entidad más. referencia: su nombre en la escena, o "" si se puso jugando
+fn agregar(i: Instancia, id: int, referencia: string, lugar: ecs.Transform, b: Base) Instancia =
+    fold(b.partes, i with { transforms: i.transforms with [id: lugar] }, (acc, p) => poner(acc, id, referencia, p))
+
+fn quitar(i: Instancia, id: int) Instancia = i with {
+    transforms: remove(i.transforms, id),
+    visibles: remove(i.visibles, id),
+    camaras: remove(i.camaras, id),
+    luces: remove(i.luces, id),
+    colisionadores: remove(i.colisionadores, id),
+    cuerpos: remove(i.cuerpos, id),
+    miembros: fold(keys(i.miembros), i.miembros, (ms, s) => ms with [s: remove(ecs.miembros(ms, s), id)])
+}
+
 fn instanciar(c: Celda, bases: [string: Base]) !Instancia = {
     let es = errores_celda(c, bases)
     if len(es) > 0 { error(join(es, "\n")) } else { armar(c, bases) }
@@ -105,11 +124,8 @@ fn instanciar(c: Celda, bases: [string: Base]) !Instancia = {
 // Sin revisar: lo que usa una base que no existe solo queda con su lugar
 fn armar(c: Celda, bases: [string: Base]) Instancia = {
     let ids = entidades(c)
-    let vacia = Instancia([:], [:], [:], [:], [:], [:], [:], ids[c.camara] else -1)
-    fold(keys(c.refs), vacia, (acc, k) => {
+    fold(keys(c.refs), vacia with { camara: ids[c.camara] else -1 }, (acc, k) => {
         let r = c.refs[k] else Referencia()
-        let id = ids[k] else -1
-        let con_lugar = acc with { transforms: acc.transforms with [id: r.lugar] }
-        fold((bases[r.base] else Base()).partes, con_lugar, (i, p) => poner(i, id, k, p))
+        agregar(acc, ids[k] else -1, k, r.lugar, bases[r.base] else Base())
     })
 }

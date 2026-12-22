@@ -1,5 +1,6 @@
-// Los sistemas del juego. Un objeto entra a uno nombrándolo en su archivo:
-//   "sistemas": {"gira": {"velocidad": 60}}
+// Los sistemas del juego. Un objeto entra a uno nombrándolo, en juego/bases.duna o en su archivo:
+//   datos.sistema("gira", ["velocidad": 60.0])      "sistemas": {"gira": {"velocidad": 60}}
+// Un sistema también puede poner y quitar objetos: ver motor/datos/instancias.duna.
 // Para agregarlo: su nombre y sus valores en todos, su process aquí y su start en demo.duna.
 //   "gira": ["velocidad": 45.0],
 //

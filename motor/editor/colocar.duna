@@ -1,0 +1,40 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../graphics/recursos.duna"
+use "../datos/datos.duna"
+use "gizmo.duna"
+
+// Poner objetos en una escena con el visor: sigue al ratón, apoyado en lo que hay debajo
+
+private const lejos: float = 200.0
+
+// A qué apunta el ratón: lo primero que toca; si no hay nada, el piso y = 0; si tampoco, el aire
+fn apuntar(bs: []gizmo.Bulto, desde: t.Vec3[float], dir: t.Vec3[float]) t.Vec3[float] = {
+    let d = fold(bs, lejos, (m, b) => match gizmo.golpe(b, desde, dir) {
+        // 0: se mira desde adentro
+        ok(d) => if d > 0.0 { min(m, d) } else { m }
+        error(_) => m
+    })
+    let piso = if dir.y * desde.y < 0.0 { -desde.y / dir.y } else { lejos }
+    let cual = min(d, piso)
+    desde + dir * (if cual < lejos { cual } else { 8.0 })
+}
+
+private fn a_pasos(x: float, ajustar: bool) float = if ajustar { round(x * 4.0) / 4.0 } else { x }
+
+// El lugar tr llevado a p, con su punto más bajo a esa altura
+fn apoyar(tr: ecs.Transform, l: recursos.Limites, p: t.Vec3[float], ajustar: bool) ecs.Transform = {
+    let bajo = range(8) |> map(k => q.rotate(tr.rot, t.Vec3(
+        (if k % 2 == 0 { l.lo.x } else { l.hi.x }) * tr.escala.x,
+        (if k / 2 % 2 == 0 { l.lo.y } else { l.hi.y }) * tr.escala.y,
+        (if k / 4 == 0 { l.lo.z } else { l.hi.z }) * tr.escala.z)).y) |> min
+    tr with { pos: t.Vec3(a_pasos(p.x, ajustar), p.y - bajo, a_pasos(p.z, ajustar)) }
+}
+
+private fn libre(refs: [string: datos.Referencia], base: string, n: int) string =
+    if contains(refs, "{base}_{n}") { libre(refs, base, n + 1) } else { "{base}_{n}" }
+
+// arbol, arbol_2, arbol_3...
+fn nombre_nuevo(refs: [string: datos.Referencia], base: string) string = if contains(refs, base) { libre(refs, base, 2) } else { base }

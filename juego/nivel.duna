@@ -9,15 +9,19 @@ use "../motor/datos/objetos.duna"
 use "../motor/datos/estaticos.duna"
 use "../motor/graphics/horneado.duna"
 use "sistemas.duna"
+use "bases.duna"
 
 // dunac run demo.duna -- cueva   abre datos/referencias/cueva.json
 fn escena(args: []string) string = if len(args) > 0 { args[0] } else { "inicio" }
 
-// Los objetos necesitan saber qué sistemas hay antes de leerse
+// Lo que describe el código, antes de leer los archivos
 process preparar
 on    start
-write objetos.Conocidos
-= sistemas.todos
+write objetos.Conocidos, objetos.Descritos
+= {
+    objetos.Conocidos = sistemas.todos
+    objetos.Descritos = bases.todos
+}
 
 // Une el contenido (datos/) con el motor: datos/ usa los tipos del motor, y el motor no conoce datos/
 process cargar_nivel

@@ -10,8 +10,11 @@ use lists
 use math
 use path
 
-// Un objeto es un archivo, datos/objetos/<nombre>.json, que solo dice qué aspecto tiene,
-// con qué choca y a qué sistemas pertenece. Lo que hace cada sistema está en el código:
+// Un objeto solo dice qué aspecto tiene, con qué choca y a qué sistemas pertenece; lo que hace
+// cada sistema está en el código. Se puede describir de dos modos, y los dos dan una base:
+//   en el código   juego/bases.duna
+//   en un archivo  datos/objetos/<nombre>.json, que se puede cambiar sin compilar
+// Con los dos, el archivo manda en lo que dice. Un archivo lleva:
 //   "aspecto":  {"modelo": "arbol"}   o   {"malla": "cubo", "material": "rojo"}
 //   "choque":   {"forma": "caja", "medidas": [ancho, alto, largo]}
 //               {"forma": "esfera", "radio": 0.5}
@@ -19,6 +22,7 @@ use path
 //               y, si hacen falta, "centro": [x, y, z], "giro": [x, y, z] en grados, "friccion": 0.5, "sensor": true.
 //               Con varias formas, una lista: [{"forma": "caja", ...}, {"forma": "esfera", ...}]
 //   "sistemas": {"fisica": {"masa": 2}, "gira": {}}
+//               "choque": [] es que no choca, aunque en el código sí
 // Las tres partes son opcionales. Las medidas son del modelo sin escalar
 
 const carpeta: string = "datos/objetos"
@@ -35,6 +39,7 @@ const del_motor: [string: [string: float]] = [
 
 arena Objetos {
     data Conocidos: [string: [string: float]] = [:]
+    data Descritos: [string: datos.Base] = [:]      // los del código
     data Textos: [string: string] = [:]
     data Bases: [string: datos.Base] = [:]
     data Errores: []string = []
@@ -89,13 +94,8 @@ private fn choque(j: json.Json) !fisica.Colisionador = {
     fisica.Colisionador(f, friccion, sensor, try celdas.vec_o(j, "centro", v3.ZERO), celdas.de_grados(try celdas.vec_o(j, "giro", v3.ZERO)))
 }
 
-private fn numero(sistema: string, j: json.Json, clave: string, otro: float) !float = {
-    if not json.has(j, clave) { otro } else {
-        match json.get_num(j, clave) { ok(x) => x, error(_) => error("sistema {sistema}: {clave} tiene que ser un número") }
-    }
-}
-
-private fn sistema(nombre: string, j: json.Json, conocidos: [string: [string: float]]) !datos.Parte = {
+// La pertenencia a un sistema, con los valores que faltan
+private fn parte(nombre: string, dados: [string: float], conocidos: [string: [string: float]]) !datos.Parte = {
     let base = match del_motor[nombre] {
         ok(v) => v
         error(_) => match conocidos[nombre] {
@@ -103,15 +103,26 @@ private fn sistema(nombre: string, j: json.Json, conocidos: [string: [string: fl
             error(_) => error("no existe el sistema {nombre}; hay " + join(keys(del_motor) + keys(conocidos), ", "))
         }
     }
-    let ks = keys(base)
-    let _n = try revisar_campos("sistema {nombre}", j, ks)
-    let xs = ks |> map(k => try numero(nombre, j, k, base[k] else 0.0))
-    let v: [string: float] = fold(range(len(ks)), [:], (m, i) => m with [ks[i]: xs[i]])
-    if nombre == "camara" { datos.Ojo(math.radians(v["fov"] else 70.0)) }
-    else if nombre == "fisica" {
-        datos.Movil(fisica.cuerpo(v["masa"] else 1.0) with { rebote: v["rebote"] else 0.0, sin_giro: (v["sin_giro"] else 0.0) != 0.0 })
-    } else if nombre == "luz" { datos.Luz(luz(v)) } else { datos.Sistema(nombre, ecs.Valores(v)) }
+    let raros = keys(dados) |> filter(k => not contains(base, k))
+    if len(raros) > 0 { error("sistema {nombre}: no existe {raros[0]}; puede llevar " + join(keys(base), ", ")) } else {
+        let v = fold(keys(dados), base, (m, k) => m with [k: dados[k] else 0.0])
+        if nombre == "camara" { datos.Ojo(math.radians(v["fov"] else 70.0)) }
+        else if nombre == "fisica" {
+            datos.Movil(fisica.cuerpo(v["masa"] else 1.0) with { rebote: v["rebote"] else 0.0, sin_giro: (v["sin_giro"] else 0.0) != 0.0 })
+        } else if nombre == "luz" { datos.Luz(luz(v)) } else { datos.Sistema(nombre, ecs.Valores(v)) }
+    }
 }
+
+private fn sistema(nombre: string, j: json.Json, conocidos: [string: [string: float]]) !datos.Parte = {
+    let ks = json.keys(j)
+    let xs = ks |> map(k => match json.get_num(j, k) { ok(x) => x, error(_) => error("sistema {nombre}: {k} tiene que ser un número") })
+    let v: [string: float] = fold(range(len(ks)), [:], (m, i) => m with [ks[i]: xs[i]])
+    try parte(nombre, v, conocidos)
+}
+
+// Una base del código, con cada sistema revisado y con los valores que no dio
+fn completar(b: datos.Base, conocidos: [string: [string: float]]) !datos.Base =
+    datos.Base(b.partes |> map(p => match p { Sistema(nombre, v) => try parte(nombre, v.de, conocidos), else => p }))
 
 private fn luz(v: [string: float]) g.Luz = {
     let angulo = min(v["angulo"] else 0.0, 160.0)
@@ -130,25 +141,46 @@ private fn luz(v: [string: float]) g.Luz = {
 
 private fn choques(j: json.Json) ![]datos.Parte = match j {
     Arr(xs) => {
-        if len(xs) == 0 { error("choque: la lista está vacía; si no choca, no lo pongas") } else {
-            let ps = range(len(xs)) |> map(i => match choque(xs[i]) { ok(c) => datos.Solido(c), error(e) => error("forma {i + 1}: {e}") })
-            let todos: []datos.Parte = ps
-            todos
-        }
+        let ps: []datos.Parte = range(len(xs)) |> map(i => match choque(xs[i]) { ok(c) => datos.Solido(c), error(e) => error("forma {i + 1}: {e}") })
+        ps
     }
     else => [datos.Solido(try choque(j))]
 }
 
-fn leer(texto: string, conocidos: [string: [string: float]]) !datos.Base = {
+private fn es_aspecto(p: datos.Parte) bool = match p { Dibujo(_, _) => true, Modelo(_) => true, else => false }
+
+fn leer(texto: string, conocidos: [string: [string: float]]) !datos.Base = leer_sobre(texto, conocidos, datos.Base([]))
+
+// El objeto del archivo; en lo que no dice, queda lo que ya describía el código. Un sistema se
+// reemplaza entero, con todos sus valores
+fn leer_sobre(texto: string, conocidos: [string: [string: float]], antes: datos.Base) !datos.Base = {
     let j = try json.parse(texto)
     let _n = try revisar_campos("objeto", j, ["aspecto", "choque", "sistemas"])
-    let nada: []datos.Parte = []
-    let ver = if json.has(j, "aspecto") { [try aspecto(try json.get(j, "aspecto"))] } else { nada }
-    let choca = if json.has(j, "choque") { try choques(try json.get(j, "choque")) } else { nada }
+    let ver: []datos.Parte = if json.has(j, "aspecto") { [try aspecto(try json.get(j, "aspecto"))] } else { antes.partes |> filter(p => es_aspecto(p)) }
+    let choca: []datos.Parte = if json.has(j, "choque") { try choques(try json.get(j, "choque")) } else { antes.partes |> filter(p => es_solido(p)) }
     let vacio: json.Json = json.Null
     let ss = json.get(j, "sistemas") else vacio
-    let hace = json.keys(ss) |> map(k => try sistema(k, json.get(ss, k) else vacio, conocidos))
-    datos.Base(ver + choca + hace)
+    let ks = json.keys(ss)
+    let hace: []datos.Parte = ks |> map(k => try sistema(k, json.get(ss, k) else vacio, conocidos))
+    let hacia: []datos.Parte = antes.partes |> filter(p => sistema_de(p) != "" and not lists.has(ks, sistema_de(p)))
+    datos.Base(ver + choca + hacia + hace)
+}
+
+type Tabla { bases: [string: datos.Base], errores: []string }
+
+// Los objetos del código y los de los archivos, juntos. De un archivo que quedó mal sigue lo
+// último que estaba bien, de antes
+fn juntar(descritos: [string: datos.Base], textos: [string: string], conocidos: [string: [string: float]], antes: [string: datos.Base]) Tabla = {
+    let nada: [string: datos.Base] = [:]
+    let sin: []string = []
+    let del_codigo = fold(keys(descritos), Tabla(nada, sin), (r, k) => match completar(descritos[k] else datos.Base(), conocidos) {
+        ok(b) => r with { bases: r.bases with [k: b] }
+        error(e) => r with { errores: r.errores + ["objeto {k}: {e}"] }
+    })
+    fold(keys(textos), del_codigo, (r, k) => match leer_sobre(textos[k] else "", conocidos, r.bases[k] else datos.Base([])) {
+        ok(b) => r with { bases: r.bases with [k: b] }
+        error(e) => Tabla(match antes[k] { ok(b) => r.bases with [k: b], error(_) => r.bases }, r.errores + ["objeto {k}: {e}"])
+    })
 }
 
 // ------------------------------------------------ el choque de una base
@@ -163,14 +195,17 @@ private fn es_solido(p: datos.Parte) bool = match p { Solido(_) => true, else =>
 fn con_choques(b: datos.Base, cs: []fisica.Colisionador) datos.Base =
     datos.Base((b.partes |> filter(p => not es_solido(p))) + (cs |> map(c => datos.Solido(c))))
 
-// Los nombres de los sistemas a los que pertenece
-fn sistemas_de(b: datos.Base) []string = b.partes |> map(p => match p {
+// El sistema al que mete esa parte, o ""
+private fn sistema_de(p: datos.Parte) string = match p {
     Ojo(_) => "camara"
     Movil(_) => "fisica"
     Luz(_) => "luz"
     Sistema(nombre, _) => nombre
     else => ""
-}) |> filter(s => s != "")
+}
+
+// Los nombres de los sistemas a los que pertenece
+fn sistemas_de(b: datos.Base) []string = b.partes |> map(p => sistema_de(p)) |> filter(s => s != "")
 
 private fn mil(x: float) float = round(x * 1000.0) / 1000.0 + 0.0
 private fn lista(v: t.Vec3[float]) json.Json = {
@@ -191,11 +226,12 @@ private fn a_json(c: fisica.Colisionador) json.Json = {
     json.Obj(if c.sensor { con_friccion with ["sensor": json.Bool(true)] } else { con_friccion })
 }
 
-// El mismo archivo con los choques de b; lo demás queda como estaba
-fn cambiar_choque(texto: string, b: datos.Base) !string = match try json.parse(texto) {
+// El mismo archivo con los choques de b; lo demás queda como estaba. descrito: si también está
+// en el código, y entonces hay que decir que no choca
+fn cambiar_choque(texto: string, b: datos.Base, descrito: bool) !string = match try json.parse(texto) {
     Obj(fs) => celdas.escribir(json.Obj({
         let cs = choques_de(b)
-        if len(cs) == 0 { remove(fs, "choque") }
+        if len(cs) == 0 and not descrito { remove(fs, "choque") }
         else { fs with ["choque": if len(cs) == 1 { a_json(cs[0]) } else { json.Arr(cs |> map(c => a_json(c))) }] }
     }))
     else => error("no es un objeto")
@@ -203,10 +239,10 @@ fn cambiar_choque(texto: string, b: datos.Base) !string = match try json.parse(t
 
 // ------------------------------------------------ la carpeta
 
-// Relee los objetos cuando cambia un archivo. De uno que quedó mal sigue lo último que estaba bien
+// Relee los objetos cuando cambia un archivo
 process vigilar
     on start, tick(250ms)
-    read Conocidos
+    read Conocidos, Descritos
     update Textos, Bases, Leidos, Version
     write Errores
 = {
@@ -214,15 +250,9 @@ process vigilar
     let pares = fs |> map(f => (path.stem(f), read_file(program_path(path.join(carpeta, f))) else ""))
     let textos: [string: string] = fold(pares, [:], (m, p) => m with [p.0: p.1])
     if textos != Textos or not Leidos {
-        let antes = Bases
-        let nada: [string: datos.Base] = [:]
-        Bases = fold(pares, nada, (m, p) => match leer(p.1, Conocidos) {
-            ok(b) => m with [p.0: b]
-            error(_) => match antes[p.0] { ok(b) => m with [p.0: b], error(_) => m }
-        })
-        Errores = pares
-            |> map(p => match leer(p.1, Conocidos) { ok(_) => "", error(e) => "objeto {p.0}: {e}" })
-            |> filter(e => e != "")
+        let r = juntar(Descritos, textos, Conocidos, Bases)
+        Bases = r.bases
+        Errores = r.errores
         Textos = textos
         Leidos = true
         Version = Version + 1

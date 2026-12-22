@@ -5,6 +5,7 @@ use "motor/ecs/ecs.duna"
 use "motor/ecs/dibujo.duna"
 use "motor/fisica/fisica.duna"
 use "motor/datos/objetos.duna"
+use "motor/datos/instancias.duna"
 use "juego/nivel.duna"
 use "motor/ecs/reloj.duna"
 // después de nivel: los dos escriben Transforms y corren en el orden de los use
@@ -23,6 +24,7 @@ init {
     load ecs.Mundo
     load fisica.Fisica
     load objetos.Objetos
+    load instancias.Instancias
     start cargar.cargar_shaders
     start cargar.cargar_basicos
     start cargar.vigilar
@@ -33,6 +35,7 @@ init {
     start nivel.preparar
     start objetos.vigilar
     start nivel.cargar_nivel
+    start instancias.atender
     start paso.simular
     start reloj.avanzar
     start dibujo.dibujar

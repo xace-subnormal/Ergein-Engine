@@ -1,0 +1,35 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../graphics/recursos.duna"
+use "../datos/datos.duna"
+use "gizmo.duna"
+use "colocar.duna"
+
+const media: t.Vec3[float] = t.Vec3(0.5, 0.5, 0.5)
+
+fn cerca(a: t.Vec3[float], b: t.Vec3[float]) bool = v3.length(a - b) < 0.000001
+
+test "se apunta a lo que está adelante, o al piso" {
+    let mesa = gizmo.Bulto("mesa", ecs.en(v3.J * 0.5), -media, media)
+    assert(cerca(colocar.apuntar([mesa], v3.J * 5.0, -v3.J), v3.J))
+    assert(cerca(colocar.apuntar([mesa], t.Vec3(3.0, 5.0, 0.0), -v3.J), v3.I * 3.0))
+    // desde adentro de algo no se lo toca, y hacia el cielo queda en el aire
+    assert(cerca(colocar.apuntar([mesa], v3.J * 0.75, -v3.J), v3.ZERO))
+    assert(cerca(colocar.apuntar([mesa], v3.J * 5.0, v3.J), v3.J * 13.0))
+}
+
+test "lo que se pone queda apoyado, también girado y escalado" {
+    let l = recursos.Limites(-media, media)
+    let parado = colocar.apoyar(ecs.sin_transform with { escala: v3.ONE * 2.0 }, l, t.Vec3(1.1, 3.0, 0.0), false)
+    assert(cerca(parado.pos, t.Vec3(1.1, 4.0, 0.0)))
+    let girado = colocar.apoyar(ecs.sin_transform with { rot: q.axis_angle(v3.K, PI / 4.0) }, l, t.Vec3(1.1, 0.0, 0.0), true)
+    assert(cerca(girado.pos, t.Vec3(1.0, sqrt(0.5), 0.0)))
+}
+
+test "cada uno lleva un nombre que no está" {
+    let r = datos.Referencia("arbol", ecs.sin_transform)
+    assert(colocar.nombre_nuevo([:], "arbol") == "arbol")
+    assert(colocar.nombre_nuevo(["arbol": r, "arbol_2": r], "arbol") == "arbol_3")
+}
