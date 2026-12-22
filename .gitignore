@@ -1,2 +1,8 @@
+# El juego que se arma con el motor es privado: su código, sus datos y sus archivos no se
+# suben. Para empezar uno en una copia recién bajada:  cp -r plantilla/. .
+/juego/
+/datos/
+/modelos/
+/texturas/
 # Se calcula en el visor, con la tecla b
-datos/horneado/
+horneado/
