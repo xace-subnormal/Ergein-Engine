@@ -1,0 +1,96 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../ecs/ecs.duna"
+use "../fisica/personaje.duna"
+use "leer.duna"
+use "fonoteca.duna"
+use "sonar.duna"
+use "pisadas.duna"
+
+// 45 muestras de 9000 * sen(0.35 i), a 8000 Hz, pasadas a qoa con dunac qoa
+const chico: []int = [113, 111, 97, 102, 0, 0, 0, 45, 1, 0, 31, 64, 0, 45, 0, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 224, 0, 64, 0, 113, 149, 173, 208, 0, 72, 2, 11, 69, 251, 1, 40, 176, 140, 26, 219, 74, 72, 64, 0, 0, 0, 0, 0]
+
+fn como_bytes(xs: []int) []u8 = xs |> map(x => u8(x))
+
+fn falla(b: []u8) string = match leer.entero(b) { ok(_) => "", error(e) => e }
+
+test "un qoa se lee como era" {
+    let c = try leer.entero(como_bytes(chico))
+    assert(len(c.samples) == 45 and c.channels == 1 and c.rate == 8000)
+    let lejos = fold(range(45), 0.0, (m, i) => max(m, abs(float(c.samples[i]) * 32768.0 - 9000.0 * sin(0.35 * float(i)))))
+    assert(lejos < 900.0)
+}
+
+test "un qoa roto se rechaza" {
+    let b = como_bytes(chico)
+    assert(falla(b[:len(b) - 1]) == "está cortado" and falla(b[:20]) == "no es un archivo qoa")
+    assert(falla(b with [8: u8(6)]) == "tiene 6 canales, y se pueden oír 1 o 2")
+}
+
+fn cuatro(x: int) []int = [x % 256, x / 256 % 256, 0, 0]
+
+// Un wav con esos canales y esas muestras
+fn wav(canales: int, bits: int, datos: []int) []u8 = {
+    let r = [82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69] + [102, 109, 116, 32, 16, 0, 0, 0, 1, 0, canales, 0] + cuatro(22050) + cuatro(0) + [canales * bits / 8, 0, bits, 0]
+    como_bytes(r + [100, 97, 116, 97] + cuatro(len(datos)) + datos)
+}
+
+test "un wav de uno o dos canales, y de 8, 16 y 24 bits" {
+    let a = try leer.entero(wav(2, 16, [0, 64, 0, 192, 0, 0, 0, 128]))
+    assert(a.channels == 2 and a.rate == 22050 and a.samples == [f32(0.5), f32(-0.5), f32(0.0), f32(-1.0)])
+    assert((try leer.entero(wav(1, 8, [192, 128, 0]))).samples == [f32(0.5), f32(0.0), f32(-1.0)])
+    assert((try leer.entero(wav(1, 24, [0, 0, 64, 0, 0, 128]))).samples == [f32(0.5), f32(-1.0)])
+    assert(falla(wav(1, 32, [0, 0, 0, 0])) == "tiene que ser de 16 bits (PCM)" and falla(como_bytes([1, 2, 3])) == "no es un archivo wav")
+}
+
+test "los sonidos conservan su lugar, y lo roto no impide el resto" {
+    let b = como_bytes(chico)
+    let l = fonoteca.cargar([("sonidos/b.qoa", b), ("sonidos/mal.wav", b[:5]), ("musica/m.qoa", b), ("musica/n.wav", wav(1, 8, [1]))])
+    assert(l.nombres == ["b"] and keys(l.pistas) == ["m"] and len(l.fallas) == 2 and contains(l.fallas[1], "dunac qoa musica/n.wav"))
+    let vacio = AudioClip([], 1, 8000)
+    let r = fonoteca.juntar(fonoteca.Lista(["a", "b"], [vacio, vacio]), l with { nombres: ["0", "b"], clips: [l.clips[0], l.clips[0]] })
+    assert(r.nombres == ["a", "b", "0"] and len(r.clips[1].samples) == 45 and len(r.clips[0].samples) == 0)
+}
+
+const oido: sonar.Oido = sonar.Oido(v3.ZERO, v3.I)
+
+test "se oye menos de lejos, y del lado que está" {
+    assert(sonar.fuerza(0.0, 20.0) == 1.0 and sonar.fuerza(20.0, 20.0) == 0.0 and sonar.fuerza(500.0, 0.0) == 1.0)
+    assert(sonar.fuerza(4.0, 20.0) > sonar.fuerza(8.0, 20.0))
+    assert(sonar.lado(oido, v3.I * 5.0) > 0.7 and sonar.lado(oido, v3.I * -5.0) < -0.7 and sonar.lado(oido, v3.K * 5.0) == 0.0 and abs(sonar.lado(oido, v3.I * 0.1)) < 0.1)
+    // en la pausa se detiene lo que tiene lugar, y no los de los menús
+    assert(sonar.voz(1, 0, sonar.en("a", v3.K), oido, 1.0, true, false).pitch == 0.0 and sonar.voz(1, 0, sonar.de("a"), oido, 1.0, true, false).pitch == 1.0)
+}
+
+fn pistas() [string: fonoteca.Pista] = {
+    let b = como_bytes(chico)
+    ["m": fonoteca.Pista(leer.qoa(b) else leer.Qoa(1, 8000, 0, 1), b), "n": fonoteca.Pista(leer.qoa(b) else leer.Qoa(1, 8000, 0, 1), b)]
+}
+
+test "la música se repite, y al cambiar sale una antes de entrar la otra" {
+    let nada: []Playback = []
+    let a = sonar.seguir(sonar.callada, "m", pistas(), nada, 0.1)
+    let b = sonar.seguir(a, "m", pistas(), nada, 0.1)
+    let c = sonar.seguir(b, "m", pistas(), nada, 0.1)
+    assert(a.pieza == "m" and b.parte == 0 and c.parte == 1 and len(c.muestras) == 45 and c.id == a.id)
+    // con bastante en la cola no lee más
+    assert(sonar.seguir(c, "m", pistas(), [Playback(c.id, 0.0, 1.5, false)], 0.1).parte == 1)
+    let d = sonar.seguir(c, "n", pistas(), nada, 0.1)
+    assert(d.pieza == "m" and d.sube < c.sube)
+    let e = fold(range(5), d, (x, k) => sonar.seguir(x, "n", pistas(), nada, 0.1))
+    assert(e.pieza == "n" and e.id != c.id)
+}
+
+test "un paso cada tanto, y otro al caer" {
+    let anda = personaje.inicial with { apoyado: true, solo: 0.0 }
+    let inicio = (pisadas.Pisada(v3.ZERO, 0.0, 0.0, 0), 0)
+    // 4 m/s por 2 segundos
+    let r = fold(range(120), inicio, (s, k) => {
+        let d = pisadas.pisar(s.0, v3.K * (float(k + 1) / 15.0), anda, 1.0 / 60.0)
+        (d.p, if d.fuerte > 0.0 { s.1 + 1 } else { s.1 })
+    })
+    assert(r.1 >= 5 and r.1 <= 7)
+    assert(pisadas.pisar(pisadas.Pisada(v3.ZERO, 0.0, 0.5, 0), v3.ZERO, anda, 0.016).fuerte > 1.0)
+    // aparecer en otro lado, o ir por el aire, no
+    assert(pisadas.pisar(inicio.0, v3.K * 9.0, anda, 0.016).fuerte == 0.0 and pisadas.pisar(inicio.0, v3.K * 0.9, anda with { apoyado: false }, 0.016).fuerte == 0.0)
+}

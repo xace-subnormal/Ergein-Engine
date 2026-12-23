@@ -36,23 +36,28 @@ const del_motor: [string: ecs.Valores] = [
     // grados de lado a lado. baja: grados que se inclina. alto: metros sobre el origen
     "luz": ecs.numeros(["rojo": 1.0, "verde": 0.8, "azul": 0.55, "fuerza": 5.0, "alcance": 8.0, "angulo": 0.0, "baja": 0.0, "alto": 0.0, "sombra": 1.0]),
     // camina: velocidad en m/s; salto y escalon, cuántos metros sube; pendiente, los grados que
-    // aguanta sin resbalar; aire, cuánto se maneja en el aire, de 0 a 1. Ver motor/fisica/personaje.duna
-    "personaje": ecs.numeros(["velocidad": 4.0, "salto": 1.0, "escalon": 0.35, "pendiente": 50.0, "aire": 0.3]),
+    // aguanta sin resbalar; aire, cuánto se maneja en el aire, de 0 a 1. pasos: qué suena al
+    // caminar. Ver motor/fisica/personaje.duna
+    "personaje": ecs.Valores(["velocidad": 4.0, "salto": 1.0, "escalon": 0.35, "pendiente": 50.0, "aire": 0.3], ["pasos": ""]),
     // el personaje que se maneja; corre: cuántas veces más rápido con shift
     "jugador": ecs.numeros(["corre": 1.8, "sensibilidad": 1.0]),
     // la cámara que va con el jugador; distancia 0 es en primera persona
     "sigue": ecs.numeros(["distancia": 4.0, "alto": 1.6]),
     // el jugador puede usarlo con e si lo mira a menos de distancia metros. texto: lo que se lee
-    // al mirarlo. Ver motor/ecs/usar.duna
-    "usable": ecs.Valores(["distancia": 2.5], ["texto": "Usar"]),
+    // al mirarlo; sonido: lo que se oye al usarlo, de sonidos/. Ver motor/ecs/usar.duna
+    "usable": ecs.Valores(["distancia": 2.5], ["texto": "Usar", "sonido": ""]),
     // lleva a otra escena, al usarla o al cruzarla. Ver motor/ecs/puertas.duna
     "puerta": ecs.Valores([:], ["escena": "", "llegada": ""]),
     // al usarlo empieza esa conversación, de datos/dialogos/. Ver motor/interfaz/charla.duna
     "habla": ecs.Valores([:], ["dialogo": ""]),
     // no se usa ni se cruza sin ese dato de la partida. Ver motor/ecs/pedir.duna
-    "pide": ecs.Valores(["cuanto": 1.0, "gasta": 0.0], ["dato": "", "es": "", "dice": "Todavía no se puede"]),
+    "pide": ecs.Valores(["cuanto": 1.0, "gasta": 0.0], ["dato": "", "es": "", "dice": "Todavía no se puede", "sonido": ""]),
     // al usarlo o tocarlo suma a un dato de la partida, y desaparece. Ver motor/ecs/recoger.duna
-    "recoge": ecs.Valores(["cuanto": 1.0, "queda": 0.0], ["dato": "", "dice": ""]),
+    "recoge": ecs.Valores(["cuanto": 1.0, "queda": 0.0], ["dato": "", "dice": "", "sonido": ""]),
+    // suena siempre, donde está; lejos: a cuántos metros deja de oírse. Ver motor/sonido/sonar.duna
+    "suena": ecs.Valores(["volumen": 1.0, "tono": 1.0, "lejos": 15.0], ["sonido": ""]),
+    // la música de la escena, de musica/
+    "musica": ecs.Valores(["volumen": 1.0], ["pieza": ""]),
 ]
 
 arena Objetos {

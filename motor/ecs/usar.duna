@@ -9,6 +9,7 @@ use "ecs.duna"
 use "jugador.duna"
 use "camara.duna"
 use "pedir.duna"
+use "../sonido/sonar.duna"
 use "../datos/partida.duna"
 use lists
 
@@ -108,13 +109,13 @@ fn elegir(is: []paso.Item, ts: [int: ecs.Transform], us: [int: ecs.Valores], yo:
 unsafe process mirar
     on     changed(Frame)
     read   Keys, ecs.Pausa, ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores, jugador.Quien, jugador.Quieto, jugador.Mira
-    update Mirado, Apretada, ecs.Miembros, partida.Datos
+    update Mirado, Apretada, ecs.Miembros, partida.Datos, sonar.Pedidos
     write  Usado, partida.Aviso
 = {
     let us = ecs.miembros(ecs.Miembros, "usable")
     let yo = jugador.Quien
     let id = if ecs.Pausa or jugador.Quieto or len(us) == 0 or not contains(ecs.Transforms, yo) { -1 } else {
-        let ojos = (ecs.Transforms[yo] else ecs.sin_transform).pos + v3.J * camara.alto_de(ecs.Miembros)
+        let ojos = (ecs.Transforms[yo] else ecs.sin_transform).pos + v3.J * jugador.alto_de(ecs.Miembros)
         elegir(paso.items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores), ecs.Transforms, us, yo, ojos, q.rotate(camara.mirando(jugador.Mira), v3.K))
     }
     if id != Mirado { Mirado = id }
@@ -122,6 +123,8 @@ unsafe process mirar
     if ahora and not Apretada and id >= 0 {
         let p = pedir.pasar(ecs.Miembros, partida.Datos, id)
         if p.puede { Usado = id } else { partida.Aviso = p.dice }
+        let suya = ecs.miembros(ecs.Miembros, if p.puede { "usable" } else { pedir.sistema })
+        sonar.Pedidos = sonar.sumar(sonar.Pedidos, suya[id] else ecs.sin_valores, ecs.Transforms, id)
         if p.miembros != ecs.Miembros {
             ecs.Miembros = p.miembros
             partida.Datos = p.datos

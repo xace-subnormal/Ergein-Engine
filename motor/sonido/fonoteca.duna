@@ -1,0 +1,95 @@
+use "leer.duna"
+use lists
+use path
+
+// Los sonidos del juego, por su nombre sin extensión:
+//   sonidos/   efectos, .wav o .qoa: mejor cortos y de un canal
+//   musica/    piezas largas, .qoa: se leen mientras suenan. dunac qoa pieza.wav la convierte
+// Lo que se agrega o se cambia ahí se oye sin reiniciar
+
+const carpeta_sonidos: string = "sonidos"
+const carpeta_musica: string = "musica"
+
+type Visto { ruta: string, tamaño: int, modificado: float }
+
+type Pista { q: leer.Qoa, b: []u8 }
+
+type Leidos { nombres: []string, clips: []AudioClip, pistas: [string: Pista], fallas: []string }
+
+arena Fonoteca {
+    data Archivos: []Visto = []
+    data Recien: Leidos = Leidos([], [], [:], [])
+    data Vuelta: int = 0
+    data Nombres: []string = []                 // el lugar de cada uno en Sounds
+    data Pistas: [string: Pista] = [:]
+    data Listo: bool = false
+}
+
+// (ruta, archivo)
+fn cargar(archivos: [](string, []u8)) Leidos = {
+    let nada: [string: Pista] = [:]
+    fold(archivos, Leidos([], [], nada, []), (l, a) => {
+        let nombre = path.stem(a.0)
+        if starts_with(a.0, carpeta_musica + "/") {
+            match leer.qoa(a.1) {
+                ok(q) => l with { pistas: l.pistas with [nombre: Pista(q, a.1)] }
+                error(e) => l with { fallas: l.fallas + [if ends_with(lower(a.0), ".wav") { "{a.0}: la música va en qoa; conviértela con  dunac qoa {a.0}" } else { "{a.0}: {e}" }] }
+            }
+        } else {
+            match leer.entero(a.1) {
+                ok(c) => l with { nombres: l.nombres + [nombre], clips: l.clips + [c] }
+                error(e) => l with { fallas: l.fallas + ["{a.0}: {e}"] }
+            }
+        }
+    })
+}
+
+type Lista { nombres: []string, clips: []AudioClip }
+
+// Los que ya estaban conservan su lugar: pueden estar sonando
+fn juntar(antes: Lista, l: Leidos) Lista = fold(range(len(l.nombres)), antes, (r, i) => {
+    let k = lists.index_of(r.nombres, l.nombres[i])
+    if k < 0 { Lista(r.nombres + [l.nombres[i]], r.clips + [l.clips[i]]) } else { r with { clips: r.clips with [k: l.clips[i]] } }
+})
+
+process vigilar
+    on     start, tick(1s)
+    update Archivos
+= {
+    let ahora = [carpeta_sonidos, carpeta_musica]
+        |> map(c => (list_dir(program_path(c)) else []) |> map(f => path.join(c, f)))
+        |> fold([], (acc, fs) => acc + fs)
+        |> filter(r => lists.has([".wav", ".qoa"], lower(path.ext(r))))
+        |> map(r => {
+            let i = file_info(program_path(r)) else FileInfo()
+            Visto(r, i.size, i.modified)
+        })
+    if ahora != Archivos { Archivos = ahora }
+}
+
+process importar
+    on     changed(Archivos)
+    read   Archivos
+    write  Recien
+    update Vuelta
+    background
+= {
+    Recien = cargar(Archivos |> map(a => (a.ruta, read_bytes(program_path(a.ruta)) else [])))
+    Vuelta = Vuelta + 1
+}
+
+process incorporar
+    on     changed(Vuelta)
+    read   Vuelta, Recien
+    update Nombres, Sounds
+    write  Pistas, Listo
+= {
+    if Vuelta > 0 {
+        let r = juntar(Lista(Nombres, Sounds), Recien)
+        if r.clips != Sounds { Sounds = r.clips }
+        Nombres = r.nombres
+        Pistas = Recien.pistas
+        Listo = true
+        if len(Recien.fallas) > 0 { print(join(Recien.fallas, "\n")) }
+    }
+}

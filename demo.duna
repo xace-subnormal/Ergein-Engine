@@ -24,6 +24,9 @@ use "motor/interfaz/pintar.duna"
 use "motor/interfaz/menu.duna"
 use "motor/datos/dialogos.duna"
 use "motor/interfaz/charla.duna"
+use "motor/sonido/fonoteca.duna"
+use "motor/sonido/sonar.duna"
+use "motor/sonido/pisadas.duna"
 
 init {
     window("Motor", 960, 540)
@@ -48,6 +51,9 @@ init {
     load menu.Menus
     load dialogos.Dialogos
     load charla.Charlas
+    load fonoteca.Fonoteca
+    load sonar.Sonar
+    load pisadas.Pisadas
     start cargar.cargar_shaders
     start cargar.cargar_basicos
     start cargar.vigilar
@@ -80,6 +86,13 @@ init {
     start menu.hacer
     start menu.detener
     start menu.mostrar
+    start menu.sonar_mover
+    start menu.sonar_elegir
+    start fonoteca.vigilar
+    start fonoteca.importar
+    start fonoteca.incorporar
+    start pisadas.sonar_pasos
+    start sonar.mezclar
     start dialogos.vigilar
     start charla.hablar
     start charla.seguir

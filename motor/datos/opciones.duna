@@ -10,6 +10,9 @@ const del_motor: [string: float] = [
     "sensibilidad": 1.0,        // del ratón
     "invertir": 0.0,            // mover el ratón hacia arriba mira hacia abajo
     "brillo": 1.0,
+    "volumen": 1.0,             // de todo; los otros dos van encima
+    "musica": 0.7,
+    "efectos": 1.0,
 ]
 
 arena Opciones {

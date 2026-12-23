@@ -35,6 +35,12 @@ fn intencion(m: Mirada, ks: []string, corre: float) personaje.Intencion = {
     personaje.Intencion(hacia * (if lists.has(ks, "shift") { corre } else { 1.0 }), lists.has(ks, "space"), v3.ZERO)
 }
 
+// A qué altura del jugador están los ojos
+fn alto_de(ms: [string: [int: ecs.Valores]]) float = {
+    let vs = values(ecs.miembros(ms, "sigue"))
+    if len(vs) == 0 { 1.6 } else { ecs.valor(vs[0], "alto") }
+}
+
 process controlar
     on     changed(ecs.Cuadro)
     read   ecs.Cuadro, Mouse, Keys, ecs.Miembros, Entra, Quieto, opciones.Puestas

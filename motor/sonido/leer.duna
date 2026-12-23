@@ -1,0 +1,121 @@
+// Lee sonidos: .wav de 8, 16 o 24 bits, y .qoa (qoaformat.org), que ocupa 5 veces menos y se puede
+// leer de a partes mientras suena. Para pasar un wav a qoa: dunac qoa sonido.wav
+
+type Qoa { canales: int, hz: int, muestras: int, cuadros: int }
+
+// Muestras por canal que trae un cuadro; solo el último puede traer menos
+const por_cuadro: int = 5120
+private const por_tramo: int = 20
+
+private const escalas: []int = [1, 7, 21, 45, 84, 138, 211, 304, 421, 562, 731, 928, 1157, 1419, 1715, 2048]
+private const pasos: []float = [0.75, -0.75, 2.5, -2.5, 4.5, -4.5, 7.0, -7.0]
+// lo que suma cada uno de los 8 códigos con cada escala
+private const sumas: []int = range(128) |> map(k => {
+    let x = float(escalas[k / 8]) * pasos[k % 8]
+    if x < 0.0 { -int(floor(0.5 - x)) } else { int(floor(x + 0.5)) }
+})
+
+private fn n16(b: []u8, p: int) int = int(b[p]) * 256 + int(b[p + 1])
+private fn n32(b: []u8, p: int) int = n16(b, p) * 65536 + n16(b, p + 2)
+private fn con_signo(x: int) int = if x >= 32768 { x - 65536 } else { x }
+
+private fn tamaño(canales: int, muestras: int) int = 8 + 16 * canales + (muestras + por_tramo - 1) / por_tramo * 8 * canales
+
+private fn empieza(q: Qoa, cuadro: int) int = 8 + cuadro * tamaño(q.canales, por_cuadro)
+
+fn qoa(b: []u8) !Qoa = {
+    if len(b) < 24 or n32(b, 0) != 0x716f6166 { error("no es un archivo qoa") } else {
+        let canales = int(b[8])
+        let hz = int(b[9]) * 65536 + n16(b, 10)
+        let muestras = n32(b, 4)
+        let cuadros = (muestras + por_cuadro - 1) / por_cuadro
+        let q = Qoa(canales, hz, muestras, cuadros)
+        if canales != 1 and canales != 2 { error("tiene {canales} canales, y se pueden oír 1 o 2") }
+        else if hz < 1000 or hz > 384000 { error("su frecuencia no sirve: {hz}") }
+        else if muestras == 0 { error("está vacío") }
+        else if len(b) < empieza(q, cuadros - 1) + tamaño(canales, muestras - (cuadros - 1) * por_cuadro) { error("está cortado") }
+        else { q }
+    }
+}
+
+private fn hacia(h: int, d: int) int = if h < 0 { -d } else { d }
+
+// Las n muestras de un canal del cuadro que empieza en p. Cada una se adivina con las 4 de antes
+// (h) y sus pesos (w), y el archivo solo trae cuánto falta
+private fn canal(b: []u8, p: int, canales: int, c: int, n: int, i: int, tramo: int, escala: int,
+    h0: int, h1: int, h2: int, h3: int, w0: int, w1: int, w2: int, w3: int, hecho: []f32) []f32 =
+    if i >= n { hecho } else {
+        let nuevo = i % por_tramo == 0
+        let en = p + 8 + 16 * canales + (i / por_tramo * canales + c) * 8
+        let leido = if nuevo { bor(shl(n32(b, en), 32), n32(b, en + 4)) } else { tramo }
+        let e = if nuevo { band(ushr(leido, 60), 15) } else { escala }
+        let t = if nuevo { shl(leido, 4) } else { leido }
+        let d = sumas[e * 8 + band(ushr(t, 61), 7)]
+        let x = max(-32768, min(32767, shr(h0 * w0 + h1 * w1 + h2 * w2 + h3 * w3, 13) + d))
+        let s = shr(d, 4)
+        canal(b, p, canales, c, n, i + 1, shl(t, 3), e, h1, h2, h3, x,
+            w0 + hacia(h0, s), w1 + hacia(h1, s), w2 + hacia(h2, s), w3 + hacia(h3, s), hecho + [f32(float(x) / 32768.0)])
+    }
+
+// Un cuadro, con los canales intercalados
+fn cuadro(b: []u8, q: Qoa, cual: int) []f32 = {
+    let p = empieza(q, cual)
+    let n = min(por_cuadro, q.muestras - cual * por_cuadro)
+    let nada: []f32 = []
+    let cs = range(q.canales) |> map(c => {
+        let l = p + 8 + 16 * c
+        canal(b, p, q.canales, c, n, 0, 0, 0, con_signo(n16(b, l)), con_signo(n16(b, l + 2)), con_signo(n16(b, l + 4)), con_signo(n16(b, l + 6)),
+            con_signo(n16(b, l + 8)), con_signo(n16(b, l + 10)), con_signo(n16(b, l + 12)), con_signo(n16(b, l + 14)), nada)
+    })
+    if q.canales == 1 { cs[0] } else { range(n * 2) |> map(i => cs[i % 2][i / 2]) }
+}
+
+private fn qoa_entero(b: []u8) !AudioClip = {
+    let q = try qoa(b)
+    let nada: []f32 = []
+    AudioClip(fold(range(q.cuadros), nada, (r, k) => r + cuadro(b, q, k)), q.canales, q.hz)
+}
+
+// ------------------------------------------------ wav
+
+private fn i16(b: []u8, p: int) int = int(b[p]) + int(b[p + 1]) * 256
+private fn i32_(b: []u8, p: int) int = i16(b, p) + i16(b, p + 2) * 65536
+
+type Trozo { en: int, largo: int }
+
+// El trozo del archivo con ese nombre, escrito como número
+private fn trozo(b: []u8, nombre: int, p: int) !Trozo =
+    if p + 8 > len(b) { error("no es un wav que se pueda leer") } else {
+        let largo = i32_(b, p + 4)
+        if i32_(b, p) == nombre { Trozo(p + 8, min(largo, len(b) - p - 8)) } else { trozo(b, nombre, p + 8 + largo + largo % 2) }
+    }
+
+private fn muestra(b: []u8, p: int, bytes_: int) f32 = {
+    let x = if bytes_ == 1 { (int(b[p]) - 128) * 65536 } else if bytes_ == 2 { con_signo(i16(b, p)) * 256 } else {
+        let v = i16(b, p) + int(b[p + 2]) * 65536
+        if v >= 8388608 { v - 16777216 } else { v }
+    }
+    f32(float(x) / 8388608.0)
+}
+
+private fn wav(b: []u8) !AudioClip = {
+    if len(b) < 12 or i32_(b, 0) != 0x46464952 or i32_(b, 8) != 0x45564157 { error("no es un archivo wav") } else {
+        let f = try trozo(b, 0x20746d66, 12)
+        let d = try trozo(b, 0x61746164, 12)
+        if f.largo < 16 { error("está cortado") } else {
+            let clase = i16(b, f.en)
+            let real = if clase == 0xfffe and f.largo >= 26 { i16(b, f.en + 24) } else { clase }
+            let canales = i16(b, f.en + 2)
+            let hz = i32_(b, f.en + 4)
+            let bits = i16(b, f.en + 14)
+            let n = bits / 8
+            if real != 1 or (bits != 8 and bits != 16 and bits != 24) { error("tiene que ser de 16 bits (PCM)") }
+            else if canales != 1 and canales != 2 { error("tiene {canales} canales, y se pueden oír 1 o 2") }
+            else if hz < 1000 or hz > 384000 { error("su frecuencia no sirve: {hz}") }
+            else { AudioClip(range(d.largo / (n * canales) * canales) |> map(i => muestra(b, d.en + i * n, n)), canales, hz) }
+        }
+    }
+}
+
+// Un sonido entero, sea wav o qoa
+fn entero(b: []u8) !AudioClip = if len(b) > 0 and b[0] == u8(113) { qoa_entero(b) } else { wav(b) }

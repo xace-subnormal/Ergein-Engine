@@ -36,7 +36,7 @@ test "cada entidad queda en los sistemas de su objeto, con los valores que no se
 }
 
 test "los errores dicen qué está mal y qué se puede poner" {
-    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, habla, jugador, luz, personaje, pide, puerta, recoge, sigue, usable, gira")
+    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, habla, jugador, luz, musica, personaje, pide, puerta, recoge, sigue, suena, usable, gira")
     assert(falla(`{"sistemas": {"gira": {"rapidez": 1}}}`) == "sistema gira: no existe rapidez; puede llevar velocidad")
     assert(contains(falla(`{"choque": {"forma": "cono"}}`), "la forma cono no existe"))
     assert(contains(falla(`{"choque": {"forma": "esfera", "radio": 0}}`), "mayor que 0"))

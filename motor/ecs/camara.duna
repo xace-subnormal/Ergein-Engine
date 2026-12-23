@@ -18,12 +18,6 @@ private const radio: float = 0.2
 private const cada: float = 0.15
 private const muy_cerca: float = 0.6
 
-// A qué altura del jugador están los ojos
-fn alto_de(ms: [string: [int: ecs.Valores]]) float = {
-    let vs = values(ecs.miembros(ms, "sigue"))
-    if len(vs) == 0 { 1.6 } else { ecs.valor(vs[0], "alto") }
-}
-
 // Al pasar un escalón el jugador cambia de altura de golpe, y la cámara lo alcanza de a poco.
 // En todo lo demás (saltos, caídas, ascensores) va exactamente con él
 fn atraso(antes: float, corrido: float, dt: float) float = min(max((antes + corrido) * exp(-18.0 * dt), -1.0), 1.0)

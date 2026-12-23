@@ -1,0 +1,162 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../ecs/jugador.duna"
+use "../datos/opciones.duna"
+use "leer.duna"
+use "fonoteca.duna"
+use lists
+
+// Lo que se oye. Un sistema pide un sonido agregándolo a Pedidos:
+//   update sonar.Pedidos
+//   sonar.Pedidos = sonar.Pedidos + [sonar.en("golpe", tr.pos)]     // en un lugar
+//   sonar.Pedidos = sonar.Pedidos + [sonar.de("aviso")]             // en ninguno
+// Un objeto que suena siempre (un fuego, una cascada) está en el sistema "suena":
+//   "sistemas": {"suena": {"sonido": "fuego", "volumen": 0.8, "lejos": 12}}
+// La música de una escena la pone un objeto en el sistema "musica":
+//   "sistemas": {"musica": {"pieza": "bosque", "volumen": 0.6}}
+// Al pasar a otra escena con la misma, sigue. Para cambiarla jugando se cambia su pieza en
+// ecs.Miembros. También suenan solos usable, recoge y pide, si dicen su "sonido", y los pasos de
+// un personaje, si dice cuál en "pasos" (pisadas.duna)
+
+// lejos: a cuántos metros deja de oírse; 0 si se oye igual en todos lados, también en la pausa
+type Pedido { sonido: string, lugar: t.Vec3[float], volumen: float, tono: float, lejos: float }
+
+fn de(sonido: string) Pedido = Pedido(sonido, v3.ZERO, 1.0, 1.0, 0.0)
+
+fn en(sonido: string, lugar: t.Vec3[float]) Pedido = Pedido(sonido, lugar, 1.0, 1.0, 20.0)
+
+// El sonido que diga v, si dice alguno, donde está esa entidad
+fn sumar(ps: []Pedido, v: ecs.Valores, ts: [int: ecs.Transform], id: int) []Pedido =
+    if ecs.texto(v, "sonido") == "" { ps } else { ps + [en(ecs.texto(v, "sonido"), (ts[id] else ecs.sin_transform).pos)] }
+
+type Voz { id: int, que: Pedido }
+
+// La música. cuadro: el próximo a leer. sube: de 0 a 1, para que entre y salga de a poco
+type Banda { pieza: string, id: int, cuadro: int, parte: int, sube: float, volumen: float, muestras: []f32 }
+
+const callada: Banda = Banda("", 2000000000, 0, -1, 0.0, 0.0, [])
+
+arena Sonar {
+    data Pedidos: []Pedido = []
+    data Voces: []Voz = []
+    data Proxima: int = 1000000000
+    data Musica: Banda = callada
+    data Faltan: []string = []          // los que ya se avisó que no existen
+    data Callado: bool = true
+}
+
+private const cerca: float = 2.0
+private const a_la_vez: int = 48
+private const en_cola: float = 1.0          // segundos de música leídos de antemano
+
+// ------------------------------------------------ desde dónde se oye
+
+type Oido { pos: t.Vec3[float], derecha: t.Vec3[float] }
+
+// Cuánto queda del volumen a esa distancia
+fn fuerza(d: float, lejos: float) float = if lejos <= 0.0 { 1.0 } else {
+    let k = min(d / lejos, 1.0)
+    cerca / max(d, cerca) * (1.0 - k * k)
+}
+
+// De -1 (izquierda) a 1 (derecha); muy cerca queda en el medio. Nunca del todo de un lado
+fn lado(o: Oido, p: t.Vec3[float]) float = {
+    let d = p - o.pos
+    v3.dot(d, o.derecha) / max(v3.length(d), 1.0) * 0.8
+}
+
+fn voz(id: int, cual: int, p: Pedido, o: Oido, volumen: float, pausa: bool, repite: bool) Voice =
+    if p.lejos <= 0.0 { Voice(id, cual, p.volumen * volumen, 0.0, p.tono, repite) } else {
+        Voice(id, cual, p.volumen * volumen * fuerza(v3.length(p.lugar - o.pos), p.lejos), lado(o, p.lugar), if pausa { 0.0 } else { p.tono }, repite)
+    }
+
+// ------------------------------------------------ la música
+
+fn seguir(b: Banda, quiere: string, pistas: [string: fonoteca.Pista], sonando: []Playback, dt: float) Banda = {
+    let nada: []f32 = []
+    if b.pieza != quiere {
+        // la de antes sale, y recién después entra la otra
+        if b.pieza != "" and b.sube > 0.0 { b with { sube: max(b.sube - dt, 0.0) } } else { Banda(quiere, b.id + 1, 0, -1, 0.0, 0.0, nada) }
+    } else {
+        match pistas[b.pieza] {
+            error(_) => b
+            ok(p) => {
+                let queda = fold(sonando, 0.0, (r, s) => if s.id == b.id { s.remaining } else { r })
+                let c = b with { sube: min(b.sube + dt, 1.0) }
+                if queda >= en_cola { c } else {
+                    let k = b.cuadro % p.q.cuadros
+                    c with { cuadro: k + 1, parte: b.parte + 1, muestras: leer.cuadro(p.b, p.q, k) }
+                }
+            }
+        }
+    }
+}
+
+// unsafe para cortar el ciclo: corre primero en el cuadro, con lo que se pidió en el anterior
+unsafe process mezclar
+    on     changed(Frame)
+    read   Frame, Playing, ecs.Pausa, ecs.CamaraActiva, ecs.Transforms, ecs.Miembros, jugador.Quien, opciones.Puestas, fonoteca.Nombres, fonoteca.Pistas, fonoteca.Listo
+    update Pedidos, Voces, Proxima, Musica, Faltan, Callado
+    write  Mixer
+= {
+    if fonoteca.Listo {
+        // en tercera persona se oye desde la cabeza del jugador, no desde la cámara
+        let camara_ = ecs.Transforms[ecs.CamaraActiva] else ecs.sin_transform
+        let pos = match ecs.Transforms[jugador.Quien] { ok(tr) => tr.pos + v3.J * jugador.alto_de(ecs.Miembros), error(_) => camara_.pos }
+        let oido = Oido(pos, q.rotate(camara_.rot, v3.I))
+        let general = opciones.valor(opciones.Puestas, "volumen")
+        let efectos = general * opciones.valor(opciones.Puestas, "efectos")
+
+        // los que se pidieron
+        let suenan = Pedidos |> filter(p => lists.has(fonoteca.Nombres, p.sonido) and (p.lejos <= 0.0 or v3.length(p.lugar - oido.pos) < p.lejos))
+        let terminadas = Playing |> filter(p => p.ended) |> map(p => p.id)
+        let quedan = Voces |> filter(v => not lists.has(terminadas, v.id))
+        let proxima = Proxima
+        let todas = quedan + (range(len(suenan)) |> map(i => Voz(proxima + i, suenan[i])))
+        let voces = todas[max(len(todas) - a_la_vez, 0):]
+
+        // los que suenan siempre
+        let ss = ecs.miembros(ecs.Miembros, "suena")
+        let fijos = keys(ss) |> map(id => (id, en(ecs.texto(ss[id] else ecs.sin_valores, "sonido"), (ecs.Transforms[id] else ecs.sin_transform).pos)
+            with { volumen: ecs.valor(ss[id] else ecs.sin_valores, "volumen"), tono: ecs.valor(ss[id] else ecs.sin_valores, "tono"), lejos: ecs.valor(ss[id] else ecs.sin_valores, "lejos") }))
+        let cercanos = fijos |> filter(f => lists.has(fonoteca.Nombres, f.1.sonido) and (f.1.lejos <= 0.0 or v3.length(f.1.lugar - oido.pos) < f.1.lejos))
+
+        let ms = values(ecs.miembros(ecs.Miembros, "musica"))
+        let m = if len(ms) == 0 { ecs.sin_valores } else { ms[0] }
+        let pieza = ecs.texto(m, "pieza")
+        let sigue = seguir(Musica, if contains(fonoteca.Pistas, pieza) { pieza } else { "" }, fonoteca.Pistas, Playing, min(Frame.dt, 0.1))
+        // la que sale conserva el suyo
+        let banda = if sigue.pieza == pieza { sigue with { volumen: ecs.valor(m, "volumen") } } else { sigue }
+
+        let piden = (Pedidos |> map(p => p.sonido)) + (fijos |> map(f => f.1.sonido))
+        let malos = (unique(piden) |> filter(n => n != "" and not lists.has(fonoteca.Nombres, n)) |> map(n => "no existe el sonido {n}, en sonidos/"))
+            + (if pieza == "" or contains(fonoteca.Pistas, pieza) { [] } else { ["no existe la música {pieza}, en musica/"] })
+        let nuevos = malos |> filter(e => not lists.has(Faltan, e))
+        if len(nuevos) > 0 {
+            print(join(nuevos, "\n"))
+            Faltan = Faltan + nuevos
+        }
+
+        let callado = len(voces) == 0 and len(cercanos) == 0 and banda.pieza == ""
+        if not (callado and Callado) {
+            // el mismo objeto con otro sonido es otra voz
+            let vs = (voces |> map(v => voz(v.id, lists.index_of(fonoteca.Nombres, v.que.sonido), v.que, oido, efectos, ecs.Pausa, false)))
+                + (cercanos |> map(f => {
+                    let cual = lists.index_of(fonoteca.Nombres, f.1.sonido)
+                    voz(1000000 + (f.0 % 900000) * 1000 + cual, cual, f.1, oido, efectos, ecs.Pausa, true)
+                }))
+            let fuerte = general * opciones.valor(opciones.Puestas, "musica") * banda.volumen * banda.sube * (if ecs.Pausa { 0.4 } else { 1.0 })
+            Mixer = Mix(vs, match fonoteca.Pistas[banda.pieza] {
+                ok(p) => if banda.parte < 0 { [] } else { [AudioStream(banda.id, banda.parte, fuerte, 0.0, banda.muestras, p.q.canales, p.q.hz)] }
+                error(_) => []
+            })
+        }
+        if callado != Callado { Callado = callado }
+        if banda != Musica { Musica = banda }
+        if voces != Voces { Voces = voces }
+        if len(suenan) > 0 { Proxima = Proxima + len(suenan) }
+        if len(Pedidos) > 0 { Pedidos = [] }
+    }
+}

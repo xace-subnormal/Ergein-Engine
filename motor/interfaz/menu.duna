@@ -4,6 +4,8 @@ use "../datos/escenas.duna"
 use "../ecs/ecs.duna"
 use "../ecs/jugador.duna"
 use "pintar.duna"
+use "../sonido/fonoteca.duna"
+use "../sonido/sonar.duna"
 use lists
 
 // Los menús. Con uno abierto, el juego se detiene. esc abre el de pausa, o vuelve; se elige con las
@@ -50,7 +52,8 @@ const del_motor: [string: Menu] = [
     "pausa": con("Pausa", [Boton("Seguir", Seguir), Boton("Guardar partida", Abrir("guardar")), Boton("Cargar partida", Abrir("cargar")),
         Boton("Opciones", Abrir("opciones")), Boton("Salir del juego", Abrir("salir"))]),
     "opciones": con("Opciones", [Deslizador("Sensibilidad del ratón", "sensibilidad", 0.2, 3.0, 0.1), Interruptor("Invertir el ratón", "invertir"),
-        Deslizador("Brillo", "brillo", 0.5, 2.0, 0.1), Boton("Volver", Volver)]),
+        Deslizador("Brillo", "brillo", 0.5, 2.0, 0.1), Deslizador("Volumen", "volumen", 0.0, 1.0, 0.1),
+        Deslizador("Música", "musica", 0.0, 1.0, 0.1), Deslizador("Efectos", "efectos", 0.0, 1.0, 0.1), Boton("Volver", Volver)]),
     "salir": con("¿Salir del juego?", [Aviso("Se pierde lo que no guardaste"), Boton("Volver", Volver), Boton("Salir", Salir)]),
 ]
 
@@ -276,6 +279,22 @@ unsafe process hacer
         if len(antes) > 0 and antes[len(antes) - 1] == "opciones" { opciones.Cambios = opciones.Cambios + 1 }
     }
 }
+
+// Si el juego los tiene en sonidos/, uno al moverse y otro al elegir
+const al_mover: string = "menu_mover"
+const al_elegir: string = "menu_elegir"
+
+process sonar_mover
+    on     changed(Elegida)
+    read   Abiertos, fonoteca.Nombres
+    update sonar.Pedidos
+= { if len(Abiertos) > 0 and lists.has(fonoteca.Nombres, al_mover) { sonar.Pedidos = sonar.Pedidos + [sonar.de(al_mover)] } }
+
+process sonar_elegir
+    on     each(Hecho)
+    read   Hecho, fonoteca.Nombres
+    update sonar.Pedidos
+= { if Hecho != Nada and lists.has(fonoteca.Nombres, al_elegir) { sonar.Pedidos = sonar.Pedidos + [sonar.de(al_elegir)] } }
 
 // Detener el juego, y soltar el ratón mientras tanto
 process detener

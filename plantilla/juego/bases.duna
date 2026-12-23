@@ -31,7 +31,7 @@ fn bloque(material: string) datos.Base = datos.Base([
 fn persona() []datos.Parte = [
     datos.Solido(fisica.solido(fisica.Capsula(0.3, 0.6)) with { centro: t.Vec3(0.0, 0.9, 0.0) }),
     datos.sistema("fisica", ["masa": 70.0]),
-    datos.sistema("personaje", [:]),
+    datos.sistema_con("personaje", [:], ["pasos": "paso"]),
 ]
 
 const todos: [string: datos.Base] = [
@@ -46,26 +46,30 @@ const todos: [string: datos.Base] = [
     "puerta": datos.Base([
         datos.Dibujo("cubo", "azul"),
         datos.Solido(fisica.solido(fisica.Caja(v3.ONE * 0.5))),
-        datos.sistema_con("usable", [:], ["texto": "Entrar"]),
+        datos.sistema_con("usable", [:], ["texto": "Entrar", "sonido": "abrir"]),
         datos.sistema("puerta", [:]),
         // en la escena, si está cerrada: "pide": {"dato": "llave_cuarto", "gasta": 1}
-        datos.sistema("pide", [:]),
+        datos.sistema_con("pide", [:], ["sonido": "cerrado"]),
     ]),
     "umbral": datos.Base([datos.Solido(fisica.sensor(fisica.Caja(v3.ONE * 0.5))), datos.sistema("puerta", [:])]),
     // Se junta al tocarla. El choque es más grande que ella, para no tener que pisarla justo
     "moneda": datos.Base([
         datos.Dibujo("cubo", "dorado"),
         datos.Solido(fisica.sensor(fisica.Caja(t.Vec3(1.2, 1.2, 4.0)))),
-        datos.sistema_con("recoge", [:], ["dato": "monedas", "dice": "Tienes {{monedas}} monedas"]),
+        datos.sistema_con("recoge", [:], ["dato": "monedas", "dice": "Tienes {{monedas}} monedas", "sonido": "moneda"]),
     ]),
     // Se abre con e, una sola vez. Qué tiene lo dice cada uno en la escena
     "cofre": datos.Base([
         datos.Dibujo("cubo", "rojo"),
         datos.Solido(fisica.solido(fisica.Caja(v3.ONE * 0.5))),
-        datos.sistema_con("usable", [:], ["texto": "Abrir"]),
-        datos.sistema_con("recoge", ["queda": 1.0], ["dato": "monedas", "dice": "Encontraste monedas: tienes {{monedas}}"]),
+        datos.sistema_con("usable", [:], ["texto": "Abrir", "sonido": "abrir"]),
+        datos.sistema_con("recoge", ["queda": 1.0], ["dato": "monedas", "dice": "Encontraste monedas: tienes {{monedas}}", "sonido": "moneda"]),
         datos.sistema("pide", [:]),
     ]),
+    // La música de una escena, y algo que suena siempre en un lugar. Cuál, lo dice cada una:
+    // "sistemas": {"musica": {"pieza": "calma"}}    "sistemas": {"suena": {"sonido": "viento"}}
+    "musica": datos.Base([datos.sistema("musica", [:])]),
+    "sonido": datos.Base([datos.sistema("suena", [:])]),
     // Solo un lugar: donde aparece el jugador al llegar
     "llegada": datos.Base([]),
     "cubo_rojo": cubo("rojo"),

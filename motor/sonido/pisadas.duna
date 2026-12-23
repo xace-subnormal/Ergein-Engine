@@ -1,0 +1,53 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../ecs/ecs.duna"
+use "../fisica/personaje.duna"
+use "sonar.duna"
+
+// Los pasos de los personajes que dicen cuál es su sonido: "personaje": {"pasos": "paso"}.
+// Suenan según lo que caminan, y más fuerte al caer
+
+type Pisada { pos: t.Vec3[float], camino: float, solo: float, van: int }
+
+arena Pisadas { data Todas: [int: Pisada] = [:] }
+
+private const volumen: float = 0.45
+private const lejos: float = 14.0
+
+// Cuánto avanza en cada paso: corriendo, más
+fn largo(rapidez: float) float = 0.55 + 0.18 * rapidez
+
+// El volumen del paso que da ahora, o 0
+type Dado { p: Pisada, fuerte: float }
+
+fn pisar(p: Pisada, pos: t.Vec3[float], e: personaje.Estado, dt: float) Dado = {
+    let d = pos - p.pos
+    let l = v3.length(t.Vec3(d.x, 0.0, d.z))
+    let cayo = e.apoyado and p.solo > 0.25
+    // de un lugar a otro de golpe no se camina
+    let camino = if not e.apoyado or l > 1.0 { 0.0 } else { p.camino + l }
+    let da = cayo or camino > largo(l / max(dt, 0.001))
+    Dado(Pisada(pos, if da { 0.0 } else { camino }, e.solo, if da { p.van + 1 } else { p.van }), if cayo { 1.6 } else if da { 1.0 } else { 0.0 })
+}
+
+process sonar_pasos
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Miembros, ecs.Transforms, personaje.Estados
+    update Todas, sonar.Pedidos
+= {
+    let ms = ecs.miembros(ecs.Miembros, "personaje")
+    let ids = keys(ms) |> filter(id => ecs.texto(ms[id] else ecs.sin_valores, "pasos") != "" and contains(ecs.Transforms, id))
+    let antes = Todas
+    let ds = ids |> map(id => {
+        let pos = (ecs.Transforms[id] else ecs.sin_transform).pos
+        (id, pisar(antes[id] else Pisada(pos, 0.0, 0.0, id), pos, personaje.Estados[id] else personaje.inicial, ecs.Cuadro.dt))
+    })
+    let nada: [int: Pisada] = [:]
+    Todas = fold(ds, nada, (m, d) => m with [d.0: d.1.p])
+    let suenan = ds |> filter(d => d.1.fuerte > 0.0)
+    if len(suenan) > 0 {
+        sonar.Pedidos = sonar.Pedidos + (suenan |> map(d => sonar.Pedido(ecs.texto(ms[d.0] else ecs.sin_valores, "pasos"), d.1.p.pos, volumen * d.1.fuerte,
+            // cada uno un poco distinto
+            0.92 + 0.16 * (float(d.1.p.van) * 0.618034 - floor(float(d.1.p.van) * 0.618034)), lejos)))
+    }
+}

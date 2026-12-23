@@ -4,6 +4,7 @@ use "ecs.duna"
 use "jugador.duna"
 use "usar.duna"
 use "pedir.duna"
+use "../sonido/sonar.duna"
 use "../datos/partida.duna"
 use lists
 
@@ -30,8 +31,8 @@ fn destino(v: ecs.Valores) escenas.Destino = escenas.Destino(ecs.texto(v, "escen
 // unsafe para cortar el ciclo: cambia los miembros de "pide" y los datos, que casi todos leen
 unsafe process cruzar
     on     changed(ecs.Cuadro)
-    read   ecs.Cuadro, fisica.Toques, jugador.Quien
-    update Dentro, Vino, Recien, ecs.Miembros, partida.Datos
+    read   ecs.Cuadro, ecs.Transforms, fisica.Toques, jugador.Quien
+    update Dentro, Vino, Recien, ecs.Miembros, partida.Datos, sonar.Pedidos
     write  escenas.Pedida, partida.Aviso
 = {
     let ps = ecs.miembros(ecs.Miembros, "puerta")
@@ -45,7 +46,10 @@ unsafe process cruzar
         if Recien < espera { Recien = Recien + min(ecs.Cuadro.dt, 0.05) }
         else if len(nuevas) > 0 {
             let p = pedir.pasar(ecs.Miembros, partida.Datos, nuevas[0])
-            if p.puede { escenas.Pedida = destino(ps[nuevas[0]] else ecs.sin_valores) } else { partida.Aviso = p.dice }
+            if p.puede { escenas.Pedida = destino(ps[nuevas[0]] else ecs.sin_valores) } else {
+                partida.Aviso = p.dice
+                sonar.Pedidos = sonar.sumar(sonar.Pedidos, ecs.miembros(ecs.Miembros, pedir.sistema)[nuevas[0]] else ecs.sin_valores, ecs.Transforms, nuevas[0])
+            }
             if p.miembros != ecs.Miembros {
                 ecs.Miembros = p.miembros
                 partida.Datos = p.datos
