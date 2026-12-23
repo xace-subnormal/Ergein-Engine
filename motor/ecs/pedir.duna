@@ -1,0 +1,42 @@
+use "ecs.duna"
+use "../datos/dialogos.duna"
+
+// El sistema "pide": sin ese dato de la partida, algo usable no se usa, y un sensor que lleva a
+// otra escena no se cruza:
+//   "sistemas": {"pide": {"dato": "llave_cuarto", "gasta": 1, "dice": "Está cerrada con llave"}}
+// dato     cuál de partida.Datos. Sin él no pide nada, y así una base lo deja listo para la escena
+// cuanto   al menos cuánto; 1 si no se dice
+// es       en vez de cuanto, el texto que tiene que ser: {"dato": "mision", "es": "cueva"}
+// gasta    1 si se lo queda
+// dice     lo que se lee si falta. {monedas} se cambia por ese dato
+// Se pide una sola vez: después el objeto sale del sistema, y la partida lo recuerda. Los datos se
+// consiguen con "recoge" (recoger.duna), en un diálogo, o desde un sistema del juego
+
+const sistema: string = "pide"
+
+type Paso { puede: bool, dice: string, miembros: [string: [int: ecs.Valores]], datos: ecs.Valores }
+
+fn alcanza(v: ecs.Valores, datos: ecs.Valores) bool = {
+    let dato = ecs.texto(v, "dato")
+    let es = ecs.texto(v, "es")
+    let si = if es == "" { ecs.numeros([dato: ecs.valor(v, "cuanto")]) } else { ecs.Valores([:], [dato: es]) }
+    dato == "" or dialogos.cumple(dialogos.Condicion(si, ecs.sin_valores), datos)
+}
+
+// Si se puede con ese, y cómo queda todo
+fn pasar(ms: [string: [int: ecs.Valores]], datos: ecs.Valores, id: int) Paso = {
+    let suyos = ecs.miembros(ms, sistema)
+    match suyos[id] {
+        error(_) => Paso(true, "", ms, datos)
+        ok(v) => {
+            let dato = ecs.texto(v, "dato")
+            let paga = ecs.valor(v, "gasta") != 0.0 and dato != "" and ecs.texto(v, "es") == ""
+            if dato == "" { Paso(true, "", ms, datos) }
+            else if not alcanza(v, datos) { Paso(false, dialogos.con_datos(ecs.texto(v, "dice"), datos), ms, datos) }
+            else {
+                Paso(true, "", ms with [sistema: remove(suyos, id)],
+                    if paga { ecs.encima(datos, ecs.numeros([dato: ecs.valor(datos, dato) - ecs.valor(v, "cuanto")])) } else { datos })
+            }
+        }
+    }
+}

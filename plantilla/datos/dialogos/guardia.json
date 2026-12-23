@@ -2,21 +2,20 @@
   "inicio": {
     "sin": {"ayudo": 1}, "si_no": "pasa",
     "quien": "Guardia",
-    "dice": ["Buenas tardes.", "Junto monedas para arreglar el muro. ¿Me das 5? Tienes {monedas}."],
+    "dice": ["Buenas tardes.", "Junto monedas para arreglar el muro. Si me das 5, te doy la llave del cuarto. Tienes {monedas}."],
     "respuestas": [
-      {"texto": "Aquí tienes", "si": {"monedas": 5}, "suma": {"monedas": -5}, "pone": {"ayudo": 1}, "va": "gracias"},
-      {"texto": "¿Me prestas 5 monedas?", "sin": {"monedas": 5}, "suma": {"monedas": 5}, "va": "presta"},
+      {"texto": "Aquí tienes", "si": {"monedas": 5}, "suma": {"monedas": -5, "llave_cuarto": 1}, "pone": {"ayudo": 1}, "va": "gracias"},
+      {"texto": "¿Dónde hay monedas?", "sin": {"monedas": 5}, "va": "donde"},
       {"texto": "Después vuelvo"}
     ]
   },
-  "presta": {
+  "donde": {
     "quien": "Guardia",
-    "dice": "Está bien, pero me las devuelves.",
-    "va": "inicio"
+    "dice": "Vi cinco por aquí cerca. Una está arriba de la escalera."
   },
   "gracias": {
     "quien": "Guardia",
-    "dice": "Gracias. Va a quedar como nuevo."
+    "dice": "Gracias. Toma la llave: abre la puerta azul."
   },
   "pasa": {
     "quien": "Guardia",

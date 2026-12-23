@@ -15,9 +15,14 @@
     "frente_puerta": {"base":"llegada","pos":[2,0.05,8.6],"giro":[0,180,0]},
     "guardia": {"base":"vecino","pos":[-1.5,0.05,7.5],"giro":[0,180,0],"sistemas":{"habla":{"dialogo":"guardia"}}},
     "jugador": {"base":"jugador","pos":[0,0.1,-3]},
+    "moneda_1": {"base":"moneda","pos":[-3,0.4,-1],"escala":[0.25,0.25,0.06]},
+    "moneda_2": {"base":"moneda","pos":[3,0.4,0],"escala":[0.25,0.25,0.06]},
+    "moneda_3": {"base":"moneda","pos":[8,0.4,6],"escala":[0.25,0.25,0.06]},
+    "moneda_4": {"base":"moneda","pos":[-8,0.4,3],"escala":[0.25,0.25,0.06]},
+    "moneda_5": {"base":"moneda","pos":[5,1.6,6.8],"escala":[0.25,0.25,0.06]},
     "pared": {"base":"bloque","pos":[0,1.5,10],"escala":[8,3,0.5]},
     "piso": {"base":"bloque","pos":[0,-0.5,0],"escala":[40,1,40]},
-    "puerta": {"base":"puerta","pos":[2,1.05,9.7],"escala":[1,2.1,0.12],"sistemas":{"puerta":{"escena":"cuarto","llegada":"entrada"}}},
+    "puerta": {"base":"puerta","pos":[2,1.05,9.7],"escala":[1,2.1,0.12],"sistemas":{"puerta":{"escena":"cuarto","llegada":"entrada"},"pide":{"dato":"llave_cuarto","gasta":1,"dice":"Está cerrada con llave. Quizás el guardia la tenga"}}},
     "rampa": {"base":"bloque","pos":[-5,0.75,4],"giro":[-20,0,0],"escala":[3,0.3,8]}
   }
 }

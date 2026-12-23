@@ -83,6 +83,28 @@ fn errores_habla(c: datos.Celda, bases: [string: datos.Base], dialogos: []string
     })
 }
 
+fn errores_recoge(c: datos.Celda, bases: [string: datos.Base]) []string = {
+    let nada: []string = []
+    fold(keys(c.refs), nada, (es, k) => {
+        let b = datos.propia(c.refs[k] else datos.Referencia(), bases)
+        let se_alcanza = lists.any(objetos.choques_de(b), x => x.sensor) or lists.any(b.partes, p => datos.es_de(p, "usable"))
+        let recoge = match valores_de(b, "recoge") {
+            error(_) => nada
+            ok(v) => (if ecs.texto(v, "dato") == "" { ["referencia {k}: a recoge le falta qué dato suma"] } else { nada })
+                + (if se_alcanza { nada } else { ["referencia {k}: para recogerlo le falta el sistema usable, o un choque que sea sensor"] })
+        }
+        let pide = match valores_de(b, "pide") {
+            error(_) => nada
+            ok(v) => if ecs.texto(v, "dato") == "" or se_alcanza { nada } else { ["referencia {k}: para pedir algo le falta el sistema usable, o un choque que sea sensor"] }
+        }
+        es + recoge + pide
+    })
+}
+
+// Los de todos los sistemas del motor que llevan a algo que está en otro archivo
+fn errores(c: datos.Celda, bases: [string: datos.Base], escenas: []string, dialogos: []string) []string =
+    errores_puertas(c, bases, escenas) + errores_habla(c, bases, dialogos) + errores_recoge(c, bases)
+
 // ------------------------------------------------ llegar
 
 private fn jugador_de(c: datos.Celda, bases: [string: datos.Base]) string =
@@ -108,7 +130,7 @@ private fn vuelta(c: datos.Celda, bases: [string: datos.Base]) float =
 private fn abrir(texto: string, bases: [string: datos.Base], escenas: []string, hablas: []string, llegada: string) !datos.Celda = if texto == "" { error("su archivo no está en {carpeta}, o está vacío") } else {
     let c = try celdas.leer(texto, 960.0 / 540.0)
     let es = datos.errores_celda(c, bases)
-    let ps = if len(es) > 0 { es } else { errores_puertas(c, bases, escenas) + errores_habla(c, bases, hablas) }
+    let ps = if len(es) > 0 { es } else { errores(c, bases, escenas, hablas) }
     let mal = match llegar(c, bases, llegada) { ok(_) => ps, error(e) => ps + [e] }
     if len(mal) > 0 { error(join(mal, "\n")) } else { c }
 }

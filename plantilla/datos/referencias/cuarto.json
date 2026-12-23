@@ -3,6 +3,7 @@
   "entorno": {"hora":16.0},
   "refs": {
     "camara": {"base":"camara_sigue","pos":[0,2,-4]},
+    "cofre": {"base":"cofre","pos":[-2.5,0.3,2.5],"escala":[0.9,0.6,0.6],"sistemas":{"recoge":{"cuanto":10}}},
     "cubo": {"base":"cubo_verde","pos":[1.5,0.5,1]},
     "entrada": {"base":"llegada","pos":[0,0.05,-2.6]},
     "jugador": {"base":"jugador","pos":[0,0.05,0]},

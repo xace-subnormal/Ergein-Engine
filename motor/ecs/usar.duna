@@ -8,10 +8,13 @@ use "../fisica/personaje.duna"
 use "ecs.duna"
 use "jugador.duna"
 use "camara.duna"
+use "pedir.duna"
+use "../datos/partida.duna"
 use lists
 
 // El sistema "usable": el jugador lo usa con e. Es lo que más de frente tiene de lo que está a
-// menos de su distancia, contada desde los ojos, y que nada tape. Qué pasa después lo dice un
+// menos de su distancia, contada desde los ojos, y que nada tape. Si está en "pide" y falta lo que
+// pide, no se usa (pedir.duna). Qué pasa después lo dice un
 // sistema del juego, que corre una vez por cada uso:
 //
 //   process abrir
@@ -104,9 +107,9 @@ fn elegir(is: []paso.Item, ts: [int: ecs.Transform], us: [int: ecs.Valores], yo:
 // Usado puede cambiar cualquier cosa
 unsafe process mirar
     on     changed(Frame)
-    read   Keys, ecs.Pausa, ecs.Transforms, ecs.Miembros, fisica.Cuerpos, fisica.Colisionadores, jugador.Quien, jugador.Quieto, jugador.Mira
-    update Mirado, Apretada
-    write  Usado
+    read   Keys, ecs.Pausa, ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores, jugador.Quien, jugador.Quieto, jugador.Mira
+    update Mirado, Apretada, ecs.Miembros, partida.Datos
+    write  Usado, partida.Aviso
 = {
     let us = ecs.miembros(ecs.Miembros, "usable")
     let yo = jugador.Quien
@@ -116,6 +119,13 @@ unsafe process mirar
     }
     if id != Mirado { Mirado = id }
     let ahora = lists.has(Keys, tecla)
-    if ahora and not Apretada and id >= 0 { Usado = id }
+    if ahora and not Apretada and id >= 0 {
+        let p = pedir.pasar(ecs.Miembros, partida.Datos, id)
+        if p.puede { Usado = id } else { partida.Aviso = p.dice }
+        if p.miembros != ecs.Miembros {
+            ecs.Miembros = p.miembros
+            partida.Datos = p.datos
+        }
+    }
     if ahora != Apretada { Apretada = ahora }
 }

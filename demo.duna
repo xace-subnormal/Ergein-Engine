@@ -17,6 +17,7 @@ use "motor/ecs/camara.duna"
 use "motor/ecs/animar.duna"
 use "motor/ecs/usar.duna"
 use "motor/ecs/puertas.duna"
+use "motor/ecs/recoger.duna"
 use "motor/ecs/letrero.duna"
 use "motor/datos/opciones.duna"
 use "motor/interfaz/pintar.duna"
@@ -68,6 +69,8 @@ init {
     start usar.mirar
     start puertas.cruzar
     start puertas.abrir
+    start recoger.tomar
+    start recoger.tocar
     start letrero.anotar
     start letrero.mostrar
     start opciones.leer

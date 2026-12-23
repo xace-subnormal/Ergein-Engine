@@ -1,0 +1,78 @@
+use "../fisica/fisica.duna"
+use "../datos/partida.duna"
+use "../datos/dialogos.duna"
+use "../datos/instancias.duna"
+use "ecs.duna"
+use "jugador.duna"
+use "usar.duna"
+use "pedir.duna"
+use lists
+
+// El sistema "recoge": suma a un dato de la partida, y el objeto desaparece:
+//   "sistemas": {"recoge": {"dato": "monedas", "cuanto": 5, "dice": "Tienes {monedas} monedas"}}
+// Si es usable se recoge con e; si no, al tocar una de sus formas, que tiene que ser un sensor.
+// Con "queda": 1 no desaparece, pero ya no se puede usar ni recoger: un cofre, por ejemplo.
+// Si además está en "pide", hace falta ese dato (pedir.duna). La partida recuerda lo recogido
+
+const sistema: string = "recoge"
+
+type Recogido { miembros: [string: [int: ecs.Valores]], datos: ecs.Valores, dice: string, queda: bool }
+
+fn recoger(ms: [string: [int: ecs.Valores]], datos: ecs.Valores, id: int) Recogido = {
+    let v = ecs.miembros(ms, sistema)[id] else ecs.sin_valores
+    let dato = ecs.texto(v, "dato")
+    let ahora = ecs.encima(datos, ecs.numeros([dato: ecs.valor(datos, dato) + ecs.valor(v, "cuanto")]))
+    let sin = [sistema, "usable"] |> filter(s => contains(ecs.miembros(ms, s), id))
+    Recogido(fold(sin, ms, (m, s) => m with [s: remove(ecs.miembros(m, s), id)]), ahora,
+        dialogos.con_datos(ecs.texto(v, "dice"), ahora), ecs.valor(v, "queda") != 0.0)
+}
+
+// Los que se recogen con solo tocarlos y no les falta nada
+fn tocados(ms: [string: [int: ecs.Valores]], datos: ecs.Valores, toques: [int: []int], quien: int) []int = {
+    let us = ecs.miembros(ms, "usable")
+    let ps = ecs.miembros(ms, pedir.sistema)
+    keys(ecs.miembros(ms, sistema)) |> filter(id => not contains(us, id) and lists.has(toques[id] else [], quien)
+        and pedir.alcanza(ps[id] else ecs.sin_valores, datos))
+}
+
+// Los dos son unsafe para cortar el ciclo: cambian lo que casi todos leen. Lo que desaparece se
+// quita ya de Transforms, para que una partida guardada en este mismo cuadro no lo tenga dos veces
+unsafe process tomar
+    on     each(usar.Usado)
+    read   usar.Usado
+    update ecs.Miembros, ecs.Transforms, partida.Datos, instancias.Pedidos
+    write  partida.Aviso
+= {
+    let id = usar.Usado
+    if contains(ecs.miembros(ecs.Miembros, sistema), id) {
+        let r = recoger(ecs.Miembros, partida.Datos, id)
+        ecs.Miembros = r.miembros
+        partida.Datos = r.datos
+        if not r.queda {
+            ecs.Transforms = remove(ecs.Transforms, id)
+            instancias.Pedidos = instancias.Pedidos + [instancias.Quitar(id)]
+        }
+        if r.dice != "" { partida.Aviso = r.dice }
+    }
+}
+
+// De a uno por cuadro
+unsafe process tocar
+    on     changed(ecs.Cuadro)
+    read   fisica.Toques, jugador.Quien
+    update ecs.Miembros, ecs.Transforms, partida.Datos, instancias.Pedidos
+    write  partida.Aviso
+= {
+    let ids = tocados(ecs.Miembros, partida.Datos, fisica.Toques, jugador.Quien)
+    if len(ids) > 0 {
+        let p = pedir.pasar(ecs.Miembros, partida.Datos, ids[0])
+        let r = recoger(p.miembros, p.datos, ids[0])
+        ecs.Miembros = r.miembros
+        partida.Datos = r.datos
+        if not r.queda {
+            ecs.Transforms = remove(ecs.Transforms, ids[0])
+            instancias.Pedidos = instancias.Pedidos + [instancias.Quitar(ids[0])]
+        }
+        if r.dice != "" { partida.Aviso = r.dice }
+    }
+}

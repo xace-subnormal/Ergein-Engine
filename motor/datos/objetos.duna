@@ -49,6 +49,10 @@ const del_motor: [string: ecs.Valores] = [
     "puerta": ecs.Valores([:], ["escena": "", "llegada": ""]),
     // al usarlo empieza esa conversación, de datos/dialogos/. Ver motor/interfaz/charla.duna
     "habla": ecs.Valores([:], ["dialogo": ""]),
+    // no se usa ni se cruza sin ese dato de la partida. Ver motor/ecs/pedir.duna
+    "pide": ecs.Valores(["cuanto": 1.0, "gasta": 0.0], ["dato": "", "es": "", "dice": "Todavía no se puede"]),
+    // al usarlo o tocarlo suma a un dato de la partida, y desaparece. Ver motor/ecs/recoger.duna
+    "recoge": ecs.Valores(["cuanto": 1.0, "queda": 0.0], ["dato": "", "dice": ""]),
 ]
 
 arena Objetos {

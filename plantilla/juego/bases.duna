@@ -48,8 +48,24 @@ const todos: [string: datos.Base] = [
         datos.Solido(fisica.solido(fisica.Caja(v3.ONE * 0.5))),
         datos.sistema_con("usable", [:], ["texto": "Entrar"]),
         datos.sistema("puerta", [:]),
+        // en la escena, si está cerrada: "pide": {"dato": "llave_cuarto", "gasta": 1}
+        datos.sistema("pide", [:]),
     ]),
     "umbral": datos.Base([datos.Solido(fisica.sensor(fisica.Caja(v3.ONE * 0.5))), datos.sistema("puerta", [:])]),
+    // Se junta al tocarla. El choque es más grande que ella, para no tener que pisarla justo
+    "moneda": datos.Base([
+        datos.Dibujo("cubo", "dorado"),
+        datos.Solido(fisica.sensor(fisica.Caja(t.Vec3(1.2, 1.2, 4.0)))),
+        datos.sistema_con("recoge", [:], ["dato": "monedas", "dice": "Tienes {{monedas}} monedas"]),
+    ]),
+    // Se abre con e, una sola vez. Qué tiene lo dice cada uno en la escena
+    "cofre": datos.Base([
+        datos.Dibujo("cubo", "rojo"),
+        datos.Solido(fisica.solido(fisica.Caja(v3.ONE * 0.5))),
+        datos.sistema_con("usable", [:], ["texto": "Abrir"]),
+        datos.sistema_con("recoge", ["queda": 1.0], ["dato": "monedas", "dice": "Encontraste monedas: tienes {{monedas}}"]),
+        datos.sistema("pide", [:]),
+    ]),
     // Solo un lugar: donde aparece el jugador al llegar
     "llegada": datos.Base([]),
     "cubo_rojo": cubo("rojo"),

@@ -15,7 +15,7 @@ arena Letrero {
     data Queda: float = 0.0         // segundos que falta mostrar la nota
 }
 
-private const dura: float = 2.0
+private const dura: float = 3.0
 private const capa: string = "motor/notas"
 
 fn frase(ms: [string: [int: ecs.Valores]], mirado: int) string = match ecs.miembros(ms, "usable")[mirado] {

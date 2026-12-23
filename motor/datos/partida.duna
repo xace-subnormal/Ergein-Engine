@@ -244,13 +244,16 @@ process archivar
     read   PorEscribir
     write  Aviso
 = {
-    make_dir(program_path(carpeta))
-    match ruta(PorEscribir.nombre) {
-        ok(r) => {
-            write_file(r, PorEscribir.texto)
-            Aviso = "Partida guardada"
+    // sin nombre no es un pedido: es que la primera escena no se pudo abrir
+    if PorEscribir.nombre != "" {
+        make_dir(program_path(carpeta))
+        match ruta(PorEscribir.nombre) {
+            ok(r) => {
+                write_file(r, PorEscribir.texto)
+                Aviso = "Partida guardada"
+            }
+            error(e) => { Aviso = "No se guardó: {e}" }
         }
-        error(e) => { Aviso = "No se guardó: {e}" }
     }
 }
 

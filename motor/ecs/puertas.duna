@@ -3,13 +3,15 @@ use "../datos/escenas.duna"
 use "ecs.duna"
 use "jugador.duna"
 use "usar.duna"
+use "pedir.duna"
+use "../datos/partida.duna"
 use lists
 
 // El sistema "puerta" lleva a otra escena:
 //   "sistemas": {"puerta": {"escena": "cueva", "llegada": "entrada"}, "usable": {"texto": "Entrar"}}
 // escena es el nombre de su archivo, y llegada, una referencia de ella: ahí aparece el jugador.
 // Si además es usable, se pasa con e; si no, al cruzar una de sus formas, que tiene que ser un
-// sensor
+// sensor. Con el sistema "pide" está cerrada hasta tener lo que pide (pedir.duna)
 
 arena Puertas {
     data Dentro: []int = []         // las que el jugador está cruzando
@@ -25,11 +27,12 @@ fn tocadas(puertas: [int: ecs.Valores], usables: [int: ecs.Valores], toques: [in
 
 fn destino(v: ecs.Valores) escenas.Destino = escenas.Destino(ecs.texto(v, "escena"), ecs.texto(v, "llegada"))
 
-process cruzar
+// unsafe para cortar el ciclo: cambia los miembros de "pide" y los datos, que casi todos leen
+unsafe process cruzar
     on     changed(ecs.Cuadro)
-    read   ecs.Cuadro, ecs.Miembros, fisica.Toques, jugador.Quien
-    update Dentro, Vino, Recien
-    write  escenas.Pedida
+    read   ecs.Cuadro, fisica.Toques, jugador.Quien
+    update Dentro, Vino, Recien, ecs.Miembros, partida.Datos
+    write  escenas.Pedida, partida.Aviso
 = {
     let ps = ecs.miembros(ecs.Miembros, "puerta")
     if Vino != jugador.Quien {
@@ -40,7 +43,14 @@ process cruzar
         let ahora = tocadas(ps, ecs.miembros(ecs.Miembros, "usable"), fisica.Toques, jugador.Quien)
         let nuevas = ahora |> filter(id => not lists.has(Dentro, id))
         if Recien < espera { Recien = Recien + min(ecs.Cuadro.dt, 0.05) }
-        else if len(nuevas) > 0 { escenas.Pedida = destino(ps[nuevas[0]] else ecs.sin_valores) }
+        else if len(nuevas) > 0 {
+            let p = pedir.pasar(ecs.Miembros, partida.Datos, nuevas[0])
+            if p.puede { escenas.Pedida = destino(ps[nuevas[0]] else ecs.sin_valores) } else { partida.Aviso = p.dice }
+            if p.miembros != ecs.Miembros {
+                ecs.Miembros = p.miembros
+                partida.Datos = p.datos
+            }
+        }
         if ahora != Dentro { Dentro = ahora }
     }
 }

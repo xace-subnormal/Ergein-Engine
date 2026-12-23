@@ -1,0 +1,75 @@
+use "../avmath/v3.duna"
+use "../fisica/fisica.duna"
+use "../graphics/types.duna" as g
+use "../datos/datos.duna"
+use "../datos/escenas.duna"
+use "../datos/partida.duna"
+use "ecs.duna"
+use "pedir.duna"
+use "recoger.duna"
+
+fn pide(cuanto: float, gasta: float, es: string) ecs.Valores =
+    ecs.Valores(["cuanto": cuanto, "gasta": gasta], ["dato": "monedas", "es": es, "dice": "Faltan"])
+
+test "lo que pide se paga una sola vez" {
+    let ms = ["pide": [7: pide(5.0, 1.0, "")]]
+    let pobre = pedir.pasar(ms, ecs.numeros(["monedas": 4.0]), 7)
+    assert(not pobre.puede and pobre.dice == "Faltan" and pobre.datos == ecs.numeros(["monedas": 4.0]) and pobre.miembros == ms)
+    let rico = pedir.pasar(ms, ecs.numeros(["monedas": 7.0]), 7)
+    assert(rico.puede and rico.datos == ecs.numeros(["monedas": 2.0]))
+    let otra = pedir.pasar(rico.miembros, rico.datos, 7)
+    assert(otra.puede and otra.datos == rico.datos)
+}
+
+test "sin gastar, por un texto, o sin pedir nada" {
+    let datos = ecs.Valores(["monedas": 5.0], ["mision": "cueva"])
+    let a = pedir.pasar(["pide": [7: pide(5.0, 0.0, "")]], datos, 7)
+    assert(a.puede and a.datos == datos)
+    let m = ecs.Valores(["cuanto": 1.0, "gasta": 1.0], ["dato": "mision", "es": "cueva", "dice": ""])
+    assert(pedir.pasar(["pide": [7: m]], datos, 7) with { miembros: [:] } == pedir.Paso(true, "", [:], datos))
+    assert(not pedir.pasar(["pide": [7: m]], ecs.sin_valores, 7).puede)
+    assert(pedir.pasar(["pide": [7: ecs.sin_valores]], datos, 7).puede and pedir.pasar([:], datos, 7).puede)
+}
+
+fn moneda(queda: float) ecs.Valores = ecs.Valores(["cuanto": 2.0, "queda": queda], ["dato": "monedas", "dice": "Más"])
+
+test "recoger suma, y deja de poder recogerse" {
+    let ms = ["recoge": [3: moneda(1.0), 4: moneda(0.0)], "usable": [3: ecs.sin_valores], "luz": [3: ecs.sin_valores]]
+    let r = recoger.recoger(ms, ecs.numeros(["monedas": 1.0, "otra": 9.0]), 3)
+    assert(r.datos == ecs.numeros(["monedas": 3.0, "otra": 9.0]) and r.queda and r.dice == "Más")
+    assert(keys(ecs.miembros(r.miembros, "recoge")) == [4] and len(ecs.miembros(r.miembros, "usable")) == 0 and len(ecs.miembros(r.miembros, "luz")) == 1)
+    // y la primera vez, cuando el dato todavía no existe
+    assert(recoger.recoger(ms, ecs.sin_valores, 4).datos == ecs.numeros(["monedas": 2.0]))
+}
+
+test "se recoge al tocar lo que no es usable, y si no le falta nada" {
+    let ms = ["recoge": [3: moneda(0.0), 4: moneda(0.0), 5: moneda(0.0), 6: moneda(0.0)], "usable": [4: ecs.sin_valores], "pide": [6: pide(5.0, 0.0, "")]]
+    let toques = [3: [0], 4: [0], 5: [9], 6: [0]]
+    assert(recoger.tocados(ms, ecs.sin_valores, toques, 0) == [3])
+    assert(recoger.tocados(ms, ecs.numeros(["monedas": 5.0]), toques, 0) == [3, 6])
+}
+
+const amb: ecs.Ambiente = ecs.Ambiente(v3.J, i32(0), 1.5, g.despejado, -1.0, 0.0)
+
+fn bases() [string: datos.Base] = [
+    "moneda": datos.Base([datos.Solido(fisica.sensor(fisica.Esfera(1.0))), datos.Sistema("recoge", moneda(0.0))]),
+    "muda": datos.Base([datos.Sistema("recoge", ecs.Valores(["cuanto": 1.0], ["dato": ""])), datos.Sistema("pide", pide(1.0, 0.0, ""))]),
+    "camara": datos.Base([datos.sistema("camara", [:])]),
+]
+
+test "lo mal puesto se avisa" {
+    let c = datos.Celda(["a": datos.en("moneda", ecs.sin_transform), "b": datos.en("muda", ecs.sin_transform)], "a", amb)
+    assert(escenas.errores_recoge(c, bases()) == ["referencia b: a recoge le falta qué dato suma",
+        "referencia b: para recogerlo le falta el sistema usable, o un choque que sea sensor", "referencia b: para pedir algo le falta el sistema usable, o un choque que sea sensor"])
+}
+
+// Quitarlo de Transforms alcanza para que una partida lo dé por quitado
+test "una partida guardada al recoger algo ya no lo tiene" {
+    let c = datos.Celda(["a": datos.en("moneda", ecs.sin_transform), "cam": datos.en("camara", ecs.sin_transform)], "cam", amb)
+    let i = datos.armar(c, bases(), 0)
+    let r = partida.recordar(i with { transforms: remove(i.transforms, 0) }, c, bases(), -1.0)
+    assert(r.quitadas == ["a"])
+    assert(nombres(partida.armar(c, bases(), 10, r, partida.igual).origenes) == ["cam"])
+}
+
+fn nombres(os: [int: datos.Origen]) []string = keys(os) |> map(k => (os[k] else datos.Origen()).nombre)
