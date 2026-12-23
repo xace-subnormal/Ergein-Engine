@@ -1,0 +1,254 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+
+// Por dónde se puede caminar. El suelo se mira cada 20 cm, y lo que está libre se junta en zonas:
+// rectángulos que se cruzan en línea recta, unidos por bordes. Una sala vacía es una sola zona.
+// Vale para alguien de 0.3 m de radio y 1.8 m de alto que sube escalones de 0.35 m y cuestas de
+// 50 grados, como el personaje de siempre. Puede haber pisos uno sobre otro
+
+const paso_: float = 0.2
+private const ancho_: float = 0.1       // lo que se engordan las paredes; el resto del radio es una celda
+private const alto: float = 1.8
+private const escalon: float = 0.35
+private const pendiente: float = 0.64   // coseno de 50 grados
+private const lado: int = 64            // celdas de una zona, a lo más
+private const demasiadas: int = 600000
+
+// Algo que no se mueve. m: sus ejes; h: la mitad de cada lado
+type Bloque { c: t.Vec3[float], m: t.Mat3[float], h: t.Vec3[float] }
+
+// Un lugar marcado en la escena. costo: cuánto cuesta caminar por él, 1 lo normal
+type Area { nombre: string, b: Bloque, costo: float }
+
+// El borde entre las zonas a y b, de p a q. sobre_x: si se cruza hacia x; si no, hacia z
+type Borde { a: int, b: int, p: t.Vec3[float], q: t.Vec3[float], sobre_x: bool }
+
+// Las celdas van por columna: las de la columna c son de desde[c] a desde[c + 1]
+type Mapa {
+    x0: float, z0: float, nx: int, nz: int
+    desde: []int
+    ys: []float
+    zona: []int                 // la de cada celda, o -1
+    costos: []float             // de cada zona
+    minimo: float               // el menor de todos, o 1
+    esquinas: []t.Vec3[float]   // dos por zona: su primera y su última celda
+    bordes: []Borde
+    // los bordes de la zona z son de_zona[inicio[z]:inicio[z + 1]]
+    inicio: []int
+    de_zona: []int
+}
+
+const vacio: Mapa = Mapa(0.0, 0.0, 0, 0, [0], [], [], [], 1.0, [], [], [0], [])
+
+fn bloque(tr_pos: t.Vec3[float], rot: t.Quat[float], c: fisica.Colisionador) Bloque = Bloque(
+    tr_pos + q.rotate(rot, c.centro), q.to_m3(q.mul(rot, c.giro)),
+    match c.forma { Caja(h) => h, Esfera(r) => v3.ONE * r, Capsula(r, medio) => t.Vec3(r, medio + r, r) })
+
+fn bloques(is: []paso.Item) []Bloque = {
+    let nada: []Bloque = []
+    fold(is, nada, (r, i) => r + (i.cols |> filter(c => not c.sensor) |> map(c => bloque(i.tr.pos, i.tr.rot, c))))
+}
+
+private fn medida(b: Bloque) t.Vec3[float] = t.Vec3(
+    abs(b.m.c0.x) * b.h.x + abs(b.m.c1.x) * b.h.y + abs(b.m.c2.x) * b.h.z,
+    abs(b.m.c0.y) * b.h.x + abs(b.m.c1.y) * b.h.y + abs(b.m.c2.y) * b.h.z,
+    abs(b.m.c0.z) * b.h.x + abs(b.m.c1.z) * b.h.y + abs(b.m.c2.z) * b.h.z)
+
+fn adentro(b: Bloque, p: t.Vec3[float]) bool = {
+    let d = p - b.c
+    abs(v3.dot(d, b.m.c0)) <= b.h.x and abs(v3.dot(d, b.m.c1)) <= b.h.y and abs(v3.dot(d, b.m.c2)) <= b.h.z
+}
+
+// ------------------------------------------------ las celdas
+
+// De dónde a dónde atraviesa un bloque una vertical; ny: qué tan plano es arriba
+type Tramo { abajo: float, arriba: float, ny: float }
+
+private const no_toca: Tramo = Tramo(1.0, -1.0, 0.0)
+
+// o y d: el punto y la vertical, sobre uno de los ejes
+private fn cortar(r: Tramo, o: float, d: float, h: float) Tramo =
+    if abs(d) < 0.000001 { if abs(o) <= h { r } else { no_toca } } else {
+        let a = (-h - o) / d
+        let b = (h - o) / d
+        let hasta = max(a, b)
+        Tramo(max(r.abajo, min(a, b)), min(r.arriba, hasta), if hasta < r.arriba { abs(d) } else { r.ny })
+    }
+
+// Solo se engorda hacia los costados
+private fn mas(d: float, gordo: float) float = if abs(d) < 0.7 { gordo } else { 0.0 }
+
+private fn atravesar(b: Bloque, x: float, z: float, gordo: float) Tramo = {
+    let p = t.Vec3(x - b.c.x, 0.0, z - b.c.z)
+    let libre = Tramo(-1000000.0, 1000000.0, 0.0)
+    let r1 = cortar(libre, v3.dot(p, b.m.c0), b.m.c0.y, b.h.x + mas(b.m.c0.y, gordo))
+    let r2 = cortar(r1, v3.dot(p, b.m.c1), b.m.c1.y, b.h.y + mas(b.m.c1.y, gordo))
+    let r3 = cortar(r2, v3.dot(p, b.m.c2), b.m.c2.y, b.h.z + mas(b.m.c2.y, gordo))
+    if r3.abajo > r3.arriba { no_toca } else { Tramo(r3.abajo + b.c.y, r3.arriba + b.c.y, r3.ny) }
+}
+
+// A qué alturas se puede estar parado en ese punto
+fn pisos(bs: []Bloque, cuales: []int, x: float, z: float) []float = {
+    let justos = cuales |> map(k => atravesar(bs[k], x, z, 0.0)) |> filter(r => r.abajo <= r.arriba)
+    let gordos = cuales |> map(k => atravesar(bs[k], x, z, ancho_)) |> filter(r => r.abajo <= r.arriba)
+    let ys: []float = justos
+        |> filter(r => r.ny >= pendiente)
+        |> map(r => r.arriba)
+        |> filter(y => count(justos |> filter(s => s.arriba > y + 0.01 and s.abajo < y + alto)) == 0
+            and count(gordos |> filter(s => s.arriba > y + escalon and s.abajo < y + alto)) == 0)
+    if len(ys) < 2 { ys } else {
+        let orden = sort(ys)
+        range(len(orden)) |> filter(i => i == 0 or orden[i] > orden[i - 1] + 0.02) |> map(i => orden[i])
+    }
+}
+
+fn armar(bs: []Bloque, areas: []Area) Mapa = if len(bs) == 0 { vacio } else {
+    let ms = bs |> map(b => medida(b))
+    let k = range(len(bs))
+    let x0 = fold(k, bs[0].c.x, (m, i) => min(m, bs[i].c.x - ms[i].x))
+    let z0 = fold(k, bs[0].c.z, (m, i) => min(m, bs[i].c.z - ms[i].z))
+    let nx = int(ceil((fold(k, x0, (m, i) => max(m, bs[i].c.x + ms[i].x)) - x0) / paso_))
+    let nz = int(ceil((fold(k, z0, (m, i) => max(m, bs[i].c.z + ms[i].z)) - z0) / paso_))
+    if nx * nz > demasiadas { vacio } else { con_celdas(bs, ms, areas, x0, z0, nx, nz) }
+}
+
+private const cajon: int = 10           // celdas de lado de un cajón, para mirar solo lo cercano
+
+private fn con_celdas(bs: []Bloque, ms: []t.Vec3[float], areas: []Area, x0: float, z0: float, nx: int, nz: int) Mapa = {
+    let cx = nx / cajon + 1
+    let cz = nz / cajon + 1
+    let largo = paso_ * float(cajon)
+    let cajones: [][]int = range(cx * cz) |> map(c => {
+        let xa = x0 + float(c % cx) * largo - 0.2
+        let za = z0 + float(c / cx) * largo - 0.2
+        range(len(bs)) |> filter(i => abs(bs[i].c.x - xa - largo / 2.0 - 0.2) <= ms[i].x + largo / 2.0 + 0.2 and abs(bs[i].c.z - za - largo / 2.0 - 0.2) <= ms[i].z + largo / 2.0 + 0.2)
+    })
+    let columnas: [][]float = range(nx * nz) |> map(c => {
+        let ix = c % nx
+        let iz = c / nx
+        pisos(bs, cajones[iz / cajon * cx + ix / cajon], x0 + (float(ix) + 0.5) * paso_, z0 + (float(iz) + 0.5) * paso_)
+    })
+    let desde = fold(columnas, [0], (r, ys) => r + [r[len(r) - 1] + len(ys)])
+    let sin: []float = []
+    let ys = fold(columnas, sin, (r, c) => fold(c, r, (r2, y) => r2 + [y]))
+    let nada: []int = []
+    let col = fold(range(nx * nz), nada, (r, c) => fold(range(desde[c + 1] - desde[c]), r, (r2, i) => r2 + [c]))
+    en_zonas(desde, ys, col, areas, x0, z0, nx, nz)
+}
+
+// La celda de la columna c que está a la altura de y, o -1
+private fn a_la_altura(desde: []int, ys: []float, c: int, y: float, tolera: float) int =
+    fold(range(desde[c + 1] - desde[c]), -1, (m, i) => {
+        let k = desde[c] + i
+        if abs(ys[k] - y) <= tolera and (m < 0 or abs(ys[k] - y) < abs(ys[m] - y)) { k } else { m }
+    })
+
+private type Rejilla { desde: []int, ys: []float, col: []int, x0: float, z0: float, nx: int, nz: int }
+
+private fn vecina(r: Rejilla, k: int, dx: int, dz: int) int = {
+    let x = r.col[k] % r.nx + dx
+    let z = r.col[k] / r.nx + dz
+    if x < 0 or z < 0 or x >= r.nx or z >= r.nz { -1 } else { a_la_altura(r.desde, r.ys, z * r.nx + x, r.ys[k], escalon) }
+}
+
+private fn en(r: Rejilla, k: int) t.Vec3[float] =
+    t.Vec3(r.x0 + (float(r.col[k] % r.nx) + 0.5) * paso_, r.ys[k], r.z0 + (float(r.col[k] / r.nx) + 0.5) * paso_)
+
+// v, si se puede ir ahí desde k y cuesta lo mismo
+private fn junto(viva: []bool, costo: []float, k: int, v: int) int = if v >= 0 and viva[k] and viva[v] and costo[v] == costo[k] { v } else { -1 }
+
+private fn en_zonas(desde: []int, ys: []float, col: []int, areas: []Area, x0: float, z0: float, nx: int, nz: int) Mapa = {
+    let n = len(ys)
+    let e = Rejilla(desde, ys, col, x0, z0, nx, nz)
+    // lo que está al lado de un borde o de una pared no se usa: es el radio de quien camina
+    let viva: []bool = range(n) |> map(k => vecina(e, k, 1, 0) >= 0 and vecina(e, k, -1, 0) >= 0 and vecina(e, k, 0, 1) >= 0 and vecina(e, k, 0, -1) >= 0
+        and vecina(e, k, 1, 1) >= 0 and vecina(e, k, -1, 1) >= 0 and vecina(e, k, 1, -1) >= 0 and vecina(e, k, -1, -1) >= 0)
+    let costo: []float = range(n) |> map(k => fold(areas, 1.0, (c, a) => if a.costo != 1.0 and adentro(a.b, en(e, k)) { a.costo } else { c }))
+    // tiras a lo largo de x, con el nombre de su primera celda
+    let cada: []int = range(n) |> map(k => k)
+    let ninguna: []int = range(n) |> map(k => -1)
+    let tira = fold(range(n), cada, (r, k) => {
+        let izq = if col[k] % nx % lado == 0 { -1 } else { junto(viva, costo, k, vecina(e, k, -1, 0)) }
+        if izq < 0 { r } else { r with [k: r[izq]] }
+    })
+    let cero: []int = range(n) |> map(k => 0)
+    let mide = fold(range(n), cero, (r, k) => r with [tira[k]: r[tira[k]] + 1])
+    // cuántas celdas de cada tira dan a la misma tira de atrás
+    let atras: []int = range(n) |> map(k => junto(viva, costo, k, vecina(e, k, 0, -1)))
+    let calza = fold(range(n), cero, (r, k) => {
+        let de = atras[tira[k]]
+        if atras[k] >= 0 and de >= 0 and tira[atras[k]] == tira[de] { r with [tira[k]: r[tira[k]] + 1] } else { r }
+    })
+    // las tiras iguales y seguidas son una zona
+    let bloque_ = fold(range(n), cada, (r, k) => {
+        let de = atras[k]
+        if tira[k] != k or de < 0 or col[k] / nx % lado == 0 or tira[de] != de or mide[de] != mide[k] or calza[k] != mide[k] { r } else { r with [k: r[de]] }
+    })
+    let cabezas = range(n) |> filter(k => viva[k] and tira[k] == k and bloque_[k] == k)
+    let numero = fold(range(len(cabezas)), ninguna, (r, i) => r with [cabezas[i]: i])
+    let zona: []int = range(n) |> map(k => if viva[k] { numero[bloque_[tira[k]]] } else { -1 })
+    let ultimas = fold(range(n), cabezas, (r, k) => if zona[k] < 0 { r } else { r with [zona[k]: k] })
+    let esquinas: []t.Vec3[float] = range(len(cabezas) * 2) |> map(i => en(e, if i % 2 == 0 { cabezas[i / 2] } else { ultimas[i / 2] }))
+    let sin_bordes: []Borde = []
+    let bordes = fold([true, false], sin_bordes, (r, sobre_x) => r + bordes_hacia(e, zona, range(n) |> map(k => if sobre_x { vecina(e, k, 1, 0) } else { vecina(e, k, 0, 1) }), len(cabezas), sobre_x))
+    let sin_lados: [](int, int) = []
+    let lados: [](int, int) = sort(fold(range(len(bordes)), sin_lados, (r, i) => r + [(bordes[i].a, i), (bordes[i].b, i)]))
+    let ceros: []int = range(len(cabezas) + 1) |> map(i => 0)
+    let por_zona = fold(lados, ceros, (r, l) => r with [l.0 + 1: r[l.0 + 1] + 1])
+    let inicio = fold(range(len(cabezas)), por_zona, (r, i) => r with [i + 1: r[i + 1] + r[i]])
+    Mapa(x0, z0, nx, nz, desde, ys, zona, cabezas |> map(k => costo[k]), fold(cabezas, 1.0, (r, k) => min(r, costo[k])), esquinas, bordes, inicio, lados |> map(l => l.1))
+}
+
+// Los tramos seguidos de celdas de una zona que dan a otra, hacia x o hacia z
+private fn bordes_hacia(e: Rejilla, zona: []int, otra: []int, cuantas: int, sobre_x: bool) []Borde = {
+    let pares = range(len(zona))
+        |> filter(k => zona[k] >= 0 and otra[k] >= 0 and zona[otra[k]] >= 0 and zona[otra[k]] != zona[k])
+        |> map(k => ((zona[k] * cuantas + zona[otra[k]]) * 100000 + (if sobre_x { e.col[k] / e.nx } else { e.col[k] % e.nx }), k))
+    let orden: [](int, int) = sort(pares)
+    let cortes = range(len(orden)) |> filter(i => i == 0 or orden[i].0 != orden[i - 1].0 + 1)
+    let hacia = if sobre_x { v3.I } else { v3.K }
+    let al_lado = if sobre_x { v3.K } else { v3.I }
+    range(len(cortes)) |> map(i => {
+        let a = orden[cortes[i]].1
+        let z = orden[(if i + 1 < len(cortes) { cortes[i + 1] } else { len(orden) }) - 1].1
+        Borde(zona[a], zona[otra[a]], en(e, a) + (hacia - al_lado) * (paso_ / 2.0), en(e, z) + (hacia + al_lado) * (paso_ / 2.0), sobre_x)
+    })
+}
+
+// ------------------------------------------------ preguntas
+
+private const alrededor: [](int, int) = sort_by(range(225) |> map(i => (i % 15 - 7, i / 15 - 7)), d => d.0 * d.0 + d.1 * d.1)
+
+// La celda donde está parado eso, o la más cercana a no más de metro y medio; -1 si no hay
+fn celda(m: Mapa, p: t.Vec3[float]) int = {
+    let ix = int(floor((p.x - m.x0) / paso_))
+    let iz = int(floor((p.z - m.z0) / paso_))
+    fold(alrededor, -1, (r, d) => {
+        let x = ix + d.0
+        let z = iz + d.1
+        if r >= 0 or x < 0 or z < 0 or x >= m.nx or z >= m.nz { r } else {
+            let k = a_la_altura(m.desde, m.ys, z * m.nx + x, p.y, 1.0)
+            if k >= 0 and m.zona[k] >= 0 { k } else { r }
+        }
+    })
+}
+
+// Dónde queda esa celda. La columna se busca por mitades
+fn lugar(m: Mapa, k: int) t.Vec3[float] = {
+    let c = columna(m.desde, k, 0, len(m.desde) - 1)
+    t.Vec3(m.x0 + (float(c % m.nx) + 0.5) * paso_, m.ys[k], m.z0 + (float(c / m.nx) + 0.5) * paso_)
+}
+
+private fn columna(desde: []int, k: int, a: int, b: int) int = if b - a <= 1 { a } else {
+    let c = (a + b) / 2
+    if desde[c] <= k { columna(desde, k, c, b) } else { columna(desde, k, a, c) }
+}
+
+// Si ese punto está justo sobre esa celda
+fn en_celda(m: Mapa, k: int, p: t.Vec3[float]) bool = {
+    let c = lugar(m, k)
+    abs(c.x - p.x) <= paso_ / 2.0 and abs(c.z - p.z) <= paso_ / 2.0
+}

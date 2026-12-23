@@ -5,7 +5,7 @@ use "../motor/ecs/ecs.duna"
 // Un sistema también puede poner y quitar objetos (motor/datos/instancias.duna), responder cuando el
 // jugador usa algo (motor/ecs/usar.duna) y llevarlo a otra escena (motor/datos/escenas.duna).
 // Responder a lo que se elige en un menú o en un diálogo: motor/interfaz/menu.duna y charla.duna.
-// Hacer sonar algo: motor/sonido/sonar.duna.
+// Hacer sonar algo: motor/sonido/sonar.duna. Mandar a un personaje a un lugar: motor/caminos/andar.duna.
 // Lo que pide un dato de la partida, y lo que se recoge: motor/ecs/pedir.duna y recoger.duna.
 // Qué se guarda en una partida, y cómo hacer que algo quede guardado: motor/datos/partida.duna.
 // Para agregarlo: su nombre y sus valores en todos, su process aquí y su start en demo.duna.

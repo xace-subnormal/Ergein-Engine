@@ -27,6 +27,7 @@ use "motor/interfaz/charla.duna"
 use "motor/sonido/fonoteca.duna"
 use "motor/sonido/sonar.duna"
 use "motor/sonido/pisadas.duna"
+use "motor/caminos/andar.duna"
 
 init {
     window("Motor", 960, 540)
@@ -54,6 +55,7 @@ init {
     load fonoteca.Fonoteca
     load sonar.Sonar
     load pisadas.Pisadas
+    load andar.Andar
     start cargar.cargar_shaders
     start cargar.cargar_basicos
     start cargar.vigilar
@@ -93,6 +95,10 @@ init {
     start fonoteca.incorporar
     start pisadas.sonar_pasos
     start sonar.mezclar
+    start andar.vigilar
+    start andar.armar
+    start andar.trazar
+    start andar.pensar
     start dialogos.vigilar
     start charla.hablar
     start charla.seguir

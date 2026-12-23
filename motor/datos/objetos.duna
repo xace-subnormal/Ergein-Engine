@@ -56,6 +56,12 @@ const del_motor: [string: ecs.Valores] = [
     "recoge": ecs.Valores(["cuanto": 1.0, "queda": 0.0], ["dato": "", "dice": "", "sonido": ""]),
     // suena siempre, donde está; lejos: a cuántos metros deja de oírse. Ver motor/sonido/sonar.duna
     "suena": ecs.Valores(["volumen": 1.0, "tono": 1.0, "lejos": 15.0], ["sonido": ""]),
+    // caminan solos. Ver motor/caminos/andar.duna
+    "persigue": ecs.numeros(["distancia": 2.5, "desde": 0.0, "rapidez": 1.0]),
+    "ronda": ecs.Valores(["rapidez": 0.4, "espera": 2.0], ["por": ""]),
+    "pasea": ecs.Valores(["radio": 6.0, "rapidez": 0.35, "espera": 4.0], ["zona": ""]),
+    // un lugar para pasear, o por donde prefieren pasar (costo menor que 1) o no
+    "zona": ecs.numeros(["costo": 1.0]),
     // la música de la escena, de musica/
     "musica": ecs.Valores(["volumen": 1.0], ["pieza": ""]),
 ]

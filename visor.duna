@@ -20,6 +20,8 @@
 //   1, 2, 3         mover, girar o escalar. Al escalar, el cubo del centro cambia los tres
 //                   ejes: arrastrar hacia la derecha agranda
 //   h               mostrar u ocultar con qué choca cada cosa (celeste: un sensor)
+//   k               mostrar u ocultar por dónde pueden caminar los personajes, en zonas; en
+//                   celeste, los lugares marcados con el sistema "zona"
 //   n, m            atrasar o adelantar la hora, si la escena tiene; shift más rápido
 //   b               hornear la luz de lo que no se mueve: oclusión, y sombras de las lámparas
 //                   y del sol a lo lejos. Si después algo cambia, hay que repetirlo
@@ -53,6 +55,9 @@ use "motor/datos/celdas.duna"
 use "motor/editor/gizmo.duna"
 use "motor/editor/escena.duna"
 use "motor/editor/choque.duna"
+use "motor/editor/caminable.duna"
+use "motor/caminos/zonas.duna"
+use "motor/fisica/paso.duna"
 use "motor/editor/colocar.duna"
 use "motor/datos/objetos.duna"
 use "motor/datos/estaticos.duna"
@@ -118,6 +123,9 @@ arena Visor {
     data Previos: []Antes = []              // para deshacer en los objetos
     data Forma: int = 0                     // la elegida, de las del objeto abierto
     data VerChoques: bool = false
+    data VerZonas: bool = false
+    data Fijos: []zonas.Bloque = []
+    data LineasZonas: []g.Objeto = []
     data Clip: int = -1                     // qué animación del objeto abierto se ve, o -1
     // lo que se está por colocar; sin base, nada
     data Paleta: datos.Referencia = datos.en("", ecs.sin_transform)
@@ -276,7 +284,7 @@ write recursos.Materiales, objetos.Conocidos, objetos.Descritos
 process teclear
 on     each(Key)
 read   Key
-update Tecleo, Pedida, Modo, VerChoques, PedidosHorno
+update Tecleo, Pedida, Modo, VerChoques, VerZonas, PedidosHorno
 = {
     let e = Tecleo
     if e.eje < 0 {
@@ -296,6 +304,7 @@ update Tecleo, Pedida, Modo, VerChoques, PedidosHorno
         if Key == "r" { Pedida = Orden(Pedida.n + 1, Quitar) }
         if Key == "b" { PedidosHorno = PedidosHorno + 1 }
         if Key == "h" { VerChoques = not VerChoques }
+        if Key == "k" { VerZonas = not VerZonas }
         if Key == "v" { Pedida = Orden(Pedida.n + 1, Animar) }
         if Key == "p" { Pedida = Orden(Pedida.n + 1, Colocar) }
         if Key == "esc" { Pedida = Orden(Pedida.n + 1, Salir) }
@@ -727,9 +736,29 @@ update Vigente, EstadoHorno
     if estado != EstadoHorno { EstadoHorno = estado }
 }
 
+// De a poco: al arrastrar algo las zonas lo siguen unas veces por segundo
+process ver_zonas
+on     tick(250ms), changed(VerZonas)
+read   VerZonas, Celda, Bases, Abierto
+update Fijos, LineasZonas
+= {
+    if not VerZonas or Abierto != "" {
+        if len(LineasZonas) > 0 { LineasZonas = [] }
+        if len(Fijos) > 0 { Fijos = [] }
+    } else {
+        let i = datos.armar(Celda, Bases, 0)
+        let quietos: [int: []fisica.Colisionador] = i.colisionadores |> filter(e => not contains(i.cuerpos, e.key)) |> fold([:], (m, e) => m with [e.key: e.value])
+        let bs = zonas.bloques(paso.items(i.transforms, [:], quietos))
+        if bs != Fijos {
+            Fijos = bs
+            LineasZonas = caminable.lineas(zonas.armar(bs, []))
+        }
+    }
+}
+
 process dibujar
 on    changed(Frame)
-read  Frame, Time, Bases, Abierto, Forma, Clip, recursos.Animaciones, Paleta, VerChoques, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, Horneada, Vigente
+read  Frame, Time, Bases, Abierto, Forma, Clip, recursos.Animaciones, Paleta, VerChoques, VerZonas, LineasZonas, Celda, Vista, Elegido, Modo, Mano, Manija, recursos.Medidas, recursos.Modelos, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, Horneada, Vigente
 write Drawing, Passes
 update render.Sombras, render.Con
 = {
@@ -749,6 +778,12 @@ update render.Sombras, render.Con
             fold(range(len(cs)), os, (os2, i) => os2 + choque.lineas(cs[i], r.lugar, gizmo.largo(Vista, r.lugar.pos) * 0.012, Abierto == "" or i == Forma))
         })
     }
+    // los lugares marcados
+    let marcas = if not VerZonas or Abierto != "" { nada } else {
+        fold(values(celda.refs), nada, (os, r) => if lists.any(datos.propia(r, Bases).partes, p => datos.es_de(p, "zona")) {
+            os + choque.lineas(fisica.sensor(fisica.Caja(v3.ONE * 0.5)), r.lugar, gizmo.largo(Vista, r.lugar.pos) * 0.012, true)
+        } else { os })
+    }
     let manijas = if Abierto == "" { nada } else {
         match choque_en(Bases, Abierto, Forma) {
             ok(c) => escena.manijas(modo, Vista, choque.lugar(c), Manija)
@@ -758,7 +793,7 @@ update render.Sombras, render.Con
     let modelo = if Abierto == "" { "" } else { modelo_de(Bases[Abierto] else datos.Base()) }
     let pose = pose_de(recursos.Animaciones[modelo] else esqueleto.Poses(), Clip, Time)
     let suyos = escena.referencias(celda, Bases) |> map(o => if len(pose) > 0 and o.malla == modelo and o.material == "" { o with { pose: pose } } else { o })
-    let objetos_ = suyos + escena.grilla() + choques + elegido + manijas
+    let objetos_ = suyos + escena.grilla() + LineasZonas + marcas + choques + elegido + manijas
     let armada = datos.armar(celda, Bases, 0)
     let luz = if Vigente and Abierto == "" { Horneada.luz } else { horneado.nada }
     let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo, dibujo.luces(armada.transforms, estaticos.con_canales(armada.luces, datos.entidades(celda, 0), luz.canales)), Celda.entorno.clima, horas.momento(Celda.entorno.hora))
@@ -812,6 +847,7 @@ init {
     start hornear_escena on error continue
     start poner_horneada
     start revisar_horneada on error continue
+    start ver_zonas on error continue
     start dibujar on error continue
     start escribir_hud
 }

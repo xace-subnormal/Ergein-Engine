@@ -1,0 +1,321 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../ecs/jugador.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+use "../fisica/personaje.duna"
+use "../datos/instancias.duna"
+use "../datos/escenas.duna"
+use "../datos/datos.duna"
+use "../interfaz/charla.duna"
+use "zonas.duna"
+use "rutas.duna"
+use lists
+
+// Los personajes que caminan solos. Cada uno está en uno de estos sistemas, o en varios; manda el
+// primero que tenga algo que hacer:
+//   "persigue": {"distancia": 2.5, "desde": 10}     va con el jugador, si está a menos de desde
+//                                                   metros (0: siempre)
+//   "ronda": {"por": "esquina, puerta", "espera": 3}  va de una referencia a otra, y vuelta a
+//                                                   empezar; en cada una mira hacia donde mira ella
+//   "pasea": {"radio": 6, "espera": 4}              da vueltas cerca de donde está en la escena
+//   "pasea": {"zona": "plaza"}                      o dentro de una zona
+// rapidez, en todos: 1 es su velocidad de caminar. espera: segundos, más o menos.
+// Una zona es una referencia en el sistema "zona", que mide lo que diga su escala. Con "costo"
+// menor que 1 prefieren pasar por ella (una vereda); con más, la evitan (el pasto).
+// Desde un sistema se manda a uno a un lugar, y al llegar se publica en Llego:
+//   update andar.Ordenes
+//   andar.Ordenes = andar.Ordenes with [id: andar.Orden(p, 0.6)]
+// Las rutas salen de zonas.duna y rutas.duna
+
+type Orden { a: t.Vec3[float], rapidez: float }
+
+// Lo que hace uno ahora. n: el número de la ruta que pidió; pide: si todavía no la tiene.
+// lleva: qué tan rápido va, de 0 en adelante
+type Andante {
+    n: int, pide: bool, a: t.Vec3[float], puntos: []t.Vec3[float], va: int
+    espera: float, mira: t.Vec3[float], gira_en: float
+    dir: t.Vec3[float], lleva: float, pos: t.Vec3[float], trabado: float
+    etapa: int, hace: float, mapa: int
+}
+
+const parado: Andante = Andante(0, false, v3.ZERO, [], 0, 0.0, v3.ZERO, 0.0, v3.ZERO, 0.0, v3.ZERO, 0.0, 0, 0.0, 0)
+
+type Pedida { id: int, n: int, de: t.Vec3[float], a: t.Vec3[float] }
+type Hallada { id: int, n: int, puntos: []t.Vec3[float] }
+
+arena Andar {
+    data Ordenes: [int: Orden] = [:]
+    data Llego: int = -1
+    data Andantes: [int: Andante] = [:]
+    data Fijos: []zonas.Bloque = []         // de lo que salió el mapa
+    data Areas: []zonas.Area = []
+    data Mapa: zonas.Mapa = zonas.vacio
+    data Vuelta: int = 0                    // cuántas veces se armó
+    data Pedidas: []Pedida = []
+    data Halladas: []Hallada = []
+}
+
+private const de_caminar: []string = ["persigue", "ronda", "pasea"]
+
+fn semilla(id: int, n: int) int = id * 131 + n * 17
+
+private fn plano(v: t.Vec3[float]) t.Vec3[float] = t.Vec3(v.x, 0.0, v.z)
+
+// ------------------------------------------------ seguir una ruta
+
+// Alguien o algo que se puede cruzar en el camino
+type Otro { pos: t.Vec3[float], radio: float }
+
+private const gira: float = 4.5             // radianes por segundo que cambia de rumbo
+private const adelante: float = 0.7         // mira la ruta un poco más allá: así dobla con curvas
+private const cerca: float = 0.35
+
+// El punto que está a tantos metros de aquí, yendo por la ruta
+private fn mas_alla(pos: t.Vec3[float], ps: []t.Vec3[float], va: int, falta: float) t.Vec3[float] = {
+    let d = rutas.en_plano(pos, ps[va])
+    if va == len(ps) - 1 or d >= falta { if d <= falta { ps[va] } else { pos + (ps[va] - pos) * (falta / d) } } else { mas_alla(ps[va], ps, va + 1, falta - d) }
+}
+
+private fn girar(de: t.Vec3[float], a: t.Vec3[float], cuanto: float) t.Vec3[float] = if v3.length(de) < 0.1 { a } else {
+    let x = atan2(de.x, de.z)
+    let falta = atan2(a.x, a.z) - x
+    let corta = atan2(sin(falta), cos(falta))
+    let y = x + min(max(corta, -cuanto), cuanto)
+    t.Vec3(sin(y), 0.0, cos(y))
+}
+
+// Hacia dónde correrse para no chocar con los que están adelante
+private fn esquivar(pos: t.Vec3[float], dir: t.Vec3[float], otros: []Otro) t.Vec3[float] = {
+    let derecha = v3.cross(v3.J, dir)
+    fold(otros, v3.ZERO, (r, o) => {
+        let d = plano(o.pos - pos)
+        let lejos = v3.length(d)
+        let al_lado = v3.dot(d, derecha)
+        let hace_falta = 0.5 + o.radio
+        if lejos > 1.4 + o.radio or abs(o.pos.y - pos.y) > 1.5 or v3.dot(d, dir) < -0.1 or abs(al_lado) > hace_falta { r } else {
+            // de frente, cada uno por su derecha
+            r + derecha * ((if al_lado > 0.02 { -1.0 } else { 1.0 }) * (1.6 + o.radio - lejos) * 0.9)
+        }
+    })
+}
+
+type Paso { a: Andante, quiere: personaje.Intencion, llego: bool }
+
+// Un cuadro de camino. rapidez: la que quiere llevar
+fn seguir(a: Andante, id: int, pos: t.Vec3[float], otros: []Otro, rapidez: float, dt: float) Paso = {
+    let ultimo = len(a.puntos) - 1
+    // se da por pasado un punto al llegarle cerca, o al quedar más cerca del que sigue que él
+    let va = fold(range(3), a.va, (k, _x) => if k < ultimo and (rutas.en_plano(pos, a.puntos[k]) < cerca
+        or rutas.en_plano(pos, a.puntos[k + 1]) < rutas.en_plano(a.puntos[k], a.puntos[k + 1]) - 0.3) { k + 1 } else { k })
+    let falta = rutas.en_plano(pos, a.puntos[va])
+    if va == ultimo and falta < 0.2 { Paso(a with { puntos: [], va: 0, lleva: 0.0, trabado: 0.0, pos: pos }, personaje.nadie, true) } else {
+        let recto = v3.normalize_or_zero(plano(mas_alla(pos, a.puntos, va, adelante) - pos))
+        // nadie camina derecho del todo, ni siempre igual de rápido
+        let vaiven = sin(a.hace * 1.1 + float(id)) * 0.07 * min(falta, 1.0)
+        let quiero = v3.normalize_or_zero(recto + v3.cross(v3.J, recto) * vaiven + esquivar(pos, if a.lleva < 0.05 { recto } else { a.dir }, otros))
+        let dir = girar(a.dir, quiero, (if a.lleva < 0.1 { 2.0 } else { 1.0 }) * gira * dt)
+        let suya = rapidez * (0.93 + 0.14 * rutas.azar(id, 3)) * (1.0 + 0.05 * sin(a.hace * 0.7 + float(id) * 2.0))
+        let meta = suya * max(v3.dot(dir, quiero), 0.25) * (if va == ultimo { min((falta + 0.25) / 1.1, 1.0) } else { 1.0 })
+        let lleva = a.lleva + min(max(meta - a.lleva, -3.0 * dt), 1.8 * dt)
+        let anduvo = rutas.en_plano(pos, a.pos)
+        let trabado = if anduvo < lleva * dt * 0.8 { a.trabado + dt } else { max(a.trabado - dt * 2.0, 0.0) }
+        Paso(a with { va: va, dir: dir, lleva: lleva, pos: pos, trabado: trabado, hace: a.hace + dt }, personaje.Intencion(dir * lleva, false, v3.ZERO), false)
+    }
+}
+
+// Parado: cada tanto mira hacia otro lado, o a alguien que está cerca
+fn esperar(a: Andante, id: int, pos: t.Vec3[float], quien: t.Vec3[float], dt: float) Paso = {
+    let s = semilla(id, a.etapa * 7 + int(a.hace))
+    let toca = a.gira_en <= 0.0
+    let d = plano(quien - pos)
+    let y = atan2(a.mira.x, a.mira.z) + (rutas.azar(s, 1) - 0.5) * 2.2
+    let mira = if not toca { a.mira } else if v3.length(d) < 3.5 and rutas.azar(s, 2) < 0.6 { v3.normalize_or_zero(d) } else { t.Vec3(sin(y), 0.0, cos(y)) }
+    Paso(a with { espera: a.espera - dt, hace: a.hace + dt, mira: mira, dir: mira, lleva: 0.0, pos: pos, gira_en: if toca { 1.2 + 2.5 * rutas.azar(s, 3) } else { a.gira_en - dt } },
+        personaje.Intencion(v3.ZERO, false, mira), false)
+}
+
+// ------------------------------------------------ adónde ir
+
+// Un lugar al azar de esa área donde se pueda estar parado
+fn en_area(m: zonas.Mapa, b: zonas.Bloque, s: int) !t.Vec3[float] = {
+    let k = fold(range(8), -1, (r, i) => if r >= 0 { r } else {
+        let p = b.c + b.m.c0 * (b.h.x * (rutas.azar(s, i * 3) * 2.0 - 1.0)) + b.m.c2 * (b.h.z * (rutas.azar(s, i * 3 + 1) * 2.0 - 1.0))
+        zonas.celda(m, t.Vec3(p.x, b.c.y - b.h.y + 0.1, p.z))
+    })
+    if k < 0 { error("no hay lugar") } else { zonas.lugar(m, k) }
+}
+
+fn cerca_de(m: zonas.Mapa, casa: t.Vec3[float], radio: float, s: int) !t.Vec3[float] = {
+    let k = fold(range(8), -1, (r, i) => if r >= 0 { r } else {
+        let y = rutas.azar(s, i * 3) * 2.0 * PI
+        zonas.celda(m, casa + t.Vec3(sin(y), 0.0, cos(y)) * (radio * sqrt(rutas.azar(s, i * 3 + 1))))
+    })
+    if k < 0 { error("no hay lugar") } else { zonas.lugar(m, k) }
+}
+
+fn nombres(por: string) []string = split(por, ",") |> map(x => trim(x)) |> filter(x => x != "")
+
+// ------------------------------------------------ procesos
+
+// Mira si cambió lo que no se mueve. Solo si hay alguien que camine
+process vigilar
+    on     tick(300ms), changed(escenas.Actual)
+    read   ecs.Miembros, ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores, instancias.Origenes, Ordenes
+    update Fijos, Areas
+= {
+    let caminan = fold(de_caminar, len(Ordenes), (n, s) => n + len(ecs.miembros(ecs.Miembros, s)))
+    if caminan > 0 {
+        let quietos: [int: []fisica.Colisionador] = fisica.Colisionadores |> filter(e => not contains(fisica.Cuerpos, e.key)) |> fold([:], (m, e) => m with [e.key: e.value])
+        let bs = zonas.bloques(paso.items(ecs.Transforms, [:], quietos))
+        let zs = ecs.miembros(ecs.Miembros, "zona")
+        let as_: []zonas.Area = keys(zs) |> filter(id => contains(ecs.Transforms, id)) |> map(id => {
+            let tr = ecs.Transforms[id] else ecs.sin_transform
+            zonas.Area((instancias.Origenes[id] else datos.Origen()).nombre, zonas.Bloque(tr.pos, q.to_m3(tr.rot), tr.escala / 2.0), ecs.valor(zs[id] else ecs.sin_valores, "costo"))
+        })
+        if bs != Fijos { Fijos = bs }
+        if as_ != Areas { Areas = as_ }
+    }
+}
+
+process armar
+    on     changed(Fijos), changed(Areas)
+    read   Fijos, Areas
+    write  Mapa
+    update Vuelta
+    background
+= {
+    if len(Fijos) > 0 {
+        let m = zonas.armar(Fijos, Areas)
+        if m.nx == 0 { print("la escena es demasiado grande para que caminen solos: pasa de 24 000 m2") }
+        Mapa = m
+        Vuelta = Vuelta + 1
+    }
+}
+
+// En su propio hilo: en una escena grande una ruta larga tarda varios cuadros
+process trazar
+    on     changed(Pedidas)
+    read   Pedidas, Mapa
+    write  Halladas
+    background
+= { Halladas = Pedidas |> map(p => Hallada(p.id, p.n, rutas.ruta(Mapa, p.de, p.a, semilla(p.id, p.n)))) }
+
+// Qué quiere hacer uno: ir a un lugar, o quedarse
+private type Plan { ir: bool, a: t.Vec3[float], rapidez: float, espera: float, mira: t.Vec3[float], sigue: bool }
+
+private const quedarse: Plan = Plan(false, v3.ZERO, 0.0, 2.0, v3.ZERO, false)
+
+private fn varia(espera: float, s: int) float = espera * (0.6 + 0.8 * rutas.azar(s, 11))
+
+// unsafe para cortar el ciclo: lee dónde quedó cada uno en el cuadro anterior
+unsafe process pensar
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Miembros, ecs.Transforms, fisica.Cuerpos, instancias.Origenes, jugador.Quien, charla.Va, Mapa, Vuelta, Halladas, Areas
+    update Andantes, Ordenes, Pedidas, personaje.Quiere
+    write  Llego
+= {
+    let ps = ecs.miembros(ecs.Miembros, "persigue")
+    let rs = ecs.miembros(ecs.Miembros, "ronda")
+    let vs = ecs.miembros(ecs.Miembros, "pasea")
+    let son = ecs.miembros(ecs.Miembros, "personaje")
+    let ids = unique(keys(Ordenes) + keys(ps) + keys(rs) + keys(vs)) |> filter(id => contains(son, id) and contains(ecs.Transforms, id) and id != jugador.Quien)
+    if Vuelta > 0 and (len(ids) > 0 or len(Andantes) > 0) {
+        let dt = ecs.Cuadro.dt
+        let ts = ecs.Transforms
+        let el = (ts[jugador.Quien] else ecs.en(v3.ONE * 100000.0)).pos
+        let sueltos = keys(fisica.Cuerpos) |> filter(id => contains(ts, id)) |> map(id => {
+            let tr = ts[id] else ecs.sin_transform
+            (id, Otro(tr.pos, if contains(son, id) { 0.3 } else { max(abs(tr.escala.x), abs(tr.escala.z)) * 0.5 }))
+        })
+        let antes = Andantes
+        let ordenes = Ordenes
+        let hechos: [](int, Paso) = ids |> map(id => {
+            let pos = (ts[id] else ecs.sin_transform).pos
+            let frente = q.rotate((ts[id] else ecs.sin_transform).rot, v3.K)
+            let a0 = antes[id] else (parado with { pos: pos, mira: frente, dir: frente, espera: rutas.azar(id, 1) * 1.5, etapa: 0 })
+            // la ruta que había pedido
+            let suyas = Halladas |> filter(h => h.id == id and h.n == a0.n)
+            let a = if not a0.pide or len(suyas) == 0 { a0 } else if len(suyas[0].puntos) == 0 { a0 with { pide: false, espera: 1.5, etapa: a0.etapa + 1 } } else {
+                a0 with { pide: false, puntos: suyas[0].puntos, va: 0, trabado: 0.0, pos: pos }
+            }
+            let s = semilla(id, a.n + 1)
+            let lejos = rutas.en_plano(pos, el)
+            let p = ps[id] else ecs.sin_valores
+            let anda = len(a.puntos) > 0
+            let hasta = ecs.valor(p, "distancia")
+            let plan = if contains(ordenes, id) {
+                let o = ordenes[id] else Orden(pos, 1.0)
+                Plan(true, o.a, o.rapidez, 0.0, frente, false)
+            } else if contains(ps, id) and (ecs.valor(p, "desde") <= 0.0 or lejos < ecs.valor(p, "desde")) {
+                // cada uno se queda de un lado distinto del jugador
+                let y = atan2(pos.x - el.x, pos.z - el.z) + (rutas.azar(id, 5) - 0.5) * 1.4
+                let al_lado = el + t.Vec3(sin(y), 0.0, cos(y)) * (hasta * 0.8)
+                if lejos > hasta + (if anda or a.pide { 0.0 } else { 1.0 }) {
+                    Plan(true, al_lado, ecs.valor(p, "rapidez") * (if lejos > hasta + 5.0 { 1.7 } else if lejos > hasta + 2.0 { 1.0 } else { 0.7 }), 0.0, frente, true)
+                } else { quedarse with { sigue: true } }
+            } else if contains(rs, id) {
+                let v = rs[id] else ecs.sin_valores
+                let por = nombres(ecs.texto(v, "por"))
+                if len(por) == 0 { quedarse } else {
+                    let cual = por[a.etapa % len(por)]
+                    let donde = keys(instancias.Origenes) |> filter(k => (instancias.Origenes[k] else datos.Origen()).nombre == cual)
+                    if len(donde) == 0 { quedarse } else {
+                        let tr = ts[donde[0]] else ecs.en(pos)
+                        Plan(true, tr.pos, ecs.valor(v, "rapidez"), varia(ecs.valor(v, "espera"), s), q.rotate(tr.rot, v3.K), false)
+                    }
+                }
+            } else if contains(vs, id) {
+                let v = vs[id] else ecs.sin_valores
+                let en = Areas |> filter(z => z.nombre == ecs.texto(v, "zona"))
+                // mientras camina no hace falta buscar otro lugar
+                if anda or a.pide or a.espera > 0.0 { Plan(true, a.a, ecs.valor(v, "rapidez"), varia(ecs.valor(v, "espera"), s), a.dir, false) } else {
+                    match if len(en) > 0 { en_area(Mapa, en[0].b, s) } else { cerca_de(Mapa, (instancias.Origenes[id] else datos.Origen("", datos.en("", ecs.en(pos)))).que.lugar.pos, ecs.valor(v, "radio"), s) } {
+                        ok(d) => Plan(true, d, ecs.valor(v, "rapidez"), varia(ecs.valor(v, "espera"), s), a.dir, false)
+                        error(_) => quedarse
+                    }
+                }
+            } else { quedarse }
+
+            let habla = charla.Va.parte != "" and charla.Va.con == id
+            // hace falta otra ruta: cambió adónde va, cambió la escena, o no avanza
+            let otra = plan.ir and (rutas.en_plano(a.a, plan.a) > (if plan.sigue { min(0.8 + lejos * 0.1, 3.0) } else { 0.3 }) or a.mapa != Vuelta or a.trabado > 0.9)
+            // a un lugar nuevo va enseguida; a uno al que no pudo llegar, cuando pase la espera
+            let ya = (plan.sigue or contains(ordenes, id)) and rutas.en_plano(a.a, plan.a) > 1.0
+            let r = if habla { Paso(a with { lleva: 0.0, trabado: 0.0, pos: pos, espera: max(a.espera, 1.0) }, personaje.nadie, false) }
+                else if a.pide { if anda { seguir(a, id, pos, sueltos |> filter(x => x.0 != id) |> map(x => x.1), plan.rapidez, dt) } else { esperar(a, id, pos, el, dt) } }
+                else if not plan.ir { esperar(a with { puntos: [], a: v3.ONE * 90000.0 }, id, pos, el, dt) }
+                else if (anda and otra) or (not anda and (ya or a.espera <= 0.0)) {
+                    let pedir = a with { n: a.n + 1, pide: true, a: plan.a, mapa: Vuelta, trabado: 0.0 }
+                    // sigue por la de antes hasta tener la nueva, salvo que no lo lleve a nada
+                    if anda and a.trabado <= 0.9 and a.mapa == Vuelta { Paso(pedir, personaje.Intencion(a.dir * a.lleva, false, v3.ZERO), false) } else { Paso(pedir with { puntos: [], lleva: 0.0 }, personaje.Intencion(v3.ZERO, false, a.dir), false) }
+                }
+                else if anda { seguir(a, id, pos, sueltos |> filter(x => x.0 != id) |> map(x => x.1), plan.rapidez, dt) }
+                else { esperar(a, id, pos, el, dt) }
+            // al llegar
+            (id, if r.llego { r with { a: r.a with { espera: plan.espera, etapa: a.etapa + 1, mira: plan.mira, gira_en: 1.5 + 1.5 * rutas.azar(s, 4) } } } else { r })
+        })
+        let nada: [int: Andante] = [:]
+        Andantes = fold(hechos, nada, (m, h) => m with [h.0: h.1.a])
+        // a quien le hablan lo maneja la charla
+        personaje.Quiere = fold(hechos |> filter(h => not (charla.Va.parte != "" and charla.Va.con == h.0)), personaje.Quiere, (m, h) => m with [h.0: h.1.quiere])
+        let pedidas = hechos |> filter(h => h.1.a.pide) |> map(h => Pedida(h.0, h.1.a.n, (ts[h.0] else ecs.sin_transform).pos, h.1.a.a))
+        // las que ya se están trazando no cambian por haberse movido un poco
+        let claves: [](int, int) = pedidas |> map(p => (p.id, p.n))
+        let habia: [](int, int) = Pedidas |> map(p => (p.id, p.n))
+        if claves != habia { Pedidas = pedidas }
+        let llegan = hechos |> filter(h => h.1.llego and contains(ordenes, h.0)) |> map(h => h.0)
+        // si no hay cómo llegar, la orden se olvida
+        let perdidas = Halladas |> filter(h => len(h.puntos) == 0 and contains(Ordenes, h.id) and (antes[h.id] else parado).pide and (antes[h.id] else parado).n == h.n)
+        if len(perdidas) > 0 {
+            print("no hay camino para {perdidas[0].id}")
+            Ordenes = remove(Ordenes, perdidas[0].id)
+        }
+        if len(llegan) > 0 {
+            Ordenes = remove(Ordenes, llegan[0])
+            Llego = llegan[0]
+        }
+    }
+}

@@ -1,0 +1,26 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../graphics/types.duna" as g
+use "../caminos/zonas.duna"
+
+// Las zonas por las que se puede caminar, como líneas sobre el suelo
+
+private fn linea(a: t.Vec3[float], b: t.Vec3[float]) g.Objeto = {
+    let d = v3.normalize_or_zero(b - a)
+    let u = v3.normalize_or_zero(v3.cross(d, v3.I + v3.K * 0.3))
+    g.Objeto("cubo", "visor_choque", (a + b) / 2.0, t.Mat3(d, u, v3.cross(d, u)), t.Vec3(v3.length(b - a), 0.02, 0.02), "", [])
+}
+
+fn lineas(m: zonas.Mapa) []g.Objeto = {
+    let nada: []g.Objeto = []
+    let r = zonas.paso_ / 2.0 - 0.02
+    fold(range(len(m.costos)), nada, (os, z) => {
+        let a = m.esquinas[z * 2]
+        let b = m.esquinas[z * 2 + 1]
+        let a1 = t.Vec3(a.x - r, a.y + 0.03, a.z - r)
+        let a2 = t.Vec3(b.x + r, a.y + 0.03, a.z - r)
+        let b1 = t.Vec3(a.x - r, b.y + 0.03, b.z + r)
+        let b2 = t.Vec3(b.x + r, b.y + 0.03, b.z + r)
+        os + [linea(a1, a2), linea(a2, b2), linea(b2, b1), linea(b1, a1)]
+    })
+}

@@ -1,0 +1,123 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "zonas.duna"
+
+// Cómo ir de un lugar a otro: primero por qué zonas pasar, y después la línea más corta que las
+// cruza, sin dobleces de más. La semilla hace que no siempre sea la misma: cambia un poco cuánto
+// cuesta cada zona, y qué tan abiertas se toman las esquinas
+
+// Un número de 0 a 1 que depende solo de los dos
+fn azar(semilla: int, k: int) float = {
+    let x = sin(float(semilla % 10007) * 12.9898 + float(k % 10007) * 78.233) * 43758.5453
+    x - floor(x)
+}
+
+fn en_plano(a: t.Vec3[float], b: t.Vec3[float]) float = hypot(a.x - b.x, a.z - b.z)
+
+private type Nodo { g: float, f: float, vino: int, zona: int, p: t.Vec3[float], estado: int }     // estado: 0 sin ver, 1 visto
+
+private fn lejos(o: t.Vec3[float], d: t.Vec3[float], p: t.Vec3[float]) float = abs((p.x - o.x) * d.z - (p.z - o.z) * d.x) + 0.0001
+
+// El punto del borde por donde conviene pasar para ir de a hacia b
+private fn cruce(e: zonas.Borde, a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = {
+    let d = e.q - e.p
+    let l2 = max(d.x * d.x + d.z * d.z, 0.0001)
+    let la = lejos(e.p, d, a)
+    let lb = lejos(e.p, d, b)
+    let k = (((a.x - e.p.x) * d.x + (a.z - e.p.z) * d.z) * lb + ((b.x - e.p.x) * d.x + (b.z - e.p.z) * d.z) * la) / (l2 * (la + lb))
+    e.p + d * min(max(k, 0.0), 1.0)
+}
+
+private type Llega { i: int, n: Nodo }
+
+// De a oleadas: todo lo que mejoró en una se prolonga en la siguiente. Lo que ya no puede ganarle a
+// la mejor llegada se deja. Cada borde tiene dos nodos, uno por sentido: 2 e va de a hacia b, y
+// 2 e + 1 vuelve. Después van la salida y la meta
+private fn buscar(m: zonas.Mapa, ns: []Nodo, frente: []int, meta: t.Vec3[float], zona: int, semilla: int, quedan: int) []Nodo =
+    if len(frente) == 0 or quedan == 0 { ns } else {
+        let fin = len(ns) - 1
+        let tope = if ns[fin].estado == 0 { 1000000000.0 } else { ns[fin].g }
+        let nada: []Llega = []
+        let llegan = fold(frente, nada, (r, k) => {
+            let n = ns[k]
+            let costo = m.costos[n.zona] * (1.0 + 0.3 * azar(semilla, n.zona))
+            let con_fin = if n.zona == zona { r + [Llega(fin, Nodo(n.g + v3.length(meta - n.p) * costo, 0.0, k, zona, meta, 1))] } else { r }
+            fold(range(m.inicio[n.zona + 1] - m.inicio[n.zona]), con_fin, (r2, x) => {
+                let e = m.de_zona[m.inicio[n.zona] + x]
+                let sale_por_a = m.bordes[e].a == n.zona
+                let i = if sale_por_a { e * 2 } else { e * 2 + 1 }
+                let p = cruce(m.bordes[e], n.p, meta)
+                let g = n.g + v3.length(p - n.p) * costo
+                let f = g + v3.length(meta - p) * m.minimo
+                if e == k / 2 or f >= tope or (ns[i].estado == 1 and ns[i].g <= g + 0.001) { r2 } else {
+                    r2 + [Llega(i, Nodo(g, f, k, if sale_por_a { m.bordes[e].b } else { m.bordes[e].a }, p, 1))]
+                }
+            })
+        })
+        let nuevos = fold(llegan, ns, (r, l) => if r[l.i].estado == 0 or l.n.g < r[l.i].g { r with [l.i: l.n] } else { r })
+        let sigue = llegan |> filter(l => l.i != fin and nuevos[l.i].g == l.n.g and nuevos[l.i].vino == l.n.vino) |> map(l => l.i)
+        buscar(m, nuevos, sigue, meta, zona, semilla, quedan - 1)
+    }
+
+private fn hasta_el_principio(ns: []Nodo, k: int, hecho: []int) []int = if k < 0 { hecho } else { hasta_el_principio(ns, ns[k].vino, [k] + hecho) }
+
+// ------------------------------------------------ estirar el hilo
+
+// Por dónde se puede cruzar, visto por quien pasa
+private type Paso { izq: t.Vec3[float], der: t.Vec3[float] }
+
+// Mayor que 0 si c queda a la izquierda de ir de a hacia b
+private fn a_la_izquierda(a: t.Vec3[float], b: t.Vec3[float], c: t.Vec3[float]) float = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)
+
+private fn iguales(a: t.Vec3[float], b: t.Vec3[float]) bool = en_plano(a, b) < 0.0001
+
+private type Hilo { desde: t.Vec3[float], izq: t.Vec3[float], der: t.Vec3[float], i_izq: int, i_der: int }
+
+private fn estirar(ps: []Paso, h: Hilo, i: int, quedan: int, hecho: []t.Vec3[float]) []t.Vec3[float] =
+    if i >= len(ps) or quedan == 0 { hecho } else {
+        let p = ps[i]
+        let cierra_der = a_la_izquierda(h.desde, h.der, p.der) >= 0.0
+        let cierra_izq = a_la_izquierda(h.desde, h.izq, p.izq) <= 0.0
+        if cierra_der and not iguales(h.desde, h.der) and a_la_izquierda(h.desde, h.izq, p.der) > 0.0 {
+            // el lado derecho pasó al izquierdo: se dobla en la esquina izquierda
+            estirar(ps, Hilo(h.izq, h.izq, h.izq, h.i_izq, h.i_izq), h.i_izq + 1, quedan - 1, hecho + [h.izq])
+        } else {
+            let a = if cierra_der { h with { der: p.der, i_der: i } } else { h }
+            if cierra_izq and not iguales(a.desde, a.izq) and a_la_izquierda(a.desde, a.der, p.izq) < 0.0 {
+                estirar(ps, Hilo(a.der, a.der, a.der, a.i_der, a.i_der), a.i_der + 1, quedan - 1, hecho + [a.der])
+            } else {
+                estirar(ps, if cierra_izq { a with { izq: p.izq, i_izq: i } } else { a }, i + 1, quedan - 1, hecho)
+            }
+        }
+    }
+
+private fn paso(e: zonas.Borde, hacia_b: bool, abierta: float) Paso = {
+    let d = e.q - e.p
+    let l = max(v3.length(d), 0.001)
+    let borde = d * (min(abierta, l * 0.4) / l)
+    // yendo hacia x, la izquierda es hacia z; yendo hacia z, es hacia menos x
+    if e.sobre_x == hacia_b { Paso(e.q - borde, e.p + borde) } else { Paso(e.p + borde, e.q - borde) }
+}
+
+// Los puntos por los que pasar, sin el de salida; [] si no se puede llegar
+fn ruta(m: zonas.Mapa, de: t.Vec3[float], a: t.Vec3[float], semilla: int) []t.Vec3[float] = {
+    let ka = zonas.celda(m, de)
+    let kb = zonas.celda(m, a)
+    if ka < 0 or kb < 0 { [] } else {
+        let meta = if zonas.en_celda(m, kb, a) { a } else { zonas.lugar(m, kb) }
+        let za = m.zona[ka]
+        let zb = m.zona[kb]
+        if za == zb { [meta] } else {
+            let sin_ver = Nodo(0.0, 0.0, -1, -1, v3.ZERO, 0)
+            let nb = len(m.bordes) * 2
+            let inicio: []Nodo = range(nb + 2) |> map(i => if i == nb { Nodo(0.0, 0.0, -1, za, de, 1) } else { sin_ver })
+            let ns = buscar(m, inicio, [nb], meta, zb, semilla, 4000)
+            if ns[nb + 1].estado == 0 { [] } else {
+                let por = hasta_el_principio(ns, ns[nb + 1].vino, []) |> filter(k => k < nb)
+                let abierta = 0.05 + 0.55 * azar(semilla, 977)
+                let ps: []Paso = (por |> map(k => paso(m.bordes[k / 2], k % 2 == 0, abierta))) + [Paso(meta, meta)]
+                estirar(ps, Hilo(de, de, de, -1, -1), 0, len(ps) * len(ps) + 10, []) + [meta]
+            }
+        }
+    }
+}

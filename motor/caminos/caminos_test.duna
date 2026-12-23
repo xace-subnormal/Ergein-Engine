@@ -1,0 +1,103 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../fisica/fisica.duna"
+use "zonas.duna"
+use "rutas.duna"
+use lists
+use math
+
+fn caja(x: float, y: float, z: float, w: float, h: float, l: float) zonas.Bloque =
+    zonas.bloque(t.Vec3(x, y, z), q.I, fisica.solido(fisica.Caja(t.Vec3(w, h, l) / 2.0)))
+
+fn girada(b: zonas.Bloque, eje: t.Vec3[float], grados: float) zonas.Bloque = b with { m: q.to_m3(q.axis_angle(eje, math.radians(grados))) }
+
+const piso: zonas.Bloque = caja(0.0, -0.5, 0.0, 20.0, 1.0, 20.0)
+
+fn sin_areas(bs: []zonas.Bloque) zonas.Mapa = zonas.armar(bs, [])
+
+fn largo(de: t.Vec3[float], ps: []t.Vec3[float]) float = fold(ps, (de, 0.0), (r, p) => (p, r.1 + rutas.en_plano(r.0, p))).1
+
+// A cuánto pasa del centro de una caja la línea entre a y b, mirando cada 5 cm
+fn toca(b: zonas.Bloque, de: t.Vec3[float], ps: []t.Vec3[float], margen: float) bool = {
+    let gorda = b with { h: b.h + t.Vec3(margen, 5.0, margen) }
+    fold(ps, (de, false), (r, p) => (p, r.1 or lists.any(range(200), k => zonas.adentro(gorda, r.0 + (p - r.0) * (float(k) / 199.0))))).1
+}
+
+test "un piso vacío es una zona, y se cruza derecho" {
+    let m = sin_areas([caja(0.0, -0.5, 0.0, 10.0, 1.0, 10.0)])
+    assert(len(m.costos) == 1 and len(m.bordes) == 0)
+    assert(rutas.ruta(m, t.Vec3(-4.0, 0.0, -4.0), t.Vec3(4.0, 0.0, 4.0), 1) == [t.Vec3(4.0, 0.0, 4.0)])
+}
+
+test "se rodea una pared, por donde es más corto" {
+    let pared = caja(-3.0, 1.0, 0.0, 10.0, 2.0, 0.3)
+    let m = sin_areas([piso, pared])
+    let de = t.Vec3(0.0, 0.0, -3.0)
+    let a = t.Vec3(0.0, 0.0, 3.0)
+    let ps = rutas.ruta(m, de, a, 1)
+    assert(len(ps) > 1 and not toca(pared, de, ps, 0.25))
+    // lo más corto es rozar la punta, que está en x = 2
+    assert(largo(de, ps) < 8.5)
+    assert(lists.all(ps, p => p.x > -0.1))
+    // con cualquier semilla se llega sin tocarla, y no siempre igual
+    let varias: [][]t.Vec3[float] = range(12) |> map(s => rutas.ruta(m, de, a, s))
+    assert(lists.all(varias, r => len(r) > 0 and not toca(pared, de, r, 0.25)))
+    assert(lists.any(varias, r => r != varias[0]))
+}
+
+fn con_hueco(w: float) zonas.Mapa =
+    sin_areas([piso, caja(-5.0 - w / 2.0, 1.0, 0.0, 10.0, 2.0, 0.3), caja(5.0 + w / 2.0, 1.0, 0.0, 10.0, 2.0, 0.3)])
+
+test "se pasa por una puerta, y no por un hueco angosto" {
+    let de = t.Vec3(-6.0, 0.0, -4.0)
+    let a = t.Vec3(5.0, 0.0, 6.0)
+    assert(len(rutas.ruta(con_hueco(0.9), de, a, 1)) > 0)
+    assert(len(rutas.ruta(con_hueco(0.5), de, a, 1)) == 0)
+}
+
+test "se sube por la escalera, no de un salto" {
+    let alto = caja(5.0, 0.5, 0.0, 6.0, 1.0, 6.0)
+    let de = t.Vec3(-5.0, 0.0, 0.0)
+    let a = t.Vec3(5.0, 1.0, 0.0)
+    assert(len(rutas.ruta(sin_areas([piso, alto]), de, a, 1)) == 0)
+    let escalera: []zonas.Bloque = range(4) |> map(k => caja(4.0, 0.1 + 0.1 * float(k), 4.4 - 0.4 * float(k), 1.6, 0.2 + 0.2 * float(k), 0.4))
+    let m = sin_areas([piso, alto] + escalera)
+    let ps = rutas.ruta(m, de, a, 1)
+    assert(len(ps) > 1 and lists.any(ps, p => p.z > 2.5))
+    // y por una rampa
+    let rampa = girada(caja(5.0, 0.35, 5.0, 2.0, 0.3, 5.0), v3.I, 14.0)
+    assert(len(rutas.ruta(sin_areas([piso, alto, rampa]), de, a, 1)) > 0)
+}
+
+test "pasar por debajo de un piso no es estar arriba" {
+    let techo = caja(0.0, 3.0, 0.0, 8.0, 0.4, 8.0)
+    let m = sin_areas([piso, techo])
+    let p = zonas.lugar(m, zonas.celda(m, t.Vec3(0.0, 0.1, 0.0)))
+    let r = zonas.lugar(m, zonas.celda(m, t.Vec3(0.0, 3.3, 0.0)))
+    assert(abs(p.y) < 0.01 and abs(r.y - 3.2) < 0.01)
+    assert(len(rutas.ruta(m, t.Vec3(0.0, 0.0, 0.0), t.Vec3(0.0, 3.2, 0.0), 1)) == 0)
+    // muy bajo no se pasa
+    let bajo = sin_areas([piso, caja(0.0, 1.5, 0.0, 8.0, 0.4, 30.0)])
+    assert(len(rutas.ruta(bajo, t.Vec3(-8.0, 0.0, 0.0), t.Vec3(8.0, 0.0, 0.0), 1)) == 0)
+}
+
+fn vereda(x: float, z: float, w: float, l: float) zonas.Area = zonas.Area("v", caja(x, 0.0, z, w, 2.0, l), 0.4)
+
+test "se prefiere lo que cuesta menos" {
+    // una vereda que da un rodeo
+    let m = zonas.armar([piso], [vereda(0.0, 4.0, 16.0, 2.0), vereda(-7.0, 2.0, 2.0, 5.0), vereda(7.0, 2.0, 2.0, 5.0)])
+    let ps = rutas.ruta(m, t.Vec3(-7.0, 0.0, 0.0), t.Vec3(7.0, 0.0, 0.0), 1)
+    assert(lists.any(ps, p => p.z > 2.5))
+    assert(rutas.ruta(sin_areas([piso]), t.Vec3(-7.0, 0.0, 0.0), t.Vec3(7.0, 0.0, 0.0), 1) |> map(p => p.z) |> max < 0.5)
+}
+
+test "una caja girada también se rodea" {
+    let caja_ = girada(caja(0.0, 1.0, 0.0, 6.0, 2.0, 1.0), v3.J, 40.0)
+    let m = sin_areas([piso, caja_])
+    let de = t.Vec3(-5.0, 0.0, -5.0)
+    assert(lists.all(range(8), s => {
+        let ps = rutas.ruta(m, de, t.Vec3(5.0, 0.0, 5.0), s)
+        len(ps) > 0 and not toca(caja_, de, ps, 0.2)
+    }))
+}

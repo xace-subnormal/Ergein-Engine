@@ -39,6 +39,13 @@ const todos: [string: datos.Base] = [
     // Alguien con quien hablar. Qué dice va en datos/dialogos/, y cada uno lo elige en la escena:
     // "sistemas": {"habla": {"dialogo": "guardia"}}
     "vecino": datos.Base(persona() + [datos.Dibujo("persona", "rojo"), datos.sistema_con("usable", [:], ["texto": "Hablar"]), datos.sistema("habla", [:])]),
+    // Los que caminan solos (motor/caminos/andar.duna). El que ronda dice por dónde en la escena:
+    // "sistemas": {"ronda": {"por": "a, b"}}
+    "caminante": datos.Base(persona() + [datos.Dibujo("persona", "verde"), datos.sistema("pasea", [:])]),
+    "guardia": datos.Base(persona() + [datos.Dibujo("persona", "rojo"), datos.sistema("ronda", [:])]),
+    "amigo": datos.Base(persona() + [datos.Dibujo("persona", "dorado"), datos.sistema("persigue", [:])]),
+    // Un lugar de la escena; mide lo que diga su escala, y va apoyado en el suelo
+    "zona": datos.Base([datos.sistema("zona", [:])]),
     "camara_sigue": datos.Base([datos.sistema("camara", [:]), datos.sistema("sigue", [:])]),
     "bloque": bloque("gris"),
     // Una puerta que se usa con e, y una que se pasa al cruzarla. Adónde llevan lo dice cada

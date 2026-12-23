@@ -1,0 +1,65 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+use "../fisica/personaje.duna"
+use "../graphics/types.duna" as g
+use "../datos/datos.duna"
+use "../datos/escenas.duna"
+use "zonas.duna"
+use "rutas.duna"
+use "andar.duna"
+use lists
+
+type Marcha { a: andar.Andante, pos: t.Vec3[float], llego: bool, tarda: int, giro: float, cerca: float }
+
+private fn con_ruta(ps: []t.Vec3[float], pos: t.Vec3[float]) Marcha = Marcha(andar.parado with { puntos: ps, pos: pos, dir: v3.K }, pos, false, 0, 0.0, 100.0)
+
+// Camina n cuadros, sin física. giro: lo más que cambió de rumbo en uno
+private fn andar_(m: Marcha, otros: []andar.Otro, n: int) Marcha = fold(range(n), m, (r, k) => if r.llego { r } else {
+    let p = andar.seguir(r.a, 3, r.pos, otros, 0.4, 1.0 / 60.0)
+    let pos = r.pos + p.quiere.hacia * (4.0 / 60.0)
+    let giro = if r.a.lleva < 0.1 or p.llego { 0.0 } else { 1.0 - v3.dot(r.a.dir, p.a.dir) }
+    Marcha(p.a, pos, p.llego, k, max(r.giro, giro), fold(otros, r.cerca, (c, o) => min(c, rutas.en_plano(o.pos, pos))))
+})
+
+test "llega, y dobla con curvas" {
+    let m = andar_(con_ruta([v3.K * 5.0, t.Vec3(5.0, 0.0, 5.0)], v3.ZERO), [], 900)
+    assert(m.llego and rutas.en_plano(m.pos, t.Vec3(5.0, 0.0, 5.0)) < 0.25)
+    // menos de 5 grados por cuadro
+    assert(m.giro < 0.004)
+}
+
+test "esquiva lo que se le cruza" {
+    let m = andar_(con_ruta([v3.K * 8.0], v3.ZERO), [andar.Otro(v3.K * 4.0, 0.3)], 900)
+    assert(m.llego and m.cerca > 0.55)
+}
+
+test "si no avanza se nota" {
+    let a = con_ruta([v3.K * 8.0], v3.ZERO).a
+    let fin = fold(range(120), a, (r, k) => andar.seguir(r, 3, v3.ZERO, [], 0.4, 1.0 / 60.0).a)
+    assert(fin.trabado > 0.9)
+}
+
+test "pasear es siempre dentro de la zona, y no siempre al mismo lugar" {
+    let b = zonas.Bloque(t.Vec3(0.0, -0.5, 0.0), q.to_m3(q.I), t.Vec3(10.0, 0.5, 10.0))
+    let m = zonas.armar([b], [])
+    let plaza = zonas.Bloque(t.Vec3(4.0, 1.0, 4.0), q.to_m3(q.I), t.Vec3(2.0, 1.0, 2.0))
+    let ps: []t.Vec3[float] = range(30) |> map(s => try andar.en_area(m, plaza, s))
+    assert(lists.all(ps, p => abs(p.x - 4.0) <= 2.15 and abs(p.z - 4.0) <= 2.15) and len(unique(ps |> map(p => p.x))) > 8)
+    assert(lists.all(range(30), s => rutas.en_plano(try andar.cerca_de(m, v3.ZERO, 3.0, s), v3.ZERO) <= 3.2))
+}
+
+test "lo mal puesto se avisa" {
+    let cuerpo = datos.Sistema("personaje", ecs.sin_valores)
+    let bases = [
+        "va": datos.Base([cuerpo, datos.Sistema("ronda", ecs.Valores([:], ["por": "a, nada"])), datos.Sistema("pasea", ecs.Valores([:], ["zona": "a"]))]),
+        "sin": datos.Base([datos.Sistema("persigue", ecs.sin_valores)]),
+        "zona": datos.Base([datos.Sistema("zona", ecs.sin_valores)]),
+    ]
+    let c = datos.Celda(["a": datos.en("va", ecs.sin_transform), "b": datos.en("sin", ecs.sin_transform)], "a", ecs.Ambiente(v3.J, i32(0), 1.5, g.despejado, -1.0, 0.0))
+    assert(escenas.errores_andar(c, bases) == ["referencia a: la ronda pasa por nada, que no existe", "referencia a: pasea por a, que no es una zona de la escena",
+        "referencia b: para persigue le falta el sistema personaje"])
+}
