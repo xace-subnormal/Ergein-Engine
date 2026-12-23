@@ -2,6 +2,7 @@ use "../avmath/q.duna"
 use "../graphics/types.duna" as g
 use "../graphics/render.duna"
 use "../graphics/recursos.duna"
+use "../graphics/efectos.duna"
 use "../graphics/hora.duna" as horas
 use "ecs.duna"
 use "particulas.duna"
@@ -49,12 +50,13 @@ process dibujar
     // lo del cuadro anterior no sirve si cambió la cámara que mira, o los destinos
     let destino = recursos.Texturas[recursos.escena] else Texture(1, 1, [i32(0)], false)
     // hasta que calidad.ajustar arme los destinos, sin efectos
-    let detalle = if destino.smooth { 0 } else { int(opciones.valor(opciones.Puestas, "efectos_imagen")) }
+    let pide = efectos.elegidos(opciones.Puestas)
+    let usa = if destino.smooth and render.componer(pide) { render.basico.efectos } else { pide }
     let antes = render.Fino
     let sin: []f32 = []
-    let f = render.Fino(detalle, antes.n + 1, if iguales and antes.detalle == detalle { antes.previa } else { sin }, destino.width, destino.height)
+    let f = render.Fino(usa, antes.n + 1, if iguales and antes.efectos == usa { antes.previa } else { sin }, destino.width, destino.height)
     let c = render.cuadro_con(e, ecs.Entorno.aspecto, Time, r, if iguales { render.Sombras } else { nada }, f)
-    render.Fino = f with { previa: if detalle > 0 { render.camara(e.camara, ecs.Entorno.aspecto) } else { sin } }
+    render.Fino = f with { previa: if render.componer(usa) { render.camara(e.camara, ecs.Entorno.aspecto) } else { sin } }
     // las partículas van al final de la escena
     let ps = particulas.trazos(particulas.Vivas, e.camara, ecs.Entorno.aspecto, e.clima, recursos.Ubicacion)
     let u = c.escena

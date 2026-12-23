@@ -86,8 +86,8 @@ of systems, light and materials.
   `"cerca"` puts to sleep whatever is far away (`motor/datos/lejos.duna`). The editor only shows the file being
   edited, not its parts.
 
-Ambient occlusion, reflections, sun shafts in the fog and temporal antialiasing are under Options > Video > Image
-effects: Low turns them off, Medium keeps occlusion and antialiasing, and High turns them all on.
+Options > Video turns each effect on and off separately: ambient occlusion, reflections and sun shafts in the fog.
+Antialiasing can be fast (FXAA), temporal (TAA) or off; temporal is the one that leaves the other effects cleanest.
 
 ## Distributing
 

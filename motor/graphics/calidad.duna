@@ -1,4 +1,5 @@
 use "../datos/opciones.duna"
+use "efectos.duna"
 use "recursos.duna"
 use "render.duna"
 
@@ -10,19 +11,15 @@ const lados: []int = [512, 1024, 2048]
 
 const nombres_resolucion: []string = ["640 x 360", "960 x 540", "1280 x 720", "1920 x 1080"]
 const nombres_sombras: []string = ["Bajas", "Medias", "Altas"]
-// Medios: bordes suaves entre cuadros y sombra en los rincones. Altos: además reflejos y rayos de sol
-// en la niebla
-const nombres_efectos: []string = ["Bajos", "Medios", "Altos"]
 
 private fn cual(x: float, n: int) int = min(max(int(round(x)), 0), n - 1)
 
 private const sin_pixeles: []i32 = []
 
-// Los destinos donde se dibuja, con esas medidas
-fn destinos(resolucion: float, sombras: float, efectos: float) [string: Texture] = {
+// Los destinos donde se dibuja, con esas medidas. con: si se usa la pasada de compuesta.frag
+fn destinos(resolucion: float, sombras: float, con: bool) [string: Texture] = {
     let r = resoluciones[cual(resolucion, len(resoluciones))]
     let l = lados[cual(sombras, len(lados))]
-    let con = efectos > 0.5
     // sin efectos, las compuestas no se usan; la escena solo necesita versiones chicas si va directo a la pantalla
     let c = if con { r } else { (1, 1) }
     let base = [recursos.escena: Texture(r.0, r.1, sin_pixeles, not con), recursos.profundidad: Texture(r.0, r.1, sin_pixeles, false),
@@ -36,7 +33,7 @@ process ajustar
     update recursos.Texturas
     write  render.Con
 = {
-    let ds = destinos(opciones.valor(opciones.Puestas, "resolucion"), opciones.valor(opciones.Puestas, "sombras"), opciones.valor(opciones.Puestas, "efectos_imagen"))
+    let ds = destinos(opciones.valor(opciones.Puestas, "resolucion"), opciones.valor(opciones.Puestas, "sombras"), render.componer(efectos.elegidos(opciones.Puestas)))
     let antes = recursos.Texturas
     if len(keys(ds) |> filter(k => (antes[k] else Texture(0, 0, sin_pixeles, false)) != (ds[k] else Texture(0, 0, sin_pixeles, false)))) > 0 {
         recursos.Texturas = fold(keys(ds), antes, (m, k) => m with [k: ds[k] else Texture(0, 0, sin_pixeles, false)])

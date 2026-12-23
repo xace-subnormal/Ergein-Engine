@@ -50,7 +50,7 @@ void main() {
     vec3 rf = reflect(-v, nn);
     rf.y = abs(rf.y);
     vec3 espejo = cielo(rf);
-    if (fino.x > 1.5 && fino.z > 0.5) {
+    if (efectos.y > 0.5 && fino.z > 0.5) {
         vec3 q = transpose(mat3(mirada)) * (p - ojo.xyz);
         vec3 t = seguir_rayo(texture0, q, transpose(mat3(mirada)) * rf, azar(gl_FragCoord.xy));
         espejo = mix(espejo, decodificar(textureLod(texture1, t.xy, 0.0).rgb), t.z);

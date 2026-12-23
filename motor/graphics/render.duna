@@ -35,11 +35,22 @@ arena Memoria {
     data Trazos: int = 0                // los del último cuadro
 }
 
-// detalle: cuál de calidad.nombres_efectos. n: qué cuadro es; previa: la cámara del anterior, o vacía
-// ancho y alto: los de la textura de la escena
-type Fino { detalle: int, n: int, previa: []f32, ancho: int, alto: int }
+// Lo que se elige en las opciones. bordes: cuál de efectos.nombres_bordes. rincones: la sombra donde se
+// juntan las cosas; reflejos: de lo que está en pantalla; rayos: los del sol en la niebla
+type Efectos { bordes: int, rincones: bool, reflejos: bool, rayos: bool }
 
-const basico: Fino = Fino(0, 0, [], 1, 1)
+const entre_cuadros: int = 2
+
+// Si hace falta la pasada de compuesta.frag
+fn componer(e: Efectos) bool = e.bordes == entre_cuadros or e.rincones or e.reflejos or e.rayos
+
+private fn si(b: bool) f32 = f32(if b { 1.0 } else { 0.0 })
+
+// n: qué cuadro es; previa: la cámara del anterior, o vacía
+// ancho y alto: los de la textura de la escena
+type Fino { efectos: Efectos, n: int, previa: []f32, ancho: int, alto: int }
+
+const basico: Fino = Fino(Efectos(1, false, false, false), 0, [], 1, 1)
 
 // escena: cuál de los pases la dibuja, o -1
 type Cuadro { pases: []Pass, lienzo: Canvas, sombras: []Pass, escena: int }
@@ -162,7 +173,8 @@ private fn uniformes_del_motor(e: g.Escena, aspecto: float, tiempo: float, cajas
         "exposicion": [f32(e.clima.exposicion)],
         "adaptar": [f32(e.clima.adaptar)],
         "fino": [f32(0.0), f32(0.0), f32(0.0), f32(0.0)],
-        "por_cuadros": [f32(0.0)]
+        "efectos": [f32(0.0), f32(0.0), f32(0.0), f32(0.0)],
+        "bordes": [f32(1.0)]
     ]
 }
 
@@ -276,7 +288,8 @@ private fn profundidad(e: g.Escena, cs: []Cosa, camara_: []f32, o: luces.Ojo, r:
 private fn completo(e: g.Escena, aspecto: float, tiempo: float, r_: Contexto, antes: []Pass, f: Fino) Cuadro = {
     // la compuesta de este cuadro, y la del anterior
     let ts = r_.ubicacion.texturas
-    let con = f.detalle > 0
+    let con = componer(f.efectos)
+    let mezcla = f.efectos.bordes == entre_cuadros
     let sale = textura(ts, recursos.compuestas[f.n % 2])
     let vieja = textura(ts, recursos.compuestas[(f.n + 1) % 2])
     let r = r_ with { ubicacion: r_.ubicacion with { texturas: ts with [recursos.anterior: vieja] } }
@@ -288,10 +301,12 @@ private fn completo(e: g.Escena, aspecto: float, tiempo: float, r_: Contexto, an
     let derecha = camara(e.camara, aspecto)
     let hay = len(f.previa) > 0
     let motor = uniformes_del_motor(e, aspecto, tiempo, cajas, ls) with [
-        "fino": [f32(float(f.detalle)), f32(float(f.n % 64)), f32(if con and hay { 1.0 } else { 0.0 }), f32(0.0)],
+        // si no se promedian los cuadros, el grano queda quieto
+        "fino": [f32(0.0), f32(if mezcla { float(f.n % 64) } else { 0.0 }), si(con and hay), f32(0.0)],
+        "efectos": [si(f.efectos.rincones), si(f.efectos.reflejos), si(f.efectos.rayos), si(mezcla)],
         "previa": if hay { f.previa } else { derecha },
-        "camara": if con { corrida(e.camara, aspecto, f.n, f.ancho, f.alto) } else { derecha },
-        "por_cuadros": [f32(if con { 1.0 } else { 0.0 })]
+        "camara": if mezcla { corrida(e.camara, aspecto, f.n, f.ancho, f.alto) } else { derecha },
+        "bordes": [f32(float(f.efectos.bordes))]
     ]
     let ss = sombras(e, cs, cajas, ls, r)
     let nuevas = ss |> filter(s => not lists.has(antes, s))

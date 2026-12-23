@@ -2,7 +2,7 @@
 in vec2 coord;
 uniform float exposicion;
 uniform float adaptar;
-uniform float por_cuadros;  // 1 si los bordes ya vienen suaves de compuesta.frag
+uniform float bordes;       // 0 sin suavizar; 1 aquí, con FXAA; 2 ya vienen suaves de compuesta.frag
 uniform sampler2D texture0;
 out vec4 salida;
 #incluir comun.glsl
@@ -53,7 +53,7 @@ vec3 borrosa(float nivel) {
 vec3 pelicula(vec3 x) { return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 
 void main() {
-    vec3 c = decodificar(por_cuadros > 0.5 ? nitida() : suave());
+    vec3 c = decodificar(bordes > 1.5 ? nitida() : bordes > 0.5 ? suave() : textureLod(texture0, coord, 0.0).rgb);
     vec3 halo = borrosa(2.0) * 0.3 + borrosa(3.0) * 0.3 + borrosa(4.0) * 0.2 + borrosa(5.0) * 0.2;
     c = mix(c, halo, 0.07);
     // el nivel más chico es el promedio de todo: cuánta luz entra al ojo

@@ -73,8 +73,9 @@ Otras escenas de ejemplo, que se abren igual:
 - `mundo`: `taller`, `lago` y `figuras` en una sola. Se arma con `"partes"` (`motor/datos/escenas.duna`), y con `"cerca"` lo que
   queda lejos se duerme (`motor/datos/lejos.duna`). El visor muestra solo lo del archivo que edita, no sus partes.
 
-Los reflejos, los rincones oscuros, los rayos de sol en la niebla y el suavizado entre cuadros están en Opciones >
-Imagen > Efectos de imagen: Bajos los apaga, Medios deja los rincones y el suavizado, y Altos los pone todos.
+En Opciones > Imagen se prende y apaga cada efecto por separado: la sombra en los rincones, los reflejos y los rayos de
+sol en la niebla. El suavizado de bordes puede ser rápido (FXAA), entre cuadros (TAA) o ninguno; entre cuadros es el
+que deja más limpios a los demás.
 
 ## Distribuir
 

@@ -4,6 +4,8 @@ use "../avmath/m3.duna"
 use "../graphics/types.duna" as g
 use "../graphics/recursos.duna"
 use "../graphics/calidad.duna"
+use "../graphics/efectos.duna"
+use "../graphics/render.duna"
 use "ecs.duna"
 use "particulas.duna"
 
@@ -33,9 +35,18 @@ test "un trazo por modo: las que suman van al final" {
     assert(len(ds[0].instances) == 8 and len(ds[1].instances) == 16 and len(ds[0].values) == 36)
 }
 
+test "cada efecto se elige aparte, y sin ninguno no se paga la pasada extra" {
+    let nada = efectos.elegidos(ecs.numeros(["bordes": 1.0, "rincones": 0.0]))
+    assert(nada == render.Efectos(1, false, false, false) and not render.componer(nada))
+    assert(render.componer(nada with { rincones: true }) and render.componer(nada with { reflejos: true }) and render.componer(nada with { rayos: true }))
+    // lo de siempre: entre cuadros, con los rincones
+    assert(efectos.elegidos(ecs.sin_valores) == render.Efectos(render.entre_cuadros, true, false, false))
+    assert((try calidad.destinos(2.0, 2.0, true)[recursos.compuestas[0]]).width == 1280 and (try calidad.destinos(2.0, 2.0, false)[recursos.compuestas[0]]).width == 1)
+}
+
 test "la calidad elige las medidas, y una rara no rompe nada" {
-    let ds = calidad.destinos(0.0, 9.0, 0.0)
+    let ds = calidad.destinos(0.0, 9.0, false)
     assert((try ds[recursos.escena]).width == 640 and (try ds[recursos.texturas_sombra[2]]).width == 2048)
     // lo de siempre es lo que ya está
-    assert((try calidad.destinos(2.0, 2.0, 0.0)[recursos.escena]) == (try recursos.texturas_del_motor[recursos.escena]))
+    assert((try calidad.destinos(2.0, 2.0, false)[recursos.escena]) == (try recursos.texturas_del_motor[recursos.escena]))
 }

@@ -1,0 +1,15 @@
+use "../ecs/ecs.duna"
+use "../datos/opciones.duna"
+use "render.duna"
+
+// Los efectos de imagen que dicen las opciones. Va aparte de calidad.duna para que dibujar no dependa
+// del proceso que arma los destinos
+
+// Rápido mira un solo cuadro (FXAA). Entre cuadros mezcla con los anteriores (TAA): queda más suave, y
+// limpia el grano de los demás efectos
+const nombres_bordes: []string = ["No", "Rápido", "Entre cuadros"]
+
+fn elegidos(v: ecs.Valores) render.Efectos = {
+    let si = ["rincones", "reflejos", "rayos"] |> map(n => opciones.valor(v, n) > 0.5)
+    render.Efectos(min(max(int(round(opciones.valor(v, "bordes"))), 0), len(nombres_bordes) - 1), si[0], si[1], si[2])
+}

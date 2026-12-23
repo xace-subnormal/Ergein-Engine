@@ -1,7 +1,8 @@
 // fino.glsl: lo que se sabe de la escena por su profundidad, y los reflejos de lo que está en pantalla
 uniform vec4 lente;
 uniform mat4 mirada;
-uniform vec4 fino;          // cuánto detalle (0 a 2), número de cuadro, y si hay cuadro anterior
+uniform vec4 fino;          // y: número de cuadro; z: si hay cuadro anterior
+uniform vec4 efectos;       // cuáles se usan: rincones, reflejos, rayos de sol, y mezclar cuadros
 
 const float alcance = 300.0;        // el de render.duna
 float metros(sampler2D mapa, vec2 uv) {

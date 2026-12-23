@@ -3,6 +3,7 @@ use "../datos/opciones.duna"
 use "../datos/controles.duna"
 use "../datos/idioma.duna"
 use "../graphics/calidad.duna"
+use "../graphics/efectos.duna"
 use "../datos/escenas.duna"
 use "../ecs/ecs.duna"
 use "../ecs/jugador.duna"
@@ -67,7 +68,8 @@ const del_motor: [string: Menu] = [
     "controles": con("Controles", [Boton("Teclas y botones", Abrir("teclas")), Deslizador("Sensibilidad del ratón", "sensibilidad", 0.2, 3.0, 0.1),
         Deslizador("Sensibilidad del mando", "sensibilidad_mando", 0.2, 3.0, 0.1), Interruptor("Invertir arriba y abajo", "invertir"), Boton("Volver", Volver)]),
     "imagen": con("Imagen", [Interruptor("Pantalla completa", "completa"), Deslizador("Brillo", "brillo", 0.5, 2.0, 0.1), Lista("Resolución", "resolucion", calidad.nombres_resolucion),
-        Lista("Sombras", "sombras", calidad.nombres_sombras), Lista("Efectos de imagen", "efectos_imagen", calidad.nombres_efectos), Boton("Volver", Volver)]),
+        Lista("Sombras", "sombras", calidad.nombres_sombras), Lista("Suavizado de bordes", "bordes", efectos.nombres_bordes),
+        Interruptor("Sombra en los rincones", "rincones"), Interruptor("Reflejos", "reflejos"), Interruptor("Rayos de sol", "rayos"), Boton("Volver", Volver)]),
     // se arma con las acciones que haya
     "teclas": con("Teclas y botones", []),
     "salir": con("¿Salir del juego?", [Aviso("Se pierde lo que no guardaste"), Boton("Volver", Volver), Boton("Salir", Salir)]),

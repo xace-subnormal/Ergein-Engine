@@ -68,18 +68,18 @@ void main() {
 
     if (hay && z < 40.0) {
         vec3 n = cara(p);
-        float ao = rincones(p, n);
+        float ao = efectos.x > 0.5 ? rincones(p, n) : 1.0;
         // donde da mucha luz se nota menos
         c *= mix(1.0, ao, (1.0 - smoothstep(25.0, 40.0, z)) * (1.0 - 0.5 * smoothstep(0.5, 2.0, dot(c, vec3(0.33)))));
         float refleja = 1.0 - e.a;
-        if (fino.x > 1.5 && refleja > 0.02) {
+        if (efectos.y > 0.5 && refleja > 0.02) {
             vec3 d = reflect(normalize(p), n);
             vec3 t = seguir_rayo(texture1, p + n * (0.01 + z * 0.002), d, azar(gl_FragCoord.xy + 31.0));
             // en lugar del cielo que ya puso el material
             if (t.z > 0.0) c = max(c + refleja * t.z * (decodificar(textureLod(texture0, t.xy, 0.0).rgb) - reflejo_cielo(mat3(mirada) * d, 0.2)), vec3(0.0));
         }
     }
-    if (fino.x > 1.5 && sol.w > 0.5 && sol_color.w > 0.0) {
+    if (efectos.z > 0.5 && sol.w > 0.5 && sol_color.w > 0.0) {
         float largo = min(length(p), 40.0);
         vec3 hacia = normalize(mundo - ojo.xyz);
         float s = max(dot(hacia, sol.xyz), 0.0);
@@ -91,7 +91,7 @@ void main() {
     vec3 nuevo = codificar(c);
     vec4 q = previa * vec4(mundo, 1.0);
     vec2 uv = vec2(q.x, -q.y) / q.w * 0.5 + 0.5;
-    if (fino.z > 0.5 && q.w > 0.0 && max(abs(uv.x - 0.5), abs(uv.y - 0.5)) < 0.5) {
+    if (efectos.w > 0.5 && fino.z > 0.5 && q.w > 0.0 && max(abs(uv.x - 0.5), abs(uv.y - 0.5)) < 0.5) {
         // lo de antes solo vale si se parece a lo que hay alrededor ahora
         vec3 m1 = vec3(0.0), m2 = vec3(0.0);
         ivec2 tope = textureSize(texture0, 0) - 1;
