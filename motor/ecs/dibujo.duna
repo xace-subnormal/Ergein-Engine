@@ -4,6 +4,7 @@ use "../graphics/render.duna"
 use "../graphics/recursos.duna"
 use "../graphics/hora.duna" as horas
 use "ecs.duna"
+use "particulas.duna"
 use "../interfaz/pintar.duna"
 use "../datos/opciones.duna"
 
@@ -30,7 +31,7 @@ fn escena(ts: [int: ecs.Transform], vs: [int: ecs.Visible], poses: [int: []f32],
 
 process dibujar
     on changed(Frame)
-    read  Frame, Time, ecs.Transforms, ecs.Visibles, ecs.Oculta, ecs.Poses, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, recursos.Lugares, recursos.Animaciones, pintar.Capas, opciones.Puestas
+    read  Frame, Time, ecs.Transforms, ecs.Visibles, ecs.Oculta, ecs.Poses, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, recursos.Lugares, recursos.Animaciones, pintar.Capas, opciones.Puestas, particulas.Vivas
     write Drawing, Passes
     update render.Sombras, render.Con
 = {
@@ -43,7 +44,10 @@ process dibujar
     let nada: []Pass = []
     // con otros recursos, las texturas de sombra pueden ser otras: se dibujan de nuevo
     let c = render.cuadro(e, ecs.Entorno.aspecto, Time, r, if render.Con == recursos.Ubicacion { render.Sombras } else { nada })
-    Passes = c.pases
+    // las partículas van al final de la escena, que es la última pasada
+    let ps = particulas.trazos(particulas.Vivas, e.camara, ecs.Entorno.aspecto, e.clima, recursos.Ubicacion)
+    let u = len(c.pases) - 1
+    Passes = if u < 0 or len(ps) == 0 { c.pases } else { c.pases with [u: c.pases[u] with { draws: c.pases[u].draws + ps }] }
     Drawing = c.lienzo with { draws: c.lienzo.draws + pintar.trazos(pintar.Capas, recursos.Ubicacion) }
     render.Sombras = c.sombras
     render.Con = recursos.Ubicacion

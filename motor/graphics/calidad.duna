@@ -1,0 +1,38 @@
+use "../datos/opciones.duna"
+use "recursos.duna"
+use "render.duna"
+
+// La resolución de la escena y de las sombras, según las opciones. Bajarlas es lo que más alivia a una
+// GPU lenta. Los textos y menús no cambian: van directo a la ventana
+
+const resoluciones: [](int, int) = [(640, 360), (960, 540), (1280, 720), (1920, 1080)]
+const lados: []int = [512, 1024, 2048]
+
+const nombres_resolucion: []string = ["640 x 360", "960 x 540", "1280 x 720", "1920 x 1080"]
+const nombres_sombras: []string = ["Bajas", "Medias", "Altas"]
+
+private fn cual(x: float, n: int) int = min(max(int(round(x)), 0), n - 1)
+
+private const sin_pixeles: []i32 = []
+
+// Los destinos donde se dibuja, con esas medidas
+fn destinos(resolucion: float, sombras: float) [string: Texture] = {
+    let r = resoluciones[cual(resolucion, len(resoluciones))]
+    let l = lados[cual(sombras, len(lados))]
+    fold(recursos.texturas_sombra, [recursos.escena: Texture(r.0, r.1, sin_pixeles, true)], (m, s) => m with [s: Texture(l, l, sin_pixeles, false)])
+}
+
+process ajustar
+    on     changed(opciones.Puestas)
+    read   opciones.Puestas
+    update recursos.Texturas
+    write  render.Con
+= {
+    let ds = destinos(opciones.valor(opciones.Puestas, "resolucion"), opciones.valor(opciones.Puestas, "sombras"))
+    let antes = recursos.Texturas
+    if len(keys(ds) |> filter(k => (antes[k] else Texture(0, 0, sin_pixeles, false)) != (ds[k] else Texture(0, 0, sin_pixeles, false)))) > 0 {
+        recursos.Texturas = fold(keys(ds), antes, (m, k) => m with [k: ds[k] else Texture(0, 0, sin_pixeles, false)])
+        // un destino nuevo empieza vacío: las sombras se dibujan otra vez
+        render.Con = recursos.Index([:], [:], [:])
+    }
+}

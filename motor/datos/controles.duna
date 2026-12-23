@@ -1,0 +1,131 @@
+use "../ecs/ecs.duna"
+use lists
+
+// Con qué se hace cada cosa, en teclado, ratón o mando. Un sistema no pregunta por una tecla sino
+// por una acción, y quien juega puede cambiarlas en el menú:
+//   read controles.Acciones
+//   if lists.has(controles.Acciones, "saltar") { ... }
+// Un juego suma las suyas en juego/nivel.duna, y aparecen solas en el menú:
+//   controles.Todas = controles.del_motor + [controles.Accion("linterna", "Linterna", "f", "mando y")]
+//
+// Los nombres de lo que se aprieta: los de las teclas en Keys ("w", "space"); "clic", "clic derecho" y
+// "clic medio"; los botones de un mando, "mando a"; y "palanca up", "palanca down"... de la izquierda,
+// que solo valen en los menús. Quien lo lee es motor/ecs/entrada.duna
+
+type Accion { clave: string, nombre: string, tecla: string, boton: string }
+
+const del_motor: []Accion = [
+    Accion("adelante", "Adelante", "w", ""),
+    Accion("atras", "Atrás", "s", ""),
+    Accion("izquierda", "Izquierda", "a", ""),
+    Accion("derecha", "Derecha", "d", ""),
+    Accion("correr", "Correr", "shift", "mando left_trigger"),
+    Accion("saltar", "Saltar", "space", "mando a"),
+    Accion("usar", "Usar", "e", "mando x"),
+]
+
+// Una palanca: x hacia la derecha, y hacia arriba, de -1 a 1
+type Palanca { x: float, y: float }
+
+const quieta: Palanca = Palanca(0.0, 0.0)
+
+arena Controles {
+    data Todas: []Accion = del_motor
+    data Acciones: []string = []        // las que se están haciendo
+    data Camina: Palanca = quieta
+    data Gira: Palanca = quieta
+    data Apretadas: []string = []       // todo lo apretado, también en los menús
+    data Nuevas: []string = []          // lo que se apretó en este cuadro
+    data Bloqueadas: []string = []      // lo que hay que soltar para que vuelva a contar
+    data ConMando: bool = false         // lo último que se usó fue un mando
+}
+
+const mando: string = "mando "
+const palanca: string = "palanca "
+
+// ------------------------------------------------ leer
+
+private const muerta: float = 0.18
+
+// Sin el temblor del centro, y llegando a 1 un poco antes del borde
+fn limpia(x: float, y: float) Palanca = {
+    let l = hypot(x, y)
+    if l < muerta { quieta } else {
+        let k = min((l - muerta) / (0.95 - muerta), 1.0) / l
+        Palanca(x * k, y * k)
+    }
+}
+
+private fn si(b: bool, nombre: string) []string = if b { [nombre] } else { [] }
+
+fn de_mando(p: Pad) []string = (p.buttons |> map(b => mando + b))
+    + si(p.left_trigger > 0.4, mando + "left_trigger") + si(p.right_trigger > 0.4, mando + "right_trigger")
+    + si(p.left_y > 0.6, palanca + "up") + si(p.left_y < -0.6, palanca + "down")
+    + si(p.left_x < -0.6, palanca + "left") + si(p.left_x > 0.6, palanca + "right")
+
+fn juntar(teclas: []string, m: MouseState, pads: []Pad) []string =
+    fold(pads, teclas + si(m.left, "clic") + si(m.right, "clic derecho") + si(m.middle, "clic medio"), (xs, p) => xs + de_mando(p))
+
+fn es_de_mando(cruda: string) bool = starts_with(cruda, mando) or starts_with(cruda, palanca)
+
+// ------------------------------------------------ qué hace cada una
+
+private fn clave_de(a: Accion, con_mando: bool) string = (if con_mando { "boton " } else { "tecla " }) + a.clave
+
+// Con qué se hace; "" si con nada. v: las opciones de quien juega
+fn puesta(a: Accion, v: ecs.Valores, con_mando: bool) string = v.textos[clave_de(a, con_mando)] else (if con_mando { a.boton } else { a.tecla })
+
+fn acciones(todas: []Accion, v: ecs.Valores, crudas: []string) []string = todas
+    |> filter(a => lists.has(crudas, puesta(a, v, false)) or lists.has(crudas, puesta(a, v, true)))
+    |> map(a => a.clave)
+
+private const reservadas: []string = ["esc", "f5", "f9", "mando start", "mando guide"]
+
+fn sirve(cruda: string) bool = not lists.has(reservadas, cruda) and not starts_with(cruda, palanca)
+
+// Las opciones con esa acción en otra tecla o botón. Si era de otra acción, se las cambian
+fn asignar(todas: []Accion, v: ecs.Valores, clave: string, cruda: string) ecs.Valores = {
+    let suya = todas |> filter(a => a.clave == clave)
+    if len(suya) == 0 or not sirve(cruda) { v } else {
+        let m = es_de_mando(cruda)
+        let antes = puesta(suya[0], v, m)
+        let otras = todas |> filter(a => a.clave != clave and puesta(a, v, m) == cruda)
+        let con = fold(otras, v.textos, (ts, a) => ts with [clave_de(a, m): antes])
+        v with { textos: con with [clave_de(suya[0], m): cruda] }
+    }
+}
+
+// Todo como venía
+fn restablecer(todas: []Accion, v: ecs.Valores) ecs.Valores =
+    v with { textos: fold(todas, v.textos, (ts, a) => remove(remove(ts, clave_de(a, false)), clave_de(a, true))) }
+
+// ------------------------------------------------ cómo se leen
+
+private const nombres: [string: string] = [
+    "space": "Espacio", "shift": "Shift", "ctrl": "Ctrl", "alt": "Alt", "enter": "Enter", "tab": "Tab", "backspace": "Borrar",
+    "capslock": "Bloq Mayús", "insert": "Insert", "delete": "Supr", "home": "Inicio", "end": "Fin", "pageup": "Re Pág", "pagedown": "Av Pág", "numlock": "Bloq Num",
+    "kp_plus": "Num +", "kp_minus": "Num -", "kp_times": "Num *", "kp_divide": "Num /", "kp_period": "Num .", "kp_enter": "Num Enter",
+    "up": "Arriba", "down": "Abajo", "left": "Izquierda", "right": "Derecha", "clic": "Clic", "clic derecho": "Clic derecho", "clic medio": "Clic medio",
+    "mando left_shoulder": "LB", "mando right_shoulder": "RB", "mando left_trigger": "LT", "mando right_trigger": "RT",
+    "mando left_stick": "L3", "mando right_stick": "R3", "mando back": "Select",
+    "mando up": "Cruz arriba", "mando down": "Cruz abajo", "mando left": "Cruz izquierda", "mando right": "Cruz derecha",
+]
+
+// teclado: KeyNames, cómo se llama cada tecla en el teclado de quien juega (en uno español, ";" es la ñ)
+fn como_se_lee(cruda: string, teclado: [string: string]) string = nombres[cruda] else (
+    if starts_with(cruda, mando) { upper(cruda[len(mando):]) }
+    else if starts_with(cruda, "kp_") { "Num " + cruda[3:] }
+    else { upper(teclado[cruda] else cruda) })
+
+// Lo que hay que apretar para eso, para escribirlo en pantalla
+fn etiqueta(todas: []Accion, v: ecs.Valores, clave: string, con_mando: bool, teclado: [string: string]) string = {
+    let suya = todas |> filter(a => a.clave == clave)
+    if len(suya) == 0 { "" } else {
+        let p = puesta(suya[0], v, con_mando)
+        como_se_lee(if p == "" { puesta(suya[0], v, not con_mando) } else { p }, teclado)
+    }
+}
+
+// Las dos: "E / X"
+fn las_dos(a: Accion, v: ecs.Valores, teclado: [string: string]) string =
+    [puesta(a, v, false), puesta(a, v, true)] |> filter(p => p != "") |> map(p => como_se_lee(p, teclado)) |> join(" / ")

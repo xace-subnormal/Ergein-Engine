@@ -1,5 +1,6 @@
 use "../ecs/ecs.duna"
 use "../datos/opciones.duna"
+use "../datos/controles.duna"
 use "../graphics/recursos.duna"
 use "letras.duna"
 use "pintar.duna"
@@ -63,4 +64,29 @@ test "las piezas seguidas van en pocos trazos" {
     let l = p with { textura: "letras/normal", clase: 1 }
     let ds = pintar.trazos(["a": [p, l, p, l], "b": [pintar.imagen("foto", 0.0, 0.0, 5.0, 5.0), p]], u)
     assert(len(ds) == 2 and ds[0].textures == [2] and len(ds[0].instances) == 64 and ds[1].textures == [3] and ds[0].shader == 4)
+}
+
+fn pulso(abiertos: []string) menu.Pulso = menu.Pulso(abiertos, 0, ecs.sin_valores, menu.Nada, "")
+
+test "con un mando se abre, se elige y se vuelve" {
+    let ms = menu.del_motor
+    assert(menu.pulsar(ms, pulso([]), true, menu.de_mando("mando start", false)).abiertos == ["pausa"])
+    // b solo vuelve: jugando no abre nada
+    assert(menu.pulsar(ms, pulso([]), true, menu.de_mando("mando b", false)) == pulso([]))
+    let baja = menu.pulsar(ms, pulso(["pausa"]), true, menu.de_mando("palanca down", true))
+    assert(baja.elegida == 1 and menu.pulsar(ms, baja, true, menu.de_mando("mando a", true)).hace == menu.Abrir("guardar"))
+    assert(menu.pulsar(ms, baja, true, menu.de_mando("mando b", true)).hace == menu.Volver)
+}
+
+test "una lista da la vuelta" {
+    let o = menu.Lista("x", "sombras", ["a", "b", "c"])
+    let v = menu.cambiar(ecs.numeros(["sombras": 2.0]), o, 1.0)
+    assert(opciones.valor(v, "sombras") == 0.0 and opciones.valor(menu.cambiar(v, o, -1.0), "sombras") == 2.0)
+}
+
+test "elegir una tecla espera la nueva, y mientras tanto lo demás no se mueve" {
+    let ms = ["teclas": menu.de_teclas(controles.del_motor, ecs.sin_valores, "", [:])]
+    let p = menu.pulsar(ms, pulso(["teclas"]), true, "enter")
+    assert(p.espera == "adelante" and menu.pulsar(ms, p, true, "esc") == p and menu.pulsar(ms, p, true, "s") == p)
+    assert(menu.de_teclas(controles.del_motor, ecs.sin_valores, "usar", [:]).opciones[6] == menu.Tecla("Usar", "usar", "Aprieta otra..."))
 }

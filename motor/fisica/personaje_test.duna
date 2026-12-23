@@ -4,6 +4,7 @@ use "../avmath/q.duna"
 use "../ecs/ecs.duna"
 use "fisica.duna"
 use "../ecs/jugador.duna"
+use "../datos/controles.duna"
 use "personaje.duna"
 use "paso.duna"
 use "../ecs/camara.duna"
@@ -105,8 +106,8 @@ test "un ascensor lo lleva" {
 
 test "las teclas van hacia donde se mira" {
     let m = jugador.Mirada(PI / 2.0, 0.0)
-    assert(v3.length(jugador.intencion(m, ["w"], 2.0).hacia - v3.I) < 0.000001)
-    assert(v3.length(jugador.intencion(m, ["d", "shift"], 2.0).hacia + v3.K * 2.0) < 0.000001)
+    assert(v3.length(jugador.intencion(m, ["adelante"], controles.quieta, 2.0).hacia - v3.I) < 0.000001)
+    assert(v3.length(jugador.intencion(m, ["derecha", "correr"], controles.quieta, 2.0).hacia + v3.K * 2.0) < 0.000001)
 }
 
 test "la cámara se acerca si algo la tapa" {

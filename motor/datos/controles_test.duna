@@ -1,0 +1,53 @@
+use "../ecs/ecs.duna"
+use "controles.duna"
+
+const v0: ecs.Valores = ecs.sin_valores
+const ingles: [string: string] = [:]
+
+fn hace(v: ecs.Valores, crudas: []string) []string = controles.acciones(controles.del_motor, v, crudas)
+
+test "una acción se hace con su tecla o su botón" {
+    assert(hace(v0, ["w", "space"]) == ["adelante", "saltar"])
+    assert(hace(v0, ["mando a", "mando x"]) == ["saltar", "usar"])
+    assert(hace(v0, ["palanca up", "ñ"]) == [])
+}
+
+test "cambiar una tecla no toca su botón, y si era de otra se la cambian" {
+    let v = controles.asignar(controles.del_motor, v0, "saltar", "f")
+    assert(hace(v, ["f"]) == ["saltar"] and hace(v, ["space"]) == [] and hace(v, ["mando a"]) == ["saltar"])
+    let w = controles.asignar(controles.del_motor, v0, "saltar", "e")
+    assert(hace(w, ["e"]) == ["saltar"] and hace(w, ["space"]) == ["usar"])
+    let b = controles.asignar(controles.del_motor, v0, "usar", "mando a")
+    assert(hace(b, ["mando a"]) == ["usar"] and hace(b, ["mando x"]) == ["saltar"] and hace(b, ["e"]) == ["usar"])
+    assert(controles.restablecer(controles.del_motor, w) == v0)
+}
+
+test "las reservadas no se pueden poner" {
+    assert(controles.asignar(controles.del_motor, v0, "saltar", "esc") == v0 and controles.asignar(controles.del_motor, v0, "saltar", "palanca up") == v0)
+    assert(controles.asignar(controles.del_motor, v0, "vuela", "f") == v0)
+}
+
+test "la palanca no tiembla en el centro y llega a 1" {
+    assert(controles.limpia(0.1, -0.1) == controles.quieta)
+    let p = controles.limpia(0.0, 1.0)
+    assert(abs(p.y - 1.0) < 0.000001 and abs(controles.limpia(0.7, 0.7).x - 0.7071) < 0.001)
+}
+
+test "lo que se aprieta en un mando" {
+    let p = Pad(1, "x", 0.0, 0.9, 0.0, 0.0, 0.8, 0.0, ["a", "start"])
+    assert(controles.de_mando(p) == ["mando a", "mando start", "mando left_trigger", "palanca up"])
+}
+
+test "se lee qué apretar" {
+    assert(controles.etiqueta(controles.del_motor, v0, "usar", false, ingles) == "E" and controles.etiqueta(controles.del_motor, v0, "usar", true, ingles) == "X")
+    // sin botón, dice la tecla
+    assert(controles.etiqueta(controles.del_motor, v0, "adelante", true, ingles) == "W")
+    assert(controles.las_dos(controles.del_motor[5], v0, ingles) == "Espacio / A")
+}
+
+test "las teclas se llaman como en el teclado de quien juega" {
+    let español: [string: string] = [";": "ñ", "space": "space"]
+    assert(controles.como_se_lee(";", español) == "Ñ" and controles.como_se_lee(";", ingles) == ";")
+    assert(controles.como_se_lee("space", español) == "Espacio")
+    assert(controles.como_se_lee("kp_7", español) == "Num 7" and controles.como_se_lee("kp_plus", español) == "Num +")
+}

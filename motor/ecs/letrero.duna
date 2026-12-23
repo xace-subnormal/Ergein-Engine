@@ -1,5 +1,7 @@
 use "ecs.duna"
 use "usar.duna"
+use "../datos/controles.duna"
+use "../datos/opciones.duna"
 use "../datos/partida.duna"
 use "../interfaz/pintar.duna"
 
@@ -7,10 +9,11 @@ use "../interfaz/pintar.duna"
 // momento, los avisos de la partida. Un juego que los muestra a su modo no arranca mostrar, y lee
 // usar.Mirado y partida.Aviso
 
-type Puestos { abajo: string, arriba: string, con: int }
+// boton: con qué se usa
+type Puestos { boton: string, abajo: string, arriba: string, con: int }
 
 arena Letrero {
-    data Puesto: Puestos = Puestos("", "", 0)
+    data Puesto: Puestos = Puestos("", "", "", 0)
     data Nota: string = ""
     data Queda: float = 0.0         // segundos que falta mostrar la nota
 }
@@ -34,21 +37,22 @@ process anotar
 
 process mostrar
     on     changed(Frame)
-    read   Frame, usar.Mirado, ecs.Miembros, ecs.Pausa, pintar.Letras, Nota
+    read   Frame, usar.Mirado, ecs.Miembros, ecs.Pausa, pintar.Letras, Nota, controles.Todas, controles.ConMando, opciones.Puestas, KeyNames
     update Puesto, Queda, pintar.Capas
 = {
     if Queda > 0.0 { Queda = max(Queda - min(Frame.dt, 0.1), 0.0) }
-    let dice = Puestos(if ecs.Pausa { "" } else { frase(ecs.Miembros, usar.Mirado) }, if Queda > 0.0 { Nota } else { "" }, len(pintar.Letras))
+    let dice = Puestos(controles.etiqueta(controles.Todas, opciones.Puestas, "usar", controles.ConMando, KeyNames), if ecs.Pausa { "" } else { frase(ecs.Miembros, usar.Mirado) }, if Queda > 0.0 { Nota } else { "" }, len(pintar.Letras))
     if dice != Puesto {
         Puesto = dice
         let l = pintar.letra(pintar.Letras)
         let nada: []pintar.Pieza = []
         let y = pintar.alto * 0.86
         let w = pintar.medir(l, dice.abajo, 18.0)
-        let x = (pintar.ancho - w - 34.0) / 2.0
+        let caja = max(pintar.medir(l, dice.boton, 18.0) + 14.0, 26.0)
+        let x = (pintar.ancho - w - caja - 8.0) / 2.0
         let abajo = if dice.abajo == "" { nada } else {
-            [pintar.panel(x, y - 2.0, 26.0, 26.0, pintar.Color(0.0, 0.0, 0.0, 0.6), 5.0)] + pintar.centrado(l, upper(usar.tecla), x + 13.0, y, 18.0, pintar.blanco, 0.0)
-                + pintar.con_borde(l, dice.abajo, x + 34.0, y, 18.0, pintar.blanco, 0.3)
+            [pintar.panel(x, y - 2.0, caja, 26.0, pintar.Color(0.0, 0.0, 0.0, 0.6), 5.0)] + pintar.centrado(l, dice.boton, x + caja / 2.0, y, 18.0, pintar.blanco, 0.0)
+                + pintar.con_borde(l, dice.abajo, x + caja + 8.0, y, 18.0, pintar.blanco, 0.3)
         }
         let ps = abajo + (if dice.arriba == "" { nada } else { pintar.con_borde(l, dice.arriba, 20.0, 16.0, 18.0, pintar.blanco, 0.3) })
         pintar.Capas = if len(ps) == 0 { remove(pintar.Capas, capa) } else { pintar.Capas with [capa: ps] }

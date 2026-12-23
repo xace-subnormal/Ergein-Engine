@@ -3,6 +3,8 @@ use "../avmath/v3.duna"
 use "../ecs/ecs.duna"
 use "../ecs/jugador.duna"
 use "../ecs/usar.duna"
+use "../datos/controles.duna"
+use "../datos/opciones.duna"
 use "../fisica/personaje.duna"
 use "../datos/dialogos.duna"
 use "../datos/partida.duna"
@@ -16,7 +18,7 @@ use lists
 //   write charla.Pedida
 //   charla.Pedida = charla.Pedido("guardia", -1)
 // Mientras tanto el jugador está quieto y lo demás sigue. e, enter o clic avanzan; w y s, las
-// flechas, la rueda o los números eligen.
+// flechas, la rueda o los números eligen; con un mando, la cruz o la palanca, y a.
 //
 // Lo que un diálogo pide con "avisa" lo hace un sistema del juego:
 //   process abrir_reja
@@ -102,7 +104,7 @@ private fn cortar(rs: []string, n: int) string = {
     if n >= len(s) { s } else { s[:n] }
 }
 
-fn piezas(p: dialogos.Parte, c: Charla, v: ecs.Valores, l: pintar.Letra) []pintar.Pieza = {
+fn piezas(p: dialogos.Parte, c: Charla, v: ecs.Valores, l: pintar.Letra, boton: string) []pintar.Pieza = {
     let nada: []pintar.Pieza = []
     let dorado = pintar.Color(0.95, 0.72, 0.3, 1.0)
     let texto = a_la_vista(p, c, v)
@@ -124,9 +126,10 @@ fn piezas(p: dialogos.Parte, c: Charla, v: ecs.Valores, l: pintar.Letra) []pinta
         ps + (if i == elegida { [pintar.panel(x0 + 16.0, yi, ancho - 32.0, fila - 3.0, dorado, 6.0)] } else { nada })
             + pintar.texto(l, "{i + 1}. " + dialogos.con_datos(listas[i].texto, v), x0 + 28.0, yi + 3.0, 17.0, if i == elegida { pintar.Color(0.08, 0.07, 0.05, 1.0) } else { pintar.blanco })
     })
+    let caja = max(pintar.medir(l, boton, 15.0) + 10.0, 22.0)
     let sigue = if len(pos) > 0 or c.letras < float(len(texto)) { nada } else {
-        [pintar.panel(x0 + ancho - 38.0, abajo - 34.0, 22.0, 22.0, pintar.Color(1.0, 1.0, 1.0, 0.16), 5.0)]
-            + pintar.centrado(l, upper(usar.tecla), x0 + ancho - 27.0, abajo - 32.0, 15.0, pintar.blanco, 0.0)
+        [pintar.panel(x0 + ancho - 16.0 - caja, abajo - 34.0, caja, 22.0, pintar.Color(1.0, 1.0, 1.0, 0.16), 5.0)]
+            + pintar.centrado(l, boton, x0 + ancho - 16.0 - caja / 2.0, abajo - 32.0, 15.0, pintar.blanco, 0.0)
     }
     fondo + quien + dicho + suyas + sigue
 }
@@ -151,11 +154,11 @@ private const numeros: []string = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 // unsafe para cortar el ciclo: lo que se conversa detiene al jugador, y él la empieza
 unsafe process seguir
     on     changed(Frame)
-    read   Frame, Keys, Mouse, ecs.Pausa, jugador.Quien, dialogos.Todos
+    read   Frame, controles.Apretadas, controles.Todas, opciones.Puestas, Mouse, ecs.Pausa, jugador.Quien, dialogos.Todos
     update Pedida, Va, Antes, Faltan, Hablaba, partida.Datos, jugador.Quieto
     write  Avisado
 = {
-    let ahora = Keys + (if Mouse.left { ["clic"] } else { [] })
+    let ahora = controles.Apretadas
     var p = Paso(Va, partida.Datos, [])
     // al cargar una partida o cambiar de escena, se corta
     if p.va.parte != "" and Hablaba != jugador.Quien { p = p with { va: ninguna } }
@@ -176,11 +179,12 @@ unsafe process seguir
             error(_) => { p = p with { va: ninguna } }
             ok(x) => {
                 let n = len(respuestas(x, c, p.datos))
-                let hacia = (if nueva(ahora, Antes, ["s", "down"]) or Mouse.wheel < 0 { 1 } else { 0 }) - (if nueva(ahora, Antes, ["w", "up"]) or Mouse.wheel > 0 { 1 } else { 0 })
+                let hacia = (if nueva(ahora, Antes, ["s", "down", "mando down", "palanca down"]) or Mouse.wheel < 0 { 1 } else { 0 }) - (if nueva(ahora, Antes, ["w", "up", "mando up", "palanca up"]) or Mouse.wheel > 0 { 1 } else { 0 })
+                let suyas = controles.Todas |> filter(a => a.clave == "usar") |> fold([], (xs, a) => xs + [controles.puesta(a, opciones.Puestas, false), controles.puesta(a, opciones.Puestas, true)])
                 let puestas = numeros |> filter(k => nueva(ahora, Antes, [k]))
                 let cual = if len(puestas) > 0 { lists.index_of(numeros, puestas[0]) } else { -1 }
                 if cual >= 0 and cual < n { p = avanzar(d, c with { elegida: cual }, p.datos) }
-                else if nueva(ahora, Antes, [usar.tecla, "enter", "clic"]) { p = avanzar(d, c, p.datos) }
+                else if nueva(ahora, Antes, suyas + ["enter", "clic", "mando a"]) { p = avanzar(d, c, p.datos) }
                 else if n > 0 and hacia != 0 { p = p with { va: c with { elegida: ((min(c.elegida, n - 1) + hacia) % n + n) % n } } }
             }
         }
@@ -210,12 +214,13 @@ unsafe process mirarse
 }
 
 process mostrar
-    on     changed(Va), changed(partida.Datos), changed(pintar.Letras), changed(dialogos.Todos)
-    read   Va, partida.Datos, pintar.Letras, dialogos.Todos
+    on     changed(Va), changed(partida.Datos), changed(pintar.Letras), changed(dialogos.Todos), changed(controles.ConMando), changed(opciones.Puestas), changed(KeyNames)
+    read   Va, partida.Datos, pintar.Letras, dialogos.Todos, controles.Todas, controles.ConMando, opciones.Puestas, KeyNames
     update pintar.Capas
 = {
     match (dialogos.Todos[Va.dialogo] else dialogos.Dialogo([:])).partes[Va.parte] {
-        ok(p) => { pintar.Capas = pintar.Capas with ["motor/charla": piezas(p, Va, partida.Datos, pintar.letra(pintar.Letras))] }
+        ok(p) => { pintar.Capas = pintar.Capas with ["motor/charla": piezas(p, Va, partida.Datos, pintar.letra(pintar.Letras),
+            if controles.ConMando { "A" } else { controles.etiqueta(controles.Todas, opciones.Puestas, "usar", false, KeyNames) })] }
         error(_) => { if contains(pintar.Capas, "motor/charla") { pintar.Capas = remove(pintar.Capas, "motor/charla") } }
     }
 }

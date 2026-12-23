@@ -30,7 +30,7 @@ type Pieza {malla: string, material: string}
 // Entre qué esquinas cabe una malla
 type Limites {lo: t.Vec3[float], hi: t.Vec3[float]}
 
-// La resolución de la escena y de las sombras. Bajarlas es lo que más alivia a una GPU lenta
+// La resolución de la escena y de las sombras, mientras las opciones no digan otra (calidad.duna)
 const escena_ancho: int = 1280
 const escena_alto: int = 720
 const lado_sombra: int = 2048
@@ -57,7 +57,7 @@ const texturas_del_motor: [string: Texture] = [
 ]
 
 // Los uniformes que pone el motor; los demás los trae el material
-const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar", "rango_huesos", "pantalla"]
+const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar", "rango_huesos", "pantalla", "alumbra", "con_textura"]
 
 // Los shaders que el render conoce: el de todo lo que recibe luz, y el de lo que nada tapa
 const superficie: string = "superficie"

@@ -1,0 +1,16 @@
+use "ventana.duna"
+
+const no: ventana.Estado = ventana.Estado(false, false)
+
+test "la opción pide la pantalla completa, y la ventana llega después" {
+    let a = ventana.seguir(no, true, false)
+    assert(a == ventana.Estado(true, false))
+    // mientras tanto, otro cambio de la ventana no la deshace
+    assert(ventana.seguir(a, true, false) == a)
+    assert(ventana.seguir(a, true, true) == ventana.Estado(true, true))
+}
+
+test "si la saca el sistema, la opción lo sigue" {
+    assert(ventana.seguir(ventana.Estado(true, true), true, false) == no)
+    assert(ventana.seguir(no, false, true) == ventana.Estado(true, true))
+}

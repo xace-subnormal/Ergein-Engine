@@ -1,0 +1,41 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../graphics/types.duna" as g
+use "../graphics/recursos.duna"
+use "../graphics/calidad.duna"
+use "ecs.duna"
+use "particulas.duna"
+
+fn una(de: [string: float], n: int) particulas.Viva = particulas.nacer(particulas.con(de), "", ecs.en(v3.I), n, 0.0)
+
+test "salen hacia arriba, dentro del cono" {
+    let vs = range(200) |> map(n => una(["abre": 30.0, "rapidez": 2.0], n))
+    assert(len(vs |> filter(p => v3.normalize_or_zero(p.vel).y < cos(PI / 6.0) - 0.0001)) == 0)
+    // y para todos lados
+    let ds = range(200) |> map(n => una(["abre": 180.0], n))
+    assert(len(ds |> filter(p => p.vel.y < 0.0)) > 60 and len(ds |> filter(p => p.vel.x < 0.0)) > 60)
+}
+
+test "caen, y el aire las frena" {
+    let p = una(["rapidez": 0.0, "cae": 10.0], 1)
+    assert(abs(particulas.mover(p, 0.1).vel.y + 1.0) < 0.000001)
+    let f = una(["frena": 5.0], 1)
+    assert(v3.length(particulas.mover(f, 0.1).vel) < v3.length(f.vel) * 0.7)
+}
+
+test "un trazo por modo: las que suman van al final" {
+    let u = recursos.Index([recursos.pantalla: 0], ["particulas": 3], [recursos.blanco: 1])
+    let c = g.Camara(v3.ZERO, m3.I, 1.0)
+    let vs = [una(["suma": 1.0], 1), una([:], 2), una(["suma": 1.0], 3)]
+    let ds = particulas.trazos(vs, c, 1.0, g.despejado, u)
+    assert(len(ds) == 2 and ds[0].blend == 1 and ds[1].blend == 2)
+    assert(len(ds[0].instances) == 8 and len(ds[1].instances) == 16 and len(ds[0].values) == 36)
+}
+
+test "la calidad elige las medidas, y una rara no rompe nada" {
+    let ds = calidad.destinos(0.0, 9.0)
+    assert((try ds[recursos.escena]).width == 640 and (try ds[recursos.texturas_sombra[2]]).width == 2048)
+    // lo de siempre es lo que ya está
+    assert((try calidad.destinos(2.0, 2.0)[recursos.escena]) == (try recursos.texturas_del_motor[recursos.escena]))
+}

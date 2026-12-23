@@ -1,0 +1,29 @@
+use "../ecs/ecs.duna"
+use "../datos/opciones.duna"
+
+// La pantalla completa, según la opción. El sistema también puede ponerla o sacarla por su cuenta (con
+// un atajo del escritorio): entonces cambia la opción, para que el menú diga lo que es
+
+type Estado { pedida: bool, estaba: bool }      // lo último que se pidió, y cómo estaba la ventana
+
+arena Ventana {
+    data Completa: Estado = Estado(false, false)
+}
+
+// Lo que sigue: el estado, y si la opción tiene que quedar puesta
+fn seguir(e: Estado, opcion: bool, esta: bool) Estado =
+    // se movió sola: manda la ventana, salvo que la opción acabe de cambiar
+    if esta != e.estaba and opcion == e.pedida { Estado(esta, esta) } else { Estado(opcion, esta) }
+
+// unsafe para cortar el ciclo: cambia la opción que lee
+unsafe process ajustar
+    on     changed(opciones.Puestas), changed(Window)
+    read   Window
+    update Completa, opciones.Puestas
+= {
+    let opcion = opciones.valor(opciones.Puestas, "completa") != 0.0
+    let e = seguir(Completa, opcion, Window.fullscreen)
+    if e.pedida != Completa.pedida and e.pedida == opcion { fullscreen(e.pedida) }
+    if e.pedida != opcion { opciones.Puestas = ecs.encima(opciones.Puestas, ecs.numeros(["completa": if e.pedida { 1.0 } else { 0.0 }])) }
+    if e != Completa { Completa = e }
+}

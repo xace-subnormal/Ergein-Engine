@@ -1,0 +1,37 @@
+use "../datos/controles.duna"
+use "../datos/opciones.duna"
+use "ecs.duna"
+use "jugador.duna"
+use lists
+
+// Lee el teclado, el ratón y los mandos, y dice qué acciones se están haciendo (controles.duna).
+// Lo que se apretó en un menú o conversando no cuenta en el juego hasta soltarlo: elegir "Seguir"
+// con el botón de saltar no hace saltar
+
+// unsafe para cortar el ciclo: corre primero en el cuadro
+unsafe process leer
+    on     changed(Frame)
+    read   Keys, Mouse, Pads, ecs.Pausa, jugador.Quieto, opciones.Puestas, controles.Todas
+    update controles.Apretadas, controles.Bloqueadas, controles.ConMando, controles.Nuevas, controles.Acciones, controles.Camina, controles.Gira
+= {
+    let crudas = controles.juntar(Keys, Mouse, Pads)
+    let antes = controles.Apretadas
+    let nuevas = crudas |> filter(k => not lists.has(antes, k))
+    let siguen = controles.Bloqueadas |> filter(k => lists.has(crudas, k))
+    let bloqueadas = if ecs.Pausa or jugador.Quieto { crudas } else { siguen }
+    let acciones = controles.acciones(controles.Todas, opciones.Puestas, crudas |> filter(k => not lists.has(bloqueadas, k)))
+    // con varios mandos vale el que se mueva
+    let camina = fold(Pads, controles.quieta, (a, p) => if a == controles.quieta { controles.limpia(p.left_x, p.left_y) } else { a })
+    let gira = fold(Pads, controles.quieta, (a, p) => if a == controles.quieta { controles.limpia(p.right_x, p.right_y) } else { a })
+    let usa_mando = lists.any(nuevas, k => controles.es_de_mando(k)) or camina != controles.quieta or gira != controles.quieta
+    let usa_otro = lists.any(nuevas, k => not controles.es_de_mando(k)) or Mouse.dx != 0.0 or Mouse.dy != 0.0
+    let con_mando = if usa_mando { true } else if usa_otro { false } else { controles.ConMando }
+
+    if crudas != antes { controles.Apretadas = crudas }
+    if nuevas != controles.Nuevas { controles.Nuevas = nuevas }
+    if bloqueadas != controles.Bloqueadas { controles.Bloqueadas = bloqueadas }
+    if acciones != controles.Acciones { controles.Acciones = acciones }
+    if camina != controles.Camina { controles.Camina = camina }
+    if gira != controles.Gira { controles.Gira = gira }
+    if con_mando != controles.ConMando { controles.ConMando = con_mando }
+}

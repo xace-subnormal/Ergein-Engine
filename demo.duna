@@ -2,6 +2,11 @@ use "motor/graphics/recursos.duna"
 use "motor/graphics/cargar.duna"
 use "motor/graphics/render.duna"
 use "motor/ecs/ecs.duna"
+use "motor/ecs/entrada.duna"
+use "motor/ecs/particulas.duna"
+use "motor/graphics/calidad.duna"
+use "motor/graphics/ventana.duna"
+use "motor/datos/controles.duna"
 use "motor/ecs/dibujo.duna"
 use "motor/fisica/fisica.duna"
 use "motor/datos/objetos.duna"
@@ -48,6 +53,9 @@ init {
     load puertas.Puertas
     load letrero.Letrero
     load opciones.Opciones
+    load controles.Controles
+    load ventana.Ventana
+    load particulas.Particulas
     load pintar.Pintar
     load menu.Menus
     load dialogos.Dialogos
@@ -82,8 +90,14 @@ init {
     start letrero.anotar
     start letrero.mostrar
     start opciones.leer
+    start calidad.ajustar
+    start ventana.ajustar
+    start entrada.leer
+    start particulas.largar
     start opciones.guardar on error continue
     start menu.teclear
+    start menu.mandar
+    start menu.armar_teclas
     start menu.apuntar
     start menu.hacer
     start menu.detener

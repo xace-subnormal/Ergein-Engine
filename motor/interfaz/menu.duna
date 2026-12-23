@@ -1,5 +1,7 @@
 use "../datos/partida.duna"
 use "../datos/opciones.duna"
+use "../datos/controles.duna"
+use "../graphics/calidad.duna"
 use "../datos/escenas.duna"
 use "../ecs/ecs.duna"
 use "../ecs/jugador.duna"
@@ -9,7 +11,8 @@ use "../sonido/sonar.duna"
 use lists
 
 // Los menús. Con uno abierto, el juego se detiene. esc abre el de pausa, o vuelve; se elige con las
-// flechas o w y s, y enter, o con el ratón; a y d cambian una opción.
+// flechas o w y s, y enter, o con el ratón; a y d cambian una opción. Con un mando: start, la cruz o la
+// palanca, a para elegir y b para volver.
 //
 // Un juego describe los suyos en juego/menus.duna. Con el nombre de uno del motor ("pausa",
 // "opciones", "salir"), lo reemplaza. Para abrir uno desde un sistema:
@@ -30,6 +33,7 @@ type Accion {
     Cargar(nombre: string)
     Nueva(escena: string)
     Salir
+    Restablecer                 // las teclas y botones como venían
     Avisar(que: string)
 }
 
@@ -38,6 +42,10 @@ type Opcion {
     // cambian una de opciones.duna
     Deslizador(texto: string, clave: string, desde: float, hasta: float, paso: float)
     Interruptor(texto: string, clave: string)
+    // una de varias; en opciones.duna queda cuál, desde 0
+    Lista(texto: string, clave: string, nombres: []string)
+    // con qué se hace una acción de controles.duna. dice: lo que se lee
+    Tecla(texto: string, accion: string, dice: string)
     // solo se lee
     Aviso(texto: string)
 }
@@ -51,9 +59,14 @@ fn con(titulo: string, opciones: []Opcion) Menu = Menu(titulo, opciones, false)
 const del_motor: [string: Menu] = [
     "pausa": con("Pausa", [Boton("Seguir", Seguir), Boton("Guardar partida", Abrir("guardar")), Boton("Cargar partida", Abrir("cargar")),
         Boton("Opciones", Abrir("opciones")), Boton("Salir del juego", Abrir("salir"))]),
-    "opciones": con("Opciones", [Deslizador("Sensibilidad del ratón", "sensibilidad", 0.2, 3.0, 0.1), Interruptor("Invertir el ratón", "invertir"),
-        Deslizador("Brillo", "brillo", 0.5, 2.0, 0.1), Deslizador("Volumen", "volumen", 0.0, 1.0, 0.1),
+    "opciones": con("Opciones", [Boton("Controles", Abrir("controles")), Boton("Imagen", Abrir("imagen")), Deslizador("Volumen", "volumen", 0.0, 1.0, 0.1),
         Deslizador("Música", "musica", 0.0, 1.0, 0.1), Deslizador("Efectos", "efectos", 0.0, 1.0, 0.1), Boton("Volver", Volver)]),
+    "controles": con("Controles", [Boton("Teclas y botones", Abrir("teclas")), Deslizador("Sensibilidad del ratón", "sensibilidad", 0.2, 3.0, 0.1),
+        Deslizador("Sensibilidad del mando", "sensibilidad_mando", 0.2, 3.0, 0.1), Interruptor("Invertir arriba y abajo", "invertir"), Boton("Volver", Volver)]),
+    "imagen": con("Imagen", [Interruptor("Pantalla completa", "completa"), Deslizador("Brillo", "brillo", 0.5, 2.0, 0.1), Lista("Resolución", "resolucion", calidad.nombres_resolucion),
+        Lista("Sombras", "sombras", calidad.nombres_sombras), Boton("Volver", Volver)]),
+    // se arma con las acciones que haya
+    "teclas": con("Teclas y botones", []),
     "salir": con("¿Salir del juego?", [Aviso("Se pierde lo que no guardaste"), Boton("Volver", Volver), Boton("Salir", Salir)]),
 ]
 
@@ -65,6 +78,9 @@ arena Menus {
     data Elegida: int = 0
     data Hecho: Accion = Nada
     data Apretado: bool = false
+    data Espera: string = ""            // la acción a la que se le está por cambiar la tecla
+    data Suelto: bool = false           // ya se soltó lo que se apretó para elegirla
+    data Repite: float = 0.0            // segundos para volver a moverse con la palanca apretada
     data Colores: Estilo = Estilo(pintar.Color(0.02, 0.025, 0.04, 0.6), pintar.Color(0.09, 0.1, 0.12, 0.82), pintar.Color(0.95, 0.72, 0.3, 0.95),
         pintar.Color(0.93, 0.93, 0.92, 1.0), pintar.Color(0.93, 0.93, 0.92, 0.5), pintar.blanco)
 }
@@ -98,7 +114,62 @@ private fn a_pasos(x: float, desde: float, hasta: float, paso: float) float =
 fn cambiar(v: ecs.Valores, o: Opcion, hacia: float) ecs.Valores = match o {
     Deslizador(_, clave, desde, hasta, paso) => ecs.encima(v, ecs.numeros([clave: a_pasos(opciones.valor(v, clave) + paso * hacia, desde, hasta, paso)]))
     Interruptor(_, clave) => ecs.encima(v, ecs.numeros([clave: if opciones.valor(v, clave) != 0.0 { 0.0 } else { 1.0 }]))
+    Lista(_, clave, nombres) => {
+        let n = len(nombres)
+        ecs.encima(v, ecs.numeros([clave: float((int(opciones.valor(v, clave)) + int(hacia) + n) % n)]))
+    }
     else => v
+}
+
+// Cómo queda todo después de una tecla
+type Pulso { abiertos: []string, elegida: int, v: ecs.Valores, hace: Accion, espera: string }
+
+// Elegir esa opción, con enter o un clic
+fn activar(p: Pulso, o: Opcion) Pulso = match o {
+    Boton(_, hace) => p with { hace: hace }
+    Interruptor(_, _) => p with { v: cambiar(p.v, o, 1.0) }
+    Lista(_, _, _) => p with { v: cambiar(p.v, o, 1.0) }
+    Tecla(_, accion, _) => p with { espera: accion }
+    else => p
+}
+
+fn pulsar(todos: [string: Menu], p: Pulso, jugando: bool, tecla: string) Pulso =
+    if p.espera != "" { p }
+    else if len(p.abiertos) == 0 { if tecla == "esc" and jugando { p with { abiertos: ["pausa"], elegida: 0 } } else { p } }
+    else {
+        let m = actual(todos, p.abiertos)
+        let cual = min(p.elegida, max(len(m.opciones) - 1, 0))
+        if tecla == "esc" { if m.fijo and len(p.abiertos) == 1 { p } else { p with { hace: Volver } } }
+        else if len(m.opciones) == 0 { p }
+        else if tecla == "up" or tecla == "w" { p with { elegida: mover(m, cual, -1) } }
+        else if tecla == "down" or tecla == "s" { p with { elegida: mover(m, cual, 1) } }
+        else if tecla == "left" or tecla == "a" { p with { v: cambiar(p.v, m.opciones[cual], -1.0) } }
+        else if tecla == "right" or tecla == "d" { p with { v: cambiar(p.v, m.opciones[cual], 1.0) } }
+        else if tecla == "enter" or tecla == "e" { activar(p, m.opciones[cual]) }
+        else { p }
+    }
+
+// Lo de un mando, como la tecla que hace lo mismo
+fn de_mando(cruda: string, abierto: bool) string = match cruda {
+    "mando start" => "esc"
+    "mando b" => if abierto { "esc" } else { "" }
+    "mando a" => "enter"
+    "mando up" => "up"
+    "mando down" => "down"
+    "mando left" => "left"
+    "mando right" => "right"
+    "palanca up" => "up"
+    "palanca down" => "down"
+    "palanca left" => "left"
+    "palanca right" => "right"
+    else => ""
+}
+
+private const flechas: []string = ["up", "down", "left", "right"]
+
+fn de_teclas(todas: []controles.Accion, v: ecs.Valores, espera: string, teclado: [string: string]) Menu = {
+    let filas: []Opcion = todas |> map(a => Tecla(a.nombre, a.clave, if a.clave == espera { "Aprieta otra..." } else { controles.las_dos(a, v, teclado) }))
+    con("Teclas y botones", filas + [Boton("Como venían", Restablecer), Boton("Volver", Volver)])
 }
 
 // ------------------------------------------------ dónde va cada cosa
@@ -144,6 +215,13 @@ fn piezas(m: Menu, elegida: int, v: ecs.Valores, l: pintar.Letra, c: Estilo) []p
             Boton(s, _) => caja + pintar.centrado(l, s, pintar.ancho / 2.0, ty, alto_texto, tinta, 0.0)
             Interruptor(s, clave) => caja + pintar.texto(l, s, x0() + 18.0, ty, alto_texto, tinta)
                 + pintar.texto(l, if opciones.valor(v, clave) != 0.0 { "Sí" } else { "No" }, x0() + ancho - 46.0, ty, alto_texto, tinta)
+            Lista(s, clave, nombres) => {
+                let dice = "< " + nombres[min(max(int(opciones.valor(v, clave)), 0), len(nombres) - 1)] + " >"
+                caja + pintar.texto(l, s, x0() + 18.0, ty, alto_texto, tinta)
+                    + pintar.texto(l, dice, x0() + ancho - 18.0 - pintar.medir(l, dice, alto_texto), ty, alto_texto, tinta)
+            }
+            Tecla(s, _, dice) => caja + pintar.texto(l, s, x0() + 18.0, ty, alto_texto, tinta)
+                + pintar.texto(l, dice, x0() + ancho - 18.0 - pintar.medir(l, dice, alto_texto), ty, alto_texto, tinta)
             Deslizador(s, clave, desde, hasta, _) => {
                 let x = opciones.valor(v, clave)
                 let k = min(max((x - desde) / (hasta - desde), 0.0), 1.0)
@@ -182,51 +260,93 @@ fn de_cargar(cs: []Casilla) Menu = {
 process teclear
     on     each(Key)
     read   Key, Todos, escenas.Actual
-    update Abiertos, Elegida, opciones.Puestas
+    update Abiertos, Elegida, Espera, opciones.Puestas
+    write  Hecho, Suelto
+= {
+    let p = pulsar(Todos, Pulso(Abiertos, Elegida, opciones.Puestas, Nada, Espera), escenas.Actual != "", Key)
+    if p.abiertos != Abiertos { Abiertos = p.abiertos }
+    if p.elegida != Elegida { Elegida = p.elegida }
+    if p.v != opciones.Puestas { opciones.Puestas = p.v }
+    if p.hace != Nada { Hecho = p.hace }
+    if p.espera != Espera {
+        Espera = p.espera
+        Suelto = false
+    }
+}
+
+// Con el mando; y la tecla o el botón nuevo de una acción, sea de lo que sea
+process mandar
+    on     changed(Frame)
+    read   Frame, Todos, escenas.Actual, controles.Todas, controles.Nuevas, controles.Apretadas
+    update Abiertos, Elegida, Espera, Suelto, Repite, opciones.Puestas
     write  Hecho
 = {
-    if len(Abiertos) == 0 {
-        if Key == "esc" and escenas.Actual != "" {
-            Abiertos = ["pausa"]
-            Elegida = 0
-        }
-    } else {
-        let m = actual(Todos, Abiertos)
-        let cual = min(Elegida, max(len(m.opciones) - 1, 0))
-        if Key == "esc" and not (m.fijo and len(Abiertos) == 1) { Hecho = Volver }
-        if Key == "up" or Key == "w" { Elegida = mover(m, cual, -1) }
-        if Key == "down" or Key == "s" { Elegida = mover(m, cual, 1) }
-        if len(m.opciones) > 0 {
-            let o = m.opciones[cual]
-            if Key == "left" or Key == "a" { opciones.Puestas = cambiar(opciones.Puestas, o, -1.0) }
-            if Key == "right" or Key == "d" { opciones.Puestas = cambiar(opciones.Puestas, o, 1.0) }
-            if Key == "enter" or Key == "e" {
-                match o {
-                    Boton(_, hace) => { Hecho = hace }
-                    Interruptor(_, _) => { opciones.Puestas = cambiar(opciones.Puestas, o, 1.0) }
-                    else => {}
-                }
+    if Espera != "" {
+        if not Suelto { if len(controles.Apretadas) == 0 { Suelto = true } }
+        else if len(controles.Nuevas) > 0 {
+            let cruda = controles.Nuevas[0]
+            if cruda == "esc" or cruda == "mando start" { Espera = "" } else {
+                let v = controles.asignar(controles.Todas, opciones.Puestas, Espera, cruda)
+                // una que no se puede usar no cambia nada, y se sigue esperando
+                if v != opciones.Puestas or controles.sirve(cruda) { Espera = "" }
+                if v != opciones.Puestas { opciones.Puestas = v }
             }
         }
+    } else {
+        let abierto = len(Abiertos) > 0
+        let nuevas = controles.Nuevas |> map(k => de_mando(k, abierto)) |> filter(k => k != "")
+        let siguen = controles.Apretadas |> map(k => de_mando(k, abierto)) |> filter(k => lists.has(flechas, k))
+        var tecla = if len(nuevas) > 0 { nuevas[0] } else { "" }
+        if tecla != "" { Repite = 0.4 }
+        else if abierto and len(siguen) > 0 {
+            let queda = Repite - min(Frame.dt, 0.1)
+            if queda <= 0.0 { tecla = siguen[0] }
+            Repite = if queda <= 0.0 { 0.12 } else { queda }
+        }
+        if tecla != "" {
+            let p = pulsar(Todos, Pulso(Abiertos, Elegida, opciones.Puestas, Nada, ""), escenas.Actual != "", tecla)
+            if p.abiertos != Abiertos { Abiertos = p.abiertos }
+            if p.elegida != Elegida { Elegida = p.elegida }
+            if p.v != opciones.Puestas { opciones.Puestas = p.v }
+            if p.hace != Nada { Hecho = p.hace }
+            if p.espera != "" {
+                Espera = p.espera
+                Suelto = false
+            }
+        }
+    }
+}
+
+// unsafe para cortar el ciclo: lo que se cambia en ese menú es lo que muestra
+unsafe process armar_teclas
+    on     changed(Abiertos), changed(Espera), changed(opciones.Puestas), changed(KeyNames)
+    read   Abiertos, Espera, opciones.Puestas, controles.Todas, KeyNames
+    update Todos
+= {
+    if len(Abiertos) > 0 and Abiertos[len(Abiertos) - 1] == "teclas" {
+        let m = de_teclas(controles.Todas, opciones.Puestas, Espera, KeyNames)
+        if m != (Todos["teclas"] else ninguno) { Todos = Todos with ["teclas": m] }
     }
 }
 
 process apuntar
     on     changed(Frame)
     read   Frame, Mouse, Todos, Abiertos
-    update Elegida, Apretado, opciones.Puestas
-    write  Hecho
+    update Elegida, Apretado, Espera, opciones.Puestas
+    write  Hecho, Suelto
 = {
-    if len(Abiertos) > 0 {
+    if len(Abiertos) > 0 and Espera == "" {
         let m = actual(Todos, Abiertos)
         let i = bajo(m, Mouse.x, Mouse.y)
         // quieto, no le quita la elegida al teclado
         if i >= 0 and (Mouse.dx != 0.0 or Mouse.dy != 0.0 or Mouse.left) and not (Mouse.left and Apretado) and i != Elegida { Elegida = i }
         if Mouse.left and i >= 0 and not Apretado {
-            match m.opciones[i] {
-                Boton(_, hace) => { Hecho = hace }
-                Interruptor(_, _) => { opciones.Puestas = cambiar(opciones.Puestas, m.opciones[i], 1.0) }
-                else => {}
+            let p = activar(Pulso(Abiertos, i, opciones.Puestas, Nada, ""), m.opciones[i])
+            if p.v != opciones.Puestas { opciones.Puestas = p.v }
+            if p.hace != Nada { Hecho = p.hace }
+            if p.espera != "" {
+                Espera = p.espera
+                Suelto = false
             }
         }
         if Mouse.left and Elegida < len(m.opciones) and (i == Elegida or Apretado) {
@@ -237,12 +357,15 @@ process apuntar
     if Mouse.left != Apretado { Apretado = Mouse.left }
 }
 
+// Al salir de uno de estos se guardan las opciones
+private const con_opciones: []string = ["opciones", "controles", "imagen", "teclas"]
+
 // unsafe para cortar el ciclo: cambia los menús que los otros dos leen
 unsafe process hacer
     on     each(Hecho)
-    read   Hecho
-    update Abiertos, Todos, Elegida, opciones.Cambios
-    write  partida.Pedido
+    read   Hecho, controles.Todas
+    update Abiertos, Todos, opciones.Cambios, opciones.Puestas
+    write  Elegida, partida.Pedido
 = {
     let antes = Abiertos
     match Hecho {
@@ -272,11 +395,12 @@ unsafe process hacer
             partida.Pedido = partida.Nueva(escena)
             Abiertos = []
         }
+        Restablecer => { opciones.Puestas = controles.restablecer(controles.Todas, opciones.Puestas) }
         Salir => { exit() }
     }
     if Abiertos != antes {
         Elegida = primera(actual(Todos, Abiertos))
-        if len(antes) > 0 and antes[len(antes) - 1] == "opciones" { opciones.Cambios = opciones.Cambios + 1 }
+        if len(antes) > 0 and lists.has(con_opciones, antes[len(antes) - 1]) { opciones.Cambios = opciones.Cambios + 1 }
     }
 }
 

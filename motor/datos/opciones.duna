@@ -4,12 +4,17 @@ use json
 
 // Lo que elige quien juega, y vale para todas sus partidas: queda en opciones.json. Un sistema lee
 // opciones.valor(opciones.Puestas, "brillo"). Un juego suma las suyas con su valor de siempre en
-// Puestas al empezar, y con un renglón en su menú (motor/interfaz/menu.duna)
+// Puestas al empezar, y con un renglón en su menú (motor/interfaz/menu.duna). Las teclas que se
+// cambian van en los textos (controles.duna)
 
 const del_motor: [string: float] = [
     "sensibilidad": 1.0,        // del ratón
+    "sensibilidad_mando": 1.0,  // de la palanca derecha
     "invertir": 0.0,            // mover el ratón hacia arriba mira hacia abajo
     "brillo": 1.0,
+    "completa": 0.0,            // pantalla completa (ventana.duna)
+    "resolucion": 2.0,          // cuál de calidad.resoluciones
+    "sombras": 2.0,             // cuál de calidad.lados
     "volumen": 1.0,             // de todo; los otros dos van encima
     "musica": 0.7,
     "efectos": 1.0,

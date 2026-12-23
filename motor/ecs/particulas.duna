@@ -1,0 +1,140 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../avmath/m4.duna"
+use "../graphics/types.duna" as g
+use "../graphics/recursos.duna"
+use "../graphics/render.duna"
+use "../datos/objetos.duna"
+use "ecs.duna"
+use math
+
+// Fuego, humo, chispas, polvo: muchas manchas chicas que miran a la cámara. Un objeto en el sistema
+// "particulas" las larga siempre, hacia su arriba:
+//   "sistemas": {"particulas": {"cuantas": 40, "vida": 0.8, "rojo": 1, "verde": 0.4, "azul": 0.1, "suma": 1}}
+// Qué es cada valor está en motor/datos/objetos.duna. Para un golpe de una sola vez, desde un sistema:
+//   update particulas.Pedidos
+//   particulas.Pedidos = particulas.Pedidos + [particulas.Estallido(particulas.con(["rapidez": 4.0, "abre": 180.0]), "", tr.pos, 30)]
+// No chocan con nada, no hacen sombra y no se guardan en la partida
+
+type Estallido { como: ecs.Valores, textura: string, lugar: t.Vec3[float], cuantas: int }
+
+type Aspecto { mide: float, termina: float, color: t.Vec3[float], opacidad: float, suma: bool, textura: string }
+
+type Viva { pos: t.Vec3[float], vel: t.Vec3[float], edad: float, vida: float, cae: float, frena: float, ve: Aspecto }
+
+arena Particulas {
+    data Vivas: []Viva = []
+    data Pedidos: []Estallido = []
+    data Restos: [int: float] = [:]     // lo que le falta a cada objeto para largar otra
+    data Numero: int = 0                // cuántas hubo: de ahí sale el azar
+    data Con: int = -1                  // la cámara de la escena donde están
+}
+
+const sistema: string = "particulas"
+const tope: int = 3000
+private const lejos: float = 70.0
+
+// Los valores de siempre, con esos cambiados
+fn con(de: [string: float]) ecs.Valores = ecs.encima(objetos.del_motor[sistema] else ecs.sin_valores, ecs.numeros(de))
+
+// De 0 a 1; el mismo n da siempre lo mismo
+private fn azar(n: int) float = {
+    let x = sin(float(n % 1000003) * 12.9898) * 43758.5453
+    x - floor(x)
+}
+
+// La número n. antes: hace cuánto salió, para que las de un mismo cuadro no vayan juntas
+fn nacer(v: ecs.Valores, textura: string, tr: ecs.Transform, n: int, antes: float) Viva = {
+    let vuelta = azar(n * 7 + 1) * 2.0 * PI
+    // parejo dentro del cono
+    let alto = 1.0 - azar(n * 7 + 2) * (1.0 - cos(math.radians(min(max(ecs.valor(v, "abre"), 0.0), 180.0))))
+    let ancho = sqrt(max(1.0 - alto * alto, 0.0))
+    let dir = q.rotate(tr.rot, t.Vec3(cos(vuelta) * ancho, alto, sin(vuelta) * ancho))
+    let otra = azar(n * 7 + 3) * 2.0 * PI
+    let r = ecs.valor(v, "radio") * sqrt(azar(n * 7 + 4))
+    let vel = dir * (ecs.valor(v, "rapidez") * (0.7 + 0.6 * azar(n * 7 + 5)))
+    Viva(tr.pos + q.rotate(tr.rot, t.Vec3(cos(otra) * r, 0.0, sin(otra) * r)) + vel * antes, vel, antes,
+        max(ecs.valor(v, "vida"), 0.01) * (0.7 + 0.6 * azar(n * 7 + 6)), ecs.valor(v, "cae"), ecs.valor(v, "frena"),
+        Aspecto(ecs.valor(v, "mide"), ecs.valor(v, "termina"), t.Vec3(ecs.valor(v, "rojo"), ecs.valor(v, "verde"), ecs.valor(v, "azul")),
+            ecs.valor(v, "opacidad"), ecs.valor(v, "suma") != 0.0, textura))
+}
+
+fn mover(p: Viva, dt: float) Viva = {
+    let vel = (p.vel - v3.J * (p.cae * dt)) * exp(-p.frena * dt)
+    p with { pos: p.pos + vel * dt, vel: vel, edad: p.edad + dt }
+}
+
+private type Tanda { vs: []Viva, n: int, restos: [int: float] }
+
+process largar
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Miembros, ecs.Transforms, ecs.CamaraActiva
+    update Vivas, Pedidos, Restos, Numero, Con
+= {
+    let ms = ecs.miembros(ecs.Miembros, sistema)
+    // al abrir otra escena la cámara es otra
+    let misma = Con == ecs.CamaraActiva
+    if not misma { Con = ecs.CamaraActiva }
+    if len(ms) > 0 or len(Pedidos) > 0 or len(Vivas) > 0 {
+        let dt = ecs.Cuadro.dt
+        let ojo = (ecs.Transforms[ecs.CamaraActiva] else ecs.sin_transform).pos
+        let nada: []Viva = []
+        let sin: [int: float] = [:]
+        let quedan = if misma { Vivas |> map(p => mover(p, dt)) |> filter(p => p.edad < p.vida) } else { nada }
+        let con_golpes = fold(Pedidos, Tanda(quedan, Numero, sin), (s, p) => {
+            let salen = max(p.cuantas, 0)
+            s with { vs: s.vs + (range(salen) |> map(k => nacer(p.como, p.textura, ecs.en(p.lugar), s.n + k, 0.0))), n: s.n + salen }
+        })
+        let restos = Restos
+        let transforms = ecs.Transforms
+        let cerca = keys(ms) |> filter(id => contains(transforms, id) and v3.length((transforms[id] else ecs.sin_transform).pos - ojo) < lejos)
+        let r = fold(cerca, con_golpes, (s, id) => {
+            let v = ms[id] else ecs.sin_valores
+            let van = (restos[id] else 0.0) + max(ecs.valor(v, "cuantas"), 0.0) * dt
+            let salen = int(floor(van))
+            let antes = dt / float(max(salen, 1))
+            Tanda(s.vs + (range(salen) |> map(k => nacer(v, ecs.texto(v, "textura"), transforms[id] else ecs.sin_transform, s.n + k, antes * float(k)))),
+                s.n + salen, s.restos with [id: van - float(salen)])
+        })
+        // si son demasiadas, se van las más viejas
+        Vivas = r.vs[max(len(r.vs) - tope, 0):]
+        Numero = r.n
+        Restos = r.restos
+        if len(Pedidos) > 0 { Pedidos = [] }
+    }
+}
+
+// ------------------------------------------------ dibujar
+
+// Lugar y tamaño, y color. Entra rápido y se va de a poco
+fn copia(p: Viva) []f32 = {
+    let k = min(p.edad / p.vida, 1.0)
+    let mide = p.ve.mide * (1.0 + (p.ve.termina - 1.0) * k)
+    let a = p.ve.opacidad * min(k * 8.0, 1.0) * (1.0 - k)
+    [f32(p.pos.x), f32(p.pos.y), f32(p.pos.z), f32(mide), f32(p.ve.color.x), f32(p.ve.color.y), f32(p.ve.color.z), f32(a)]
+}
+
+// Un trazo por textura y modo. Las que suman (fuego) brillan solas; a las otras las alumbra el lugar
+fn trazos(vs: []Viva, c: g.Camara, aspecto: float, clima: g.Clima, u: recursos.Index) []Draw = {
+    let sin: []Draw = []
+    let numeros: []f32 = []
+    if len(vs) == 0 { sin } else { match u.shaders[sistema] {
+        error(_) => sin
+        ok(s) => {
+            let base = render.camara(c, aspecto) + m4.to_f32(m4.from_m3(c.rot, v3.ZERO))
+            let luz = clima.ambiente + clima.suelo + clima.sol * 0.35
+            let orden = sort_desc(vs, p => v3.length(p.pos - c.pos))
+            // primero las que tapan, después las que suman
+            let grupos = sort_by(values(group_by(orden, p => (if p.ve.suma { 1 } else { 0 }, p.ve.textura))), ps => if ps[0].ve.suma { 1 } else { 0 })
+            grupos |> map(ps => {
+                let ve = ps[0].ve
+                let l = if ve.suma { v3.ONE } else { luz }
+                let textura = if ve.textura == "" { recursos.blanco } else { ve.textura }
+                Draw(shader: s, mesh: u.mallas[recursos.pantalla] else 0, textures: [u.texturas[textura] else (u.texturas[recursos.falta] else 0)],
+                    values: base + [f32(l.x), f32(l.y), f32(l.z), f32(if ve.textura == "" { 0.0 } else { 1.0 })], blend: if ve.suma { 2 } else { 1 },
+                    instances: fold(ps, numeros, (r, p) => r + copia(p)), per_instance: [4, 4])
+            })
+        }
+    } }
+}

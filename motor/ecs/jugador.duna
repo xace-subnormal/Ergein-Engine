@@ -3,11 +3,12 @@ use "../avmath/v3.duna"
 use "../avmath/q.duna"
 use "../fisica/personaje.duna"
 use "../datos/opciones.duna"
+use "../datos/controles.duna"
 use "ecs.duna"
 use lists
 
-// El sistema "jugador": el ratón mira y el teclado mueve a ese personaje.
-//   w a s d   caminar      shift   correr      espacio   saltar
+// El sistema "jugador": se mira con el ratón o la palanca derecha, y se camina con las teclas o la
+// izquierda. Qué tecla o botón hace cada cosa: motor/datos/controles.duna
 
 // vuelta: hacia dónde se mira, en radianes alrededor de y; baja: cuánto hacia abajo
 type Mirada { vuelta: float, baja: float }
@@ -25,14 +26,25 @@ fn frente(m: Mirada) t.Vec3[float] = t.Vec3(sin(m.vuelta), 0.0, cos(m.vuelta))
 
 fn girar(m: Mirada, dx: float, dy: float) Mirada = Mirada(m.vuelta + dx, min(max(m.baja + dy, -tope), tope))
 
+// Radianes por segundo, con la palanca a fondo
+private const giro_mando: float = 2.8
+
+// Suave cerca del centro, para apuntar
+fn con_palanca(m: Mirada, p: controles.Palanca, k: float) Mirada = {
+    let l = hypot(p.x, p.y)
+    girar(m, p.x * l * k * giro_mando, -p.y * l * k * giro_mando * 0.7)
+}
+
 private fn tecla(ks: []string, mas: string, menos: string) float =
     (if lists.has(ks, mas) { 1.0 } else { 0.0 }) - (if lists.has(ks, menos) { 1.0 } else { 0.0 })
 
-fn intencion(m: Mirada, ks: []string, corre: float) personaje.Intencion = {
+// hace: las acciones; p: la palanca de caminar, que a medias camina más lento
+fn intencion(m: Mirada, hace: []string, p: controles.Palanca, corre: float) personaje.Intencion = {
     let f = frente(m)
     let derecha = v3.cross(v3.J, f)
-    let hacia = v3.normalize_or_zero(f * tecla(ks, "w", "s") + derecha * tecla(ks, "d", "a"))
-    personaje.Intencion(hacia * (if lists.has(ks, "shift") { corre } else { 1.0 }), lists.has(ks, "space"), v3.ZERO)
+    let hacia = if p != controles.quieta { f * p.y + derecha * p.x }
+        else { v3.normalize_or_zero(f * tecla(hace, "adelante", "atras") + derecha * tecla(hace, "derecha", "izquierda")) }
+    personaje.Intencion(hacia * (if lists.has(hace, "correr") { corre } else { 1.0 }), lists.has(hace, "saltar"), v3.ZERO)
 }
 
 // A qué altura del jugador están los ojos
@@ -43,7 +55,7 @@ fn alto_de(ms: [string: [int: ecs.Valores]]) float = {
 
 process controlar
     on     changed(ecs.Cuadro)
-    read   ecs.Cuadro, Mouse, Keys, ecs.Miembros, Entra, Quieto, opciones.Puestas
+    read   ecs.Cuadro, Mouse, controles.Acciones, controles.Camina, controles.Gira, ecs.Miembros, Entra, Quieto, opciones.Puestas
     update Mira, Quien, personaje.Quiere
 = {
     let ms = ecs.miembros(ecs.Miembros, "jugador")
@@ -57,8 +69,12 @@ process controlar
         }
         let k = 0.003 * ecs.valor(v, "sensibilidad") * opciones.valor(opciones.Puestas, "sensibilidad")
         let al_reves = if opciones.valor(opciones.Puestas, "invertir") != 0.0 { -1.0 } else { 1.0 }
-        let m = if Quieto { Mira } else { girar(Mira, Mouse.dx * k, Mouse.dy * k * al_reves) }
+        let m = if Quieto { Mira } else {
+            let p = controles.Gira
+            con_palanca(girar(Mira, Mouse.dx * k, Mouse.dy * k * al_reves), p with { y: p.y * al_reves },
+                ecs.Cuadro.dt * opciones.valor(opciones.Puestas, "sensibilidad_mando"))
+        }
         if m != Mira { Mira = m }
-        personaje.Quiere = personaje.Quiere with [id: if Quieto { personaje.nadie } else { intencion(m, Keys, ecs.valor(v, "corre")) }]
+        personaje.Quiere = personaje.Quiere with [id: if Quieto { personaje.nadie } else { intencion(m, controles.Acciones, controles.Camina, ecs.valor(v, "corre")) }]
     }
 }

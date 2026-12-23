@@ -11,9 +11,11 @@ use "camara.duna"
 use "pedir.duna"
 use "../sonido/sonar.duna"
 use "../datos/partida.duna"
+use "../datos/controles.duna"
 use lists
 
-// El sistema "usable": el jugador lo usa con e. Es lo que más de frente tiene de lo que está a
+// El sistema "usable": el jugador lo usa con e, o el botón que haya
+// elegido. Es lo que más de frente tiene de lo que está a
 // menos de su distancia, contada desde los ojos, y que nada tape. Si está en "pide" y falta lo que
 // pide, no se usa (pedir.duna). Qué pasa después lo dice un
 // sistema del juego, que corre una vez por cada uso:
@@ -31,8 +33,6 @@ arena Usar {
     data Usado: int = -1
     data Apretada: bool = false
 }
-
-const tecla: string = "e"
 
 private const cono: float = 0.82        // el coseno de unos 35 grados
 private const cada: float = 0.2
@@ -108,7 +108,7 @@ fn elegir(is: []paso.Item, ts: [int: ecs.Transform], us: [int: ecs.Valores], yo:
 // Usado puede cambiar cualquier cosa
 unsafe process mirar
     on     changed(Frame)
-    read   Keys, ecs.Pausa, ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores, jugador.Quien, jugador.Quieto, jugador.Mira
+    read   controles.Acciones, ecs.Pausa, ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores, jugador.Quien, jugador.Quieto, jugador.Mira
     update Mirado, Apretada, ecs.Miembros, partida.Datos, sonar.Pedidos
     write  Usado, partida.Aviso
 = {
@@ -119,7 +119,7 @@ unsafe process mirar
         elegir(paso.items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores), ecs.Transforms, us, yo, ojos, q.rotate(camara.mirando(jugador.Mira), v3.K))
     }
     if id != Mirado { Mirado = id }
-    let ahora = lists.has(Keys, tecla)
+    let ahora = lists.has(controles.Acciones, "usar")
     if ahora and not Apretada and id >= 0 {
         let p = pedir.pasar(ecs.Miembros, partida.Datos, id)
         if p.puede { Usado = id } else { partida.Aviso = p.dice }
