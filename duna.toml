@@ -1,5 +1,5 @@
 [package]
-name = "motoduna"
+name = "ergein-engine"
 version = "v0.1.0"
 
 [dist]

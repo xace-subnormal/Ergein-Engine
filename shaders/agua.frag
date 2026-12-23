@@ -33,6 +33,8 @@ void main() {
     float lejos = length(v);
     v /= lejos;
     vec3 nn = normalize(n);
+    // de las caras de atrás solo importa la superficie, vista desde abajo del agua
+    if (dot(nn, v) < 0.0 && nn.y < 0.7) discard;
     if (nn.y > 0.7) {
         vec2 s = pendiente(p.xz, ojo.w) * olas / (1.0 + lejos * 0.03);
         nn = normalize(vec3(-s.x, 1.0, -s.y));
