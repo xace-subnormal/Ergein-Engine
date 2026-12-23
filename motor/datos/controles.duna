@@ -79,7 +79,7 @@ fn acciones(todas: []Accion, v: ecs.Valores, crudas: []string) []string = todas
     |> filter(a => lists.has(crudas, puesta(a, v, false)) or lists.has(crudas, puesta(a, v, true)))
     |> map(a => a.clave)
 
-private const reservadas: []string = ["esc", "f5", "f9", "mando start", "mando guide"]
+private const reservadas: []string = ["esc", "f3", "f5", "f9", "mando start", "mando guide"]
 
 fn sirve(cruda: string) bool = not lists.has(reservadas, cruda) and not starts_with(cruda, palanca)
 

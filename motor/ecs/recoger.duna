@@ -1,6 +1,7 @@
 use "../fisica/fisica.duna"
 use "../datos/partida.duna"
 use "../datos/dialogos.duna"
+use "../datos/idioma.duna"
 use "../datos/instancias.duna"
 use "ecs.duna"
 use "jugador.duna"
@@ -19,13 +20,13 @@ const sistema: string = "recoge"
 
 type Recogido { miembros: [string: [int: ecs.Valores]], datos: ecs.Valores, dice: string, queda: bool }
 
-fn recoger(ms: [string: [int: ecs.Valores]], datos: ecs.Valores, id: int) Recogido = {
+fn recoger(ms: [string: [int: ecs.Valores]], datos: ecs.Valores, id: int, textos: [string: string]) Recogido = {
     let v = ecs.miembros(ms, sistema)[id] else ecs.sin_valores
     let dato = ecs.texto(v, "dato")
     let ahora = ecs.encima(datos, ecs.numeros([dato: ecs.valor(datos, dato) + ecs.valor(v, "cuanto")]))
     let sin = [sistema, "usable"] |> filter(s => contains(ecs.miembros(ms, s), id))
     Recogido(fold(sin, ms, (m, s) => m with [s: remove(ecs.miembros(m, s), id)]), ahora,
-        dialogos.con_datos(ecs.texto(v, "dice"), ahora), ecs.valor(v, "queda") != 0.0)
+        dialogos.con_datos(idioma.en(textos, ecs.texto(v, "dice")), ahora), ecs.valor(v, "queda") != 0.0)
 }
 
 // Los que se recogen con solo tocarlos y no les falta nada
@@ -40,14 +41,14 @@ fn tocados(ms: [string: [int: ecs.Valores]], datos: ecs.Valores, toques: [int: [
 // quita ya de Transforms, para que una partida guardada en este mismo cuadro no lo tenga dos veces
 unsafe process tomar
     on     each(usar.Usado)
-    read   usar.Usado
+    read   usar.Usado, idioma.Actual
     update ecs.Miembros, ecs.Transforms, partida.Datos, instancias.Pedidos, sonar.Pedidos
     write  partida.Aviso
 = {
     let id = usar.Usado
     if contains(ecs.miembros(ecs.Miembros, sistema), id) {
         sonar.Pedidos = sonar.sumar(sonar.Pedidos, ecs.miembros(ecs.Miembros, sistema)[id] else ecs.sin_valores, ecs.Transforms, id)
-        let r = recoger(ecs.Miembros, partida.Datos, id)
+        let r = recoger(ecs.Miembros, partida.Datos, id, idioma.Actual)
         ecs.Miembros = r.miembros
         partida.Datos = r.datos
         if not r.queda {
@@ -61,15 +62,15 @@ unsafe process tomar
 // De a uno por cuadro
 unsafe process tocar
     on     changed(ecs.Cuadro)
-    read   fisica.Toques, jugador.Quien
+    read   fisica.Toques, jugador.Quien, idioma.Actual
     update ecs.Miembros, ecs.Transforms, partida.Datos, instancias.Pedidos, sonar.Pedidos
     write  partida.Aviso
 = {
     let ids = tocados(ecs.Miembros, partida.Datos, fisica.Toques, jugador.Quien)
     if len(ids) > 0 {
         sonar.Pedidos = sonar.sumar(sonar.Pedidos, ecs.miembros(ecs.Miembros, sistema)[ids[0]] else ecs.sin_valores, ecs.Transforms, ids[0])
-        let p = pedir.pasar(ecs.Miembros, partida.Datos, ids[0])
-        let r = recoger(p.miembros, p.datos, ids[0])
+        let p = pedir.pasar(ecs.Miembros, partida.Datos, ids[0], idioma.Actual)
+        let r = recoger(p.miembros, p.datos, ids[0], idioma.Actual)
         ecs.Miembros = r.miembros
         partida.Datos = r.datos
         if not r.queda {

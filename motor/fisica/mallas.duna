@@ -1,0 +1,57 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../graphics/mesh.duna"
+use "../graphics/rayos.duna"
+use "../graphics/recursos.duna"
+use "../datos/datos.duna"
+use "fisica.duna"
+
+// Los triángulos de lo que choca con su malla. Un objeto dice "choque": {"forma": "malla"}, o
+// {"forma": "malla", "modelo": "cueva_simple"} para chocar con uno más liviano que el que se ve
+
+private const ninguno: []rayos.Triangulo = []
+
+// Hacia afuera es hacia donde miran las normales de la malla
+private fn triangulos(m: mesh.Malla) []rayos.Triangulo = {
+    let is = if len(m.indices) == 0 { range(len(m.posiciones)) |> map(i => i) } else { m.indices }
+    let z = t.Vec2(0.0, 0.0)
+    range(len(is) / 3) |> map(k => {
+        let (i, a, b) = (is[k * 3], is[k * 3 + 1], is[k * 3 + 2])
+        let p = m.posiciones[i]
+        let u = m.posiciones[a] - p
+        let v = m.posiciones[b] - p
+        let al_reves = len(m.normales) > 0 and v3.dot(v3.cross(u, v), m.normales[i] + m.normales[a] + m.normales[b]) < 0.0
+        if al_reves { rayos.Triangulo(p, v, u, z, z, z, -1) } else { rayos.Triangulo(p, u, v, z, z, z, -1) }
+    }) |> filter(x => v3.length2(v3.cross(x.u, x.v)) > 1.0e-14)
+}
+
+fn arbol(ms: []mesh.Malla) rayos.Arbol = rayos.arbol(fold(ms, ninguno, (r, m) => r + triangulos(m)), [])
+
+// El de un modelo, o el de una malla suelta
+private fn de_nombre(n: string, modelos: [string: []recursos.Pieza], mallas: [string: mesh.Malla]) rayos.Arbol = match modelos[n] {
+    ok(ps) => arbol(ps |> map(p => mallas[p.malla] else mesh.Malla()))
+    error(_) => arbol([mallas[n] else mesh.Malla()])
+}
+
+type Puestas { colisionadores: [int: []fisica.Colisionador], arboles: [string: rayos.Arbol] }
+
+private fn le_falta(c: fisica.Colisionador) bool = match c.forma { Malla(_, a, _) => len(a.nodos) == 0, else => false }
+
+// Los choques de la escena, con los triángulos en las formas que los necesitan. arboles: los ya hechos
+fn poner(i: datos.Instancia, arboles: [string: rayos.Arbol], modelos: [string: []recursos.Pieza], mallas: [string: mesh.Malla]) Puestas = {
+    let cuales = keys(i.colisionadores) |> filter(id => (i.colisionadores[id] else []) |> filter(c => le_falta(c)) |> count > 0)
+    fold(cuales, Puestas(i.colisionadores, arboles), (r, id) => {
+        let nada: []fisica.Colisionador = []
+        let cs = i.colisionadores[id] else nada
+        let suya = match i.visibles[id] { ok(v) => v.malla, error(_) => "" }
+        fold(range(len(cs)), r, (r2, k) => match cs[k].forma {
+            Malla(m, _, e) => {
+                let n = if m == "" { suya } else { m }
+                let a = r2.arboles[n] else de_nombre(n, modelos, mallas)
+                let van = r2.colisionadores[id] else nada
+                Puestas(r2.colisionadores with [id: van with [k: cs[k] with { forma: fisica.Malla(m, a, e) }]], r2.arboles with [n: a])
+            }
+            else => r2
+        })
+    })
+}

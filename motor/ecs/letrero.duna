@@ -3,6 +3,7 @@ use "usar.duna"
 use "../datos/controles.duna"
 use "../datos/opciones.duna"
 use "../datos/partida.duna"
+use "../datos/idioma.duna"
 use "../interfaz/pintar.duna"
 
 // Escribe abajo, en el medio, lo que se puede hacer con lo que se mira: "E  Abrir"; y arriba, por un
@@ -37,11 +38,12 @@ process anotar
 
 process mostrar
     on     changed(Frame)
-    read   Frame, usar.Mirado, ecs.Miembros, ecs.Pausa, pintar.Letras, Nota, controles.Todas, controles.ConMando, opciones.Puestas, KeyNames
+    read   Frame, usar.Mirado, ecs.Miembros, ecs.Pausa, pintar.Letras, Nota, controles.Todas, controles.ConMando, opciones.Puestas, KeyNames, idioma.Actual
     update Puesto, Queda, pintar.Capas
 = {
     if Queda > 0.0 { Queda = max(Queda - min(Frame.dt, 0.1), 0.0) }
-    let dice = Puestos(controles.etiqueta(controles.Todas, opciones.Puestas, "usar", controles.ConMando, KeyNames), if ecs.Pausa { "" } else { frase(ecs.Miembros, usar.Mirado) }, if Queda > 0.0 { Nota } else { "" }, len(pintar.Letras))
+    let tx = idioma.Actual
+    let dice = Puestos(idioma.en(tx, controles.etiqueta(controles.Todas, opciones.Puestas, "usar", controles.ConMando, KeyNames)), if ecs.Pausa { "" } else { idioma.en(tx, frase(ecs.Miembros, usar.Mirado)) }, if Queda > 0.0 { idioma.en(tx, Nota) } else { "" }, len(pintar.Letras))
     if dice != Puesto {
         Puesto = dice
         let l = pintar.letra(pintar.Letras)

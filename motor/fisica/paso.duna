@@ -133,21 +133,120 @@ private fn impulso_mundo(f: Fila, j: t.Vec3[float]) t.Vec3[float] = f.n * j.x + 
 
 // Las velocidades después de varias pasadas por todas las filas, y detrás los impulsos.
 // previos: con qué impulsos (por n, t1 y t2) arranca cada fila
-fn resolver(fs: []Fila, ms: []Masa, vs: []Vel, previos: []t.Vec3[float]) []Vel = {
+fn resolver(fs: []Fila, ms: []Masa, vs: []Vel, previos: []t.Vec3[float]) []Vel = resolver_con(fs, [], ms, vs, previos, [])
+
+// Con los tirantes de las juntas, que van primero en cada pasada; sus impulsos quedan al final
+private fn resolver_con(fs: []Fila, ts: []Tirante, ms: []Masa, vs: []Vel, previos: []t.Vec3[float], tensiones: []float) []Vel = {
     let n = len(vs)
     let nf = len(fs)
-    if nf == 0 { vs } else {
-        let inicio = fold(range(nf), vs + (previos |> map(p => Vel(p, v3.ZERO))), (s, c) => {
+    let nt = len(ts)
+    if nf + nt == 0 { vs } else {
+        let hay = len(tensiones) == nt
+        let con_tirantes = fold(range(nt), vs + (previos |> map(p => Vel(p, v3.ZERO))) + (range(nt) |> map(k => Vel(v3.I * (if hay { tensiones[k] } else { 0.0 }), v3.ZERO))), (s, c) => {
+            let x = ts[c]
+            let j = s[n + nf + c].lin.x
+            s with [x.a: tirar(s[x.a], ms[x.a], x, x.ra, -j), x.b: tirar(s[x.b], ms[x.b], x, x.rb, j)]
+        })
+        let inicio = fold(range(nf), con_tirantes, (s, c) => {
             let f = fs[c]
             let p = impulso_mundo(f, s[n + c].lin)
             s with [f.a: empujar(s[f.a], ms[f.a], f.ra, -p), f.b: empujar(s[f.b], ms[f.b], f.rb, p)]
         })
-        fold(range(nf * iteraciones), inicio, (s, k) => {
-            let c = k % nf
+        fold(range((nf + nt) * iteraciones), inicio, (s, k) => if k % (nf + nt) < nt {
+            let c = k % (nf + nt)
+            let x = ts[c]
+            let va = s[x.a]
+            let vb = s[x.b]
+            let antes = s[n + nf + c].lin.x
+            let v = if x.angular { v3.dot(vb.ang - va.ang, x.d) } else { v3.dot(vel_en(vb, x.rb) - vel_en(va, x.ra), x.d) }
+            let ahora = min(max(antes + x.m * (x.meta - v - x.blando * antes), x.lo), x.hi)
+            s with [x.a: tirar(va, ms[x.a], x, x.ra, antes - ahora), x.b: tirar(vb, ms[x.b], x, x.rb, ahora - antes), n + nf + c: Vel(v3.I * ahora, v3.ZERO)]
+        } else {
+            let c = k % (nf + nt) - nt
             let f = fs[c]
             let x = resolver_fila(f, ms[f.a], ms[f.b], s[f.a], s[f.b], s[n + c].lin)
             s with [f.a: x.0, f.b: x.1, n + c: Vel(x.2, v3.ZERO)]
         })
+    }
+}
+
+// ------------------------------------------------ juntas
+
+// Una junta entre los items a y b
+type Unida { a: int, b: int, j: fisica.Junta }
+
+// Algo que hace una junta: que la velocidad de b, vista desde a, sea meta por la dirección d.
+// blando: cuánto cede; lo y hi: entre qué impulsos
+type Tirante { a: int, b: int, angular: bool, ra: t.Vec3[float], rb: t.Vec3[float], d: t.Vec3[float], m: float, meta: float, blando: float, lo: float, hi: float }
+
+private const mucho: float = 1.0e30
+
+private fn tirar(v: Vel, m: Masa, x: Tirante, r: t.Vec3[float], j: float) Vel =
+    if x.angular { Vel(v.lin, v.ang + m3.apply(m.inv_inercia, x.d * j)) } else { empujar(v, m, r, x.d * j) }
+
+// El ángulo de una bisagra, de -PI a PI
+fn angulo(a: t.Quat[float], b: t.Quat[float], j: fisica.Junta) float = {
+    let r = q.mul(q.mul(t.Quat(-a.v, a.w), b), t.Quat(-j.cero.v, j.cero.w))
+    let x = 2.0 * atan2(v3.dot(r.v, j.eje_a), r.w)
+    if x > PI { x - 2.0 * PI } else if x < -PI { x + 2.0 * PI } else { x }
+}
+
+private fn tirantes(is: []Item, ms: []Masa, u: Unida, h: float) []Tirante = {
+    let (a, b, j) = (is[u.a], is[u.b], u.j)
+    let ra = q.rotate(a.tr.rot, j.en_a - a.centro)
+    let rb = q.rotate(b.tr.rot, j.en_b - b.centro)
+    let falta = b.tr.pos + rb - a.tr.pos - ra
+    match j.clase {
+        Resorte => [de_largo(ms, u, ra, rb, falta, h)]
+        Cuerda => [de_largo(ms, u, ra, rb, falta, h)]
+        else => {
+            let punto = [v3.I, v3.J, v3.K] |> map(d => Tirante(u.a, u.b, false, ra, rb, d, masa_efectiva(ms[u.a], ms[u.b], ra, rb, d), -correccion / h * v3.dot(falta, d), 0.0, -mucho, mucho))
+            if j.clase == fisica.Bola { punto } else {
+                let ea = q.rotate(a.tr.rot, j.eje_a)
+                let eb = q.rotate(b.tr.rot, j.eje_b)
+                let t1 = perpendicular(ea)
+                let torcido = v3.cross(eb, ea)
+                let ejes = [t1, v3.cross(ea, t1)] |> map(d => de_giro(ms, u, d, correccion / h * v3.dot(torcido, d), -mucho, mucho))
+                let motor = if j.torque <= 0.0 { [] } else { [de_giro(ms, u, ea, j.gira, -j.torque * h, j.torque * h)] }
+                let x = angulo(a.tr.rot, b.tr.rot, j)
+                // antes de llegar al tope puede acercarse; pasado, vuelve de a poco
+                let topes = if j.desde >= j.hasta { [] } else { [
+                    de_giro(ms, u, ea, (j.desde - x) / h * (if x < j.desde { correccion } else { 1.0 }), 0.0, mucho),
+                    de_giro(ms, u, ea, (j.hasta - x) / h * (if x > j.hasta { correccion } else { 1.0 }), -mucho, 0.0)] }
+                punto + ejes + motor + topes
+            }
+        }
+    }
+}
+
+private fn de_giro(ms: []Masa, u: Unida, d: t.Vec3[float], meta: float, lo: float, hi: float) Tirante = {
+    let k = v3.dot(d, m3.apply(ms[u.a].inv_inercia, d)) + v3.dot(d, m3.apply(ms[u.b].inv_inercia, d))
+    Tirante(u.a, u.b, true, v3.ZERO, v3.ZERO, d, if k > 0.0 { 1.0 / k } else { 0.0 }, meta, 0.0, lo, hi)
+}
+
+private fn de_largo(ms: []Masa, u: Unida, ra: t.Vec3[float], rb: t.Vec3[float], falta: t.Vec3[float], h: float) Tirante = {
+    let l = v3.length(falta)
+    let d = if l > 0.000001 { falta * (1.0 / l) } else { -v3.J }
+    let m = masa_efectiva(ms[u.a], ms[u.b], ra, rb, d)
+    let sobra = l - u.j.largo
+    let base = Tirante(u.a, u.b, false, ra, rb, d, m, 0.0, 0.0, -mucho, mucho)
+    if u.j.clase == fisica.Cuerda { base with { meta: -sobra / h * (if sobra > 0.0 { correccion } else { 1.0 }), hi: 0.0 } } else if m <= 0.0 { base } else {
+        // el resorte se resuelve implícito: por duro que sea, no estalla
+        let w = 2.0 * PI * max(u.j.ritmo, 0.01)
+        let k = m * w * w
+        let c = 2.0 * m * u.j.amortigua * w
+        let blando = 1.0 / (h * (c + h * k))
+        base with { m: 1.0 / (1.0 / m + blando), meta: -sobra * h * k * blando, blando: blando }
+    }
+}
+
+// Las juntas cuyas dos partes están. mundo: la posición del item que hace de mundo
+private fn unidas(is: []Item, js: []fisica.Junta, mundo: int) []Unida = {
+    let nada: []Unida = []
+    if len(js) == 0 { nada } else {
+        let donde: [int: int] = fold(range(len(is)), [:], (m, k) => m with [is[k].id: k])
+        js |> map(j => Unida(if j.a < 0 { mundo } else { donde[j.a] else -1 }, donde[j.b] else -1, j))
+            |> filter(u => u.a >= 0 and u.b >= 0 and u.a != u.b and (movible(is[u.a]) or movible(is[u.b])))
     }
 }
 
@@ -199,12 +298,14 @@ private type Trozo { item: int, col: fisica.Colisionador }
 
 // Las formas de un mismo objeto no chocan entre sí, dos sensores no se ven, y dos cosas que no
 // se mueven no se empujan
-private fn interesa(is: []Item, a: Trozo, b: Trozo) bool =
+private fn interesa(is: []Item, juntos: [(int, int): bool], a: Trozo, b: Trozo) bool =
     if a.item == b.item { false }
+    else if len(juntos) > 0 and contains(juntos, (a.item, b.item)) { false }
     else if a.col.sensor or b.col.sensor { a.col.sensor != b.col.sensor }
     else { movible(is[a.item]) or movible(is[b.item]) }
 
-fn buscar(is: []Item) []Choque = {
+fn buscar(is: []Item, us: []Unida) []Choque = {
+    let juntos: [(int, int): bool] = fold(us, [:], (m, u) => m with [(u.a, u.b): true, (u.b, u.a): true])
     let nada: []Trozo = []
     let ps = fold(range(len(is)), nada, (acc, i) => acc + (is[i].cols |> map(c => Trozo(i, c))))
     colision.contactos(
@@ -212,7 +313,7 @@ fn buscar(is: []Item) []Choque = {
             let tr = is[p.item].tr
             colision.Pieza(ecs.Transform(tr.pos + q.rotate(tr.rot, p.col.centro), q.mul(tr.rot, p.col.giro), v3.ONE), p.col.forma)
         }),
-        (a, b) => interesa(is, ps[a], ps[b])
+        (a, b) => interesa(is, juntos, ps[a], ps[b])
     ) |> map(c => Choque(c with { a: ps[c.a].item, b: ps[c.b].item }, ps[c.a].col, ps[c.b].col))
 }
 
@@ -221,14 +322,17 @@ private fn toque(is: []Item, x: Choque) (int, int) =
     if x.fa.sensor { (is[x.c.a].id, is[x.c.b].id) } else { (is[x.c.b].id, is[x.c.a].id) }
 
 // Los items h segundos después, los toques de los sensores y los impulsos de los contactos
-fn subpaso(is: []Item, antes: []fisica.Impulso, gravedad: t.Vec3[float], h: float) ([]Item, [](int, int), []fisica.Impulso) = {
-    let todos = buscar(is)
+// y los de las juntas
+fn subpaso(is: []Item, us: []Unida, antes: []fisica.Impulso, tensiones: []float, gravedad: t.Vec3[float], h: float) ([]Item, [](int, int), []fisica.Impulso, []float) = {
+    let todos = buscar(is, us)
     let de_sensor = todos |> filter(x => x.fa.sensor or x.fb.sensor)
     let choques = todos |> filter(x => not x.fa.sensor and not x.fb.sensor)
     let ms = is |> map(i => masa(i))
     let vs = is |> map(i => Vel(if movible(i) and not i.cuerpo.sin_peso { i.cuerpo.vel + gravedad * h } else { i.cuerpo.vel }, i.cuerpo.giro))
     let fs = choques |> map(x => fila(is, vs, ms, x))
-    let nuevas = resolver(fs, ms, vs, previos(fs, is, antes))
+    let sin: []Tirante = []
+    let ts = fold(us, sin, (r, u) => r + tirantes(is, ms, u, h))
+    let nuevas = resolver_con(fs, ts, ms, vs, previos(fs, is, antes), tensiones)
     let extra = separar(fs, ms, h)
     (
         range(len(is)) |> map(k => mover(is[k], nuevas[k], extra[k], h)),
@@ -237,7 +341,8 @@ fn subpaso(is: []Item, antes: []fisica.Impulso, gravedad: t.Vec3[float], h: floa
             let f = fs[k]
             let j = nuevas[len(is) + k].lin
             fisica.Impulso(is[f.a].id, is[f.b].id, f.ra, j.x, f.t1 * j.y + f.t2 * j.z)
-        })
+        }),
+        range(len(ts)) |> map(k => nuevas[len(is) + len(fs) + k].lin.x)
     )
 }
 
@@ -246,7 +351,7 @@ fn subpaso(is: []Item, antes: []fisica.Impulso, gravedad: t.Vec3[float], h: floa
 // Lleva los items y no diccionarios a propósito: con dunac 0.14.1, un struct con un campo
 // [int: Transform] que se carga antes que ecs.duna corrompe la memoria (la entrada
 // del diccionario queda con un tamaño equivocado)
-type Avance { items: []Item, toques: [int: []int], impulsos: []fisica.Impulso, resto: float, subpasos: int }
+type Avance { items: []Item, toques: [int: []int], impulsos: []fisica.Impulso, resto: float, subpasos: int, tensiones: []float }
 
 fn agrupar(ps: [](int, int)) [int: []int] =
 group_by(sort(unique(ps)), p => p.0) |> fold([:], (m, e) => m with [e.key: e.value |> map(p => p.1)])
@@ -254,15 +359,20 @@ group_by(sort(unique(ps)), p => p.0) |> fold([:], (m, e) => m with [e.key: e.val
 // Avanza dt segundos en subpasos fijos. Lo que no alcanza para uno queda en resto para
 // el cuadro siguiente. Los toques son los de todos los subpasos: algo que cruza un
 // sensor a mitad del cuadro también cuenta
-fn avanzar(is: []Item, antes: []fisica.Impulso, gravedad: t.Vec3[float], resto: float, dt: float) Avance = {
+fn avanzar(is: []Item, antes: []fisica.Impulso, gravedad: t.Vec3[float], resto: float, dt: float) Avance = avanzar_con(is, [], antes, [], gravedad, resto, dt)
+
+fn avanzar_con(sueltos: []Item, js: []fisica.Junta, antes: []fisica.Impulso, tensiones: []float, gravedad: t.Vec3[float], resto: float, dt: float) Avance = {
+    // el mundo es uno más, que no se mueve ni choca
+    let is = if len(js |> filter(j => j.a < 0)) > 0 { sueltos + [item(-1, ecs.sin_transform, fisica.cuerpo(0.0), [])] } else { sueltos }
+    let us = unidas(is, js, len(sueltos))
     let total = resto + min(max(dt, 0.0), dt_max)
     let n = int(floor(total / subpaso_s + 0.000001))
     let vacio: [](int, int) = []
-    let r = fold(range(n), (is, vacio, antes), (acc, k) => {
-        let s = subpaso(acc.0, acc.2, gravedad, subpaso_s)
-        (s.0, acc.1 + s.1, s.2)
+    let r = fold(range(n), (is, vacio, antes, tensiones), (acc, k) => {
+        let s = subpaso(acc.0, us, acc.2, acc.3, gravedad, subpaso_s)
+        (s.0, acc.1 + s.1, s.2, s.3)
     })
-    Avance(r.0, agrupar(r.1), r.2, max(total - float(n) * subpaso_s, 0.0), n)
+    Avance(r.0[:len(sueltos)], agrupar(r.1), r.2, max(total - float(n) * subpaso_s, 0.0), n, r.3)
 }
 
 // De vuelta a los componentes: solo cambian las entidades que tienen Cuerpo
@@ -274,17 +384,18 @@ is |> filter(i => contains(cs, i.id)) |> fold(cs, (m, i) => m with [i.id: i.cuer
 
 process simular
     on     changed(ecs.Cuadro)
-    read   ecs.Cuadro, fisica.Colisionadores, fisica.Gravedad
-    update ecs.Transforms, fisica.Cuerpos, fisica.Toques, fisica.Resto, fisica.Impulsos
+    read   ecs.Cuadro, fisica.Colisionadores, fisica.Gravedad, fisica.Juntas
+    update ecs.Transforms, fisica.Cuerpos, fisica.Toques, fisica.Resto, fisica.Impulsos, fisica.Tensiones
 = {
     let is = items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores)
-    let a = avanzar(is, fisica.Impulsos, fisica.Gravedad, fisica.Resto, ecs.Cuadro.dt)
+    let a = avanzar_con(is, fisica.Juntas, fisica.Impulsos, fisica.Tensiones, fisica.Gravedad, fisica.Resto, ecs.Cuadro.dt)
     fisica.Resto = a.resto
     // sin subpasos no se movió nada y los toques siguen siendo los de antes
     if a.subpasos > 0 {
         ecs.Transforms = transforms(ecs.Transforms, fisica.Cuerpos, a.items)
         fisica.Cuerpos = cuerpos(fisica.Cuerpos, a.items)
         fisica.Impulsos = a.impulsos
+        if len(a.tensiones) > 0 or len(fisica.Tensiones) > 0 { fisica.Tensiones = a.tensiones }
         if a.toques != fisica.Toques { fisica.Toques = a.toques }
     }
 }

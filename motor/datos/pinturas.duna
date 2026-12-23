@@ -1,0 +1,88 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../graphics/recursos.duna"
+use "celdas.duna"
+use json
+
+// Los materiales en un archivo, datos/materiales.json, que se puede cambiar mientras se juega. Lo que
+// dice va encima de lo del código (datos/materiales.duna); uno que no está ahí es nuevo:
+//   {
+//     "rojo": {"color": [0.9, 0.2, 0.2]},
+//     "neon": {"color": [0.1, 0.1, 0.1], "emision": [0, 2, 3], "rugosidad": 0.4}
+//   }
+// Puede llevar color y emision (de 0 a 1; emision, más si brilla), rugosidad, metal, repetir y textura
+// (el nombre de una de texturas/). También los de un modelo, por su nombre
+
+const archivo: string = "datos/materiales.json"
+const campos: []string = ["color", "emision", "rugosidad", "metal", "repetir", "textura"]
+
+arena Pinturas {
+    data Texto: string = ""
+    data Puestas: [string: recursos.Material] = [:]        // como quedaron, y como eran
+    data Antes: [string: recursos.Material] = [:]
+}
+
+const nuevo: recursos.Material = recursos.liso(t.Vec3(0.8, 0.8, 0.8), 0.6, 0.0)
+
+private fn trio(j: json.Json, clave: string, m: recursos.Material, resto: []float) !recursos.Material =
+    if not json.has(j, clave) { m } else {
+        let v = try celdas.vec(j, clave)
+        m with { valores: m.valores with [clave: [v.x, v.y, v.z] + resto] }
+    }
+
+private fn uno(j: json.Json, clave: string, m: recursos.Material, veces: int) !recursos.Material =
+    if not json.has(j, clave) { m } else {
+        let x = try json.get_num(j, clave)
+        m with { valores: m.valores with [clave: range(veces) |> map(_k => x)] }
+    }
+
+fn aplicar(m: recursos.Material, j: json.Json) !recursos.Material = {
+    let _n = try celdas.revisar_campos("material", j, campos)
+    if m.shader != recursos.superficie { error("ese material no recibe luz, y no se puede cambiar aquí") } else {
+        let alfa = (m.valores["color"] else [1.0, 1.0, 1.0, 1.0])[3]
+        let a = try trio(j, "color", m, [alfa])
+        let b = try trio(j, "emision", a, [])
+        let c = try uno(j, "rugosidad", b, 1)
+        let d = try uno(j, "metal", c, 1)
+        let e = try uno(j, "repetir", d, 2)
+        if json.has(j, "textura") { e with { texturas: [try json.get_str(j, "textura")] + e.texturas[1:] } } else { e }
+    }
+}
+
+type Mezcla { todos: [string: recursos.Material], puestas: [string: recursos.Material], antes: [string: recursos.Material], errores: []string }
+
+// ahora: los que hay, quizá ya con lo del archivo puesto. antes: cómo eran sin él
+fn mezclar(j: json.Json, ahora: [string: recursos.Material], puestas: [string: recursos.Material], antes: [string: recursos.Material]) Mezcla = {
+    let ninguno: [string: recursos.Material] = [:]
+    // primero, como si el archivo no estuviera; si alguien cambió uno desde entonces, vale ese
+    let limpios = fold(keys(puestas), ahora, (m, k) => match ahora[k] {
+        error(_) => m
+        ok(x) => if x != (puestas[k] else nuevo) { m } else { match antes[k] { ok(a) => m with [k: a], error(_) => remove(m, k) } }
+    })
+    let vacio: json.Json = json.Null
+    fold(json.keys(j), Mezcla(limpios, ninguno, ninguno, []), (r, k) => match aplicar(limpios[k] else nuevo, json.get(j, k) else vacio) {
+        ok(x) => Mezcla(r.todos with [k: x], r.puestas with [k: x], match limpios[k] { ok(a) => r.antes with [k: a], error(_) => r.antes }, r.errores)
+        error(e) => r with { errores: r.errores + ["material {k}: {e}"] }
+    })
+}
+
+// unsafe para cortar el ciclo: cuando otro cambia los materiales, vuelve a poner lo suyo encima
+unsafe process vigilar
+    on     start, tick(250ms), changed(recursos.Materiales)
+    update Texto, Puestas, Antes, recursos.Materiales
+= {
+    let texto = read_file(program_path(archivo)) else ""
+    let vacio: json.Json = json.Null
+    match json.parse(if texto == "" { "{{}}" } else { texto }) {
+        // a medio escribir sigue lo de antes
+        error(e) => { if texto != Texto { print("{archivo}: {e}") } }
+        ok(j) => {
+            let r = mezclar(j, recursos.Materiales, Puestas, Antes)
+            if r.todos != recursos.Materiales { recursos.Materiales = r.todos }
+            if r.puestas != Puestas { Puestas = r.puestas }
+            if r.antes != Antes { Antes = r.antes }
+            if texto != Texto and len(r.errores) > 0 { print(join(r.errores, "\n")) }
+        }
+    }
+    if texto != Texto { Texto = texto }
+}

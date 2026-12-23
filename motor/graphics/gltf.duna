@@ -276,6 +276,18 @@ private fn animacion(d: Doc, a: json.Json, nodos: int) !esqueleto.Animacion = {
     esqueleto.Animacion(fold(canales, 0.0, (m, c) => max(m, c.tiempos[len(c.tiempos) - 1])), canales)
 }
 
+// Los nodos, cada uno seguido de los que cuelgan de él
+private fn recorrer(ns: []json.Json, padres: []int) []int = {
+    let nada: []int = []
+    fold(range(len(ns)) |> filter(i => padres[i] < 0), nada, (r, i) => bajar(ns, i, r))
+}
+
+private fn bajar(ns: []json.Json, i: int, van: []int) []int = fold(hijos(ns[i]), van + [i], (r, h) => bajar(ns, h, r))
+
+private fn con_huesos_en(m: mesh.Malla, nuevo: []int) mesh.Malla = m with {
+    huesos: m.huesos |> map(h => t.Vec4(float(nuevo[int(h.x)]), float(nuevo[int(h.y)]), float(nuevo[int(h.z)]), float(nuevo[int(h.w)])))
+}
+
 private fn hondura(padres: []int, i: int, n: int) int = if padres[i] < 0 { n } else { hondura(padres, padres[i], n + 1) }
 
 // Los huesos de cada esqueleto, uno tras otro, y después los nodos con malla y sin esqueleto,
@@ -482,14 +494,20 @@ fn leer(src: []u8, otros: [](string, []u8)) !Modelo = {
                 if len(animadas) == 0 { mesh.Malla() } else { try primitiva(d, x.1, ms[x.0].0, hs, primero) })
         })
         let padres = try padres_de(j)
-        let quieto = esqueleto.Esqueleto([], [], [], [:])
+        let quieto = esqueleto.Esqueleto([], [], [], [:], [])
+        // los huesos, en el orden en que se recorre el árbol
+        let sin_orden = if len(animadas) == 0 { [] } else { try huesos_vivos(d, sin_piel) }
+        let paso = recorrer(ns, padres)
+        let orden_huesos = sort_by(range(len(sin_orden)), i => lists.index_of(paso, sin_orden[i].nodo))
+        let nuevo = range(len(sin_orden)) |> map(i => lists.index_of(orden_huesos, i))
         let esq = if len(animadas) == 0 { quieto } else {
             let as_ = animadas |> map(a => try animacion(d, a, len(ns)))
             esqueleto.Esqueleto(
                 range(len(ns)) |> map(i => nodo(ns[i], padres[i])),
                 sort_by(range(len(ns)), i => hondura(padres, i, 0)),
-                try huesos_vivos(d, sin_piel),
-                fold(range(len(as_)), [:], (m, i) => m with [(if texto(animadas[i], "name") == "" { "animacion_{i + 1}" } else { texto(animadas[i], "name") }): as_[i]]))
+                orden_huesos |> map(i => sin_orden[i]),
+                fold(range(len(as_)), [:], (m, i) => m with [(if texto(animadas[i], "name") == "" { "animacion_{i + 1}" } else { texto(animadas[i], "name") }): as_[i]]),
+                ns |> map(n => texto(n, "name")))
         }
         let mats = items(j, "materials") |> map(m => material(m))
         if len(armadas) == 0 { error("no tiene ninguna malla") }
@@ -498,7 +516,7 @@ fn leer(src: []u8, otros: [](string, []u8)) !Modelo = {
             // el último material es el de las mallas que no traen ninguno
             let con_material = armadas |> map(p => if p.material < 0 { p with { material: len(mats) } } else { p })
             Modelo(
-                group_by(con_material, p => p.material) |> map(g => Pieza(juntar(g.value |> map(p => p.malla)), g.key, juntar(g.value |> map(p => p.viva)))),
+                group_by(con_material, p => p.material) |> map(g => Pieza(juntar(g.value |> map(p => p.malla)), g.key, con_huesos_en(juntar(g.value |> map(p => p.viva)), nuevo))),
                 mats + [comun],
                 items(j, "textures") |> map(x => try textura(d, x, otros)),
                 esq)

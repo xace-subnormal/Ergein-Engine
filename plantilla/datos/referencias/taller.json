@@ -1,0 +1,21 @@
+{
+  "camara": "camara",
+  "entorno": {"hora":16},
+  "refs": {
+    "aspa": {"base":"aspa","pos":[3.5,2,2],"escala":[3,0.25,0.1]},
+    "cadena_1": {"base":"eslabon","pos":[-3.5,3,1],"escala":[0.35,0.08,0.08],"sistemas":{"junta":{"x":-0.225}}},
+    "cadena_2": {"base":"eslabon","pos":[-3.05,3,1],"escala":[0.35,0.08,0.08],"sistemas":{"junta":{"x":-0.225,"a":"cadena_1"}}},
+    "cadena_3": {"base":"eslabon","pos":[-2.6,3,1],"escala":[0.35,0.08,0.08],"sistemas":{"junta":{"x":-0.225,"a":"cadena_2"}}},
+    "cadena_4": {"base":"eslabon","pos":[-2.15,3,1],"escala":[0.35,0.08,0.08],"sistemas":{"junta":{"x":-0.225,"a":"cadena_3"}}},
+    "cadena_5": {"base":"eslabon","pos":[-1.7,3,1],"escala":[0.35,0.08,0.08],"sistemas":{"junta":{"x":-0.225,"a":"cadena_4"}}},
+    "cadena_6": {"base":"eslabon","pos":[-1.25,3,1],"escala":[0.35,0.08,0.08],"sistemas":{"junta":{"x":-0.225,"a":"cadena_5"}}},
+    "camara": {"base":"camara_sigue","pos":[0,2,-6]},
+    "farol": {"base":"farol","pos":[4.9,2,1.8],"escala":[0.2,0.2,0.2],"sistemas":{"pegado":{"a":"aspa"}}},
+    "jugador": {"base":"jugador","pos":[0,0.05,-3]},
+    "marco_a": {"base":"bloque","pos":[-0.65,1.1,1],"escala":[0.2,2.2,0.2]},
+    "marco_b": {"base":"bloque","pos":[0.65,1.1,1],"escala":[0.2,2.2,0.2]},
+    "pesa": {"base":"cubo_rojo","pos":[-1.8,1.2,0],"escala":[0.5,0.5,0.5]},
+    "piso": {"base":"bloque","pos":[0,-0.5,0],"escala":[20,1,20]},
+    "puerta": {"base":"batiente","pos":[0,1.05,1],"escala":[1.05,2,0.08],"sistemas":{"junta":{"x":-0.53}}}
+  }
+}

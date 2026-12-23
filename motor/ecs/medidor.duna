@@ -1,0 +1,66 @@
+use "../fisica/fisica.duna"
+use "../graphics/render.duna"
+use "../interfaz/pintar.duna"
+use "ecs.duna"
+use "particulas.duna"
+
+// Con f3, arriba a la derecha: cuadros por segundo, cuánto tarda el peor, y cuántas cosas hay. Cuánto
+// tarda cada sistema no se puede saber desde aquí; ver NOTAS_DUNA.md
+
+const muestras: int = 60
+
+arena Medidor {
+    data Visible: bool = false
+    data Tardaron: []float = []         // los últimos cuadros, en segundos
+    data Falta: float = 0.0
+}
+
+private const capa: string = "motor/medidor"
+private const cada: float = 0.5
+
+type Medida { por_segundo: float, medio: float, peor: float }
+
+// Milisegundos, y cuadros por segundo
+fn medir(ts: []float) Medida = if len(ts) == 0 { Medida(0.0, 0.0, 0.0) } else {
+    let medio = fold(ts, 0.0, (a, x) => a + x) / float(len(ts))
+    Medida(if medio > 0.0 { 1.0 / medio } else { 0.0 }, medio * 1000.0, fold(ts, 0.0, (a, x) => max(a, x)) * 1000.0)
+}
+
+process teclear
+    on     each(Key)
+    read   Key
+    update Visible, pintar.Capas
+    write  Falta
+= {
+    if Key == "f3" {
+        Visible = not Visible
+        Falta = 0.0
+        if not Visible { pintar.Capas = remove(pintar.Capas, capa) }
+    }
+}
+
+// unsafe para cortar el ciclo: lo que cuenta es del cuadro anterior
+unsafe process mostrar
+    on     changed(Frame)
+    read   Frame, Visible, ecs.Transforms, fisica.Cuerpos, fisica.Impulsos, fisica.Juntas, particulas.Vivas, render.Trazos, pintar.Letras
+    update Tardaron, Falta, pintar.Capas
+= {
+    if Visible {
+        let ts = Tardaron + [Frame.dt]
+        Tardaron = ts[max(len(ts) - muestras, 0):]
+        Falta = Falta - Frame.dt
+        if Falta <= 0.0 {
+            Falta = cada
+            let m = medir(Tardaron)
+            let l = pintar.letra(pintar.Letras)
+            let rs = ["{fixed(m.por_segundo, 0)} por segundo", "{fixed(m.medio, 1)} ms, el peor {fixed(m.peor, 1)}",
+                "{len(ecs.Transforms)} objetos, {render.Trazos} trazos", "{len(fisica.Cuerpos)} cuerpos, {len(fisica.Impulsos)} contactos, {len(fisica.Juntas)} juntas",
+                "{len(particulas.Vivas)} partículas"]
+            let ancho = 250.0
+            let x = pintar.ancho - ancho - 10.0
+            let nada: []pintar.Pieza = []
+            pintar.Capas = pintar.Capas with [capa: [pintar.panel(x, 10.0, ancho, 14.0 + float(len(rs)) * 18.0, pintar.Color(0.0, 0.0, 0.0, 0.65), 6.0)]
+                + fold(range(len(rs)), nada, (ps, i) => ps + pintar.texto(l, rs[i], x + 12.0, 16.0 + float(i) * 18.0, 13.0, pintar.blanco))]
+        }
+    } else if len(Tardaron) > 0 { Tardaron = [] }
+}

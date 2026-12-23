@@ -14,6 +14,10 @@
 //   tab             pasar al siguiente
 //   botón central   girar alrededor de lo elegido, o de lo que se mira; la rueda acerca
 //   botón derecho   mirar con el ratón; w a s d q e para volar, shift más rápido
+//   i               los valores de lo que se mira: los de sus sistemas y sus materiales, o sin nada
+//                   elegido, la luz del lugar. Las flechas eligen y cambian, con shift más rápido;
+//                   enter escribe uno, o lo deja como venía, y u deshace. Los que llevan * los dice
+//                   su propio archivo. En un objeto, t le agrega un sistema (, y . eligen cuál)
 //   esc             cancelar lo que se escribe, o salir
 // En una escena:
 //   clic            elegir
@@ -37,7 +41,7 @@
 //   n               agregar una
 //   r               quitarla
 //   1, 2, 3         mover su centro, inclinarla o cambiar sus medidas
-//   f               cambiar de clase: caja, esfera, cápsula
+//   f               cambiar de clase: caja, esfera, cápsula, malla (los triángulos del modelo)
 //   g               ajustarla al tamaño del modelo, sin inclinación
 //   v               ver las animaciones de su modelo, una por una; arriba sale cómo se llaman
 //   backspace       volver a la escena
@@ -55,9 +59,13 @@ use "motor/datos/celdas.duna"
 use "motor/editor/gizmo.duna"
 use "motor/editor/escena.duna"
 use "motor/editor/choque.duna"
+use "motor/editor/valores.duna"
+use "motor/datos/pinturas.duna"
+use json
 use "motor/editor/caminable.duna"
 use "motor/caminos/zonas.duna"
 use "motor/fisica/paso.duna"
+use "motor/fisica/mallas.duna"
 use "motor/editor/colocar.duna"
 use "motor/datos/objetos.duna"
 use "motor/datos/estaticos.duna"
@@ -65,6 +73,7 @@ use "motor/graphics/hora.duna" as horas
 use "motor/graphics/horneado.duna"
 use "motor/graphics/hornear.duna"
 use "motor/graphics/esqueleto.duna"
+use "motor/graphics/rayos.duna"
 use "motor/fisica/fisica.duna"
 use "juego/sistemas.duna"
 use "juego/bases.duna" as descritos
@@ -95,6 +104,26 @@ type Cambio { nombre: string, campo: string, valor: t.Vec3[float], texto: string
 
 // Lo que salió del pedido n; el 0 es leer lo que ya estaba guardado
 type Horno { n: int, falla: string, luz: horneado.Horneado, archivo: []u8 }
+
+// Algo que se cambió en los valores, para deshacerlo: qué decía antes ese lugar del archivo
+type Escrito { ruta: string, donde: []string, antes: json.Json }
+
+// Una tecla para los valores; texto: lo que se terminó de escribir
+type Toque { n: int, tecla: string, texto: string }
+
+arena Valores {
+    data Mirando: bool = false
+    data Escribe: bool = false
+    data Letras: string = ""
+    data Tocado: Toque = Toque(0, "", "")
+    data Tocadas: int = 0
+    data Fila: int = 0
+    data Filas: []valores.Fila = []
+    data Agrega: int = 0
+    data Escritos: []Escrito = []
+    data Renglones: []string = []
+    data Falla: string = ""
+}
 
 arena Visor {
     data Texto: string = ""                 // el archivo como se leyó por última vez
@@ -281,13 +310,31 @@ write recursos.Materiales, objetos.Conocidos, objetos.Descritos
         m with [k: escena.materiales[k] else recursos.Material()])
 }
 
+private const de_valores: []string = ["up", "down", "left", "right", "o", "u", "t", ",", "."]
+
 process teclear
 on     each(Key)
 read   Key
-update Tecleo, Pedida, Modo, VerChoques, VerZonas, PedidosHorno
+update Tecleo, Pedida, Modo, VerChoques, VerZonas, PedidosHorno, Mirando, Escribe, Letras, Tocado
 = {
     let e = Tecleo
-    if e.eje < 0 {
+    if Mirando and Escribe {
+        if Key == "esc" { Escribe = false }
+        else if Key == "backspace" { Letras = Letras[:max(len(Letras) - 1, 0)] }
+        else if Key == "enter" {
+            Escribe = false
+            Tocado = Toque(Tocado.n + 1, "escrito", Letras)
+        }
+        else if Key == "space" { Letras = Letras + " " }
+        else if len(Key) == 1 or (len(Key) > 1 and Key[:1] > "~") { Letras = Letras + Key }
+    } else if Mirando and (Key == "i" or Key == "esc") { Mirando = false }
+    else if Mirando and Key == "enter" {
+        Escribe = true
+        Letras = ""
+    }
+    else if Mirando and lists.has(de_valores, Key) { Tocado = Toque(Tocado.n + 1, Key, "") }
+    else if e.eje < 0 {
+        if Key == "i" { Mirando = true }
         let eje = lists.index_of(nombres_eje, Key)
         if eje >= 0 { Tecleo = Entrada(eje, "") }
         if Key == "1" { Modo = gizmo.Mover }
@@ -355,6 +402,7 @@ update Bases, Version, Abierto, Empezado, VistaEscena, Previos, Forma, Clip, Pal
     if recursos.Listo and Frame.number % 15 == 0 {
         Faltan = datos.errores_bases(bases, keys(recursos.Mallas), keys(recursos.Materiales), keys(recursos.Modelos))
             + datos.errores_animaciones(bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).clips)]))
+            + datos.errores_capas(bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).ramas)]))
     }
     if not Empezado and recursos.Listo {
         Empezado = true
@@ -739,7 +787,7 @@ update Vigente, EstadoHorno
 // De a poco: al arrastrar algo las zonas lo siguen unas veces por segundo
 process ver_zonas
 on     tick(250ms), changed(VerZonas)
-read   VerZonas, Celda, Bases, Abierto
+read   VerZonas, Celda, Bases, Abierto, recursos.Modelos, recursos.Mallas
 update Fijos, LineasZonas
 = {
     if not VerZonas or Abierto != "" {
@@ -747,7 +795,8 @@ update Fijos, LineasZonas
         if len(Fijos) > 0 { Fijos = [] }
     } else {
         let i = datos.armar(Celda, Bases, 0)
-        let quietos: [int: []fisica.Colisionador] = i.colisionadores |> filter(e => not contains(i.cuerpos, e.key)) |> fold([:], (m, e) => m with [e.key: e.value])
+        let nada: [string: rayos.Arbol] = [:]
+        let quietos: [int: []fisica.Colisionador] = mallas.poner(i, nada, recursos.Modelos, recursos.Mallas).colisionadores |> filter(e => not contains(i.cuerpos, e.key)) |> fold([:], (m, e) => m with [e.key: e.value])
         let bs = zonas.bloques(paso.items(i.transforms, [:], quietos))
         if bs != Fijos {
             Fijos = bs
@@ -806,12 +855,100 @@ update render.Sombras, render.Con
     render.Con = recursos.Ubicacion
 }
 
+// Los valores se escriben en los archivos, y de ahí los relee cada uno
+process ver_valores
+on     changed(Frame)
+read   Frame, Mirando, Escribe, Letras, Tocado, Keys, Args, Abierto, Elegido, Celda, Texto, Bases, Aviso, objetos.Textos, objetos.Conocidos, objetos.Errores, recursos.Materiales, recursos.Modelos, pinturas.Texto
+update Tocadas, Fila, Filas, Agrega, Escritos, Renglones, Falla
+= {
+    if not Mirando {
+        if len(Renglones) > 0 { Renglones = [] }
+        if Tocadas != Tocado.n { Tocadas = Tocado.n }
+    } else {
+        let elegida = Celda.refs[Elegido] else datos.en("", ecs.sin_transform)
+        let base = Bases[if Abierto != "" { Abierto } else { elegida.base }] else datos.Base([])
+        let materiales_ = valores.de_materiales_de(base, pinturas.Texto, recursos.Materiales, recursos.Modelos)
+        let fs = if Abierto != "" { valores.de_objeto(objetos.Textos[Abierto] else "", base) + materiales_ }
+            else if elegida.base != "" { valores.de_referencia(Elegido, elegida, Bases) + materiales_ } else { valores.de_entorno(Texto) }
+        let otros = if Abierto == "" { [] } else { valores.faltan(base, objetos.Conocidos) }
+        // si ahora se mira otra cosa, desde el principio
+        if len(Filas) == 0 or len(fs) == 0 or Filas[0].donde != fs[0].donde or Filas[0].archivo != fs[0].archivo { Fila = 0 }
+        Filas = fs
+        Fila = max(min(Fila, len(fs) - 1), 0)
+        Agrega = if len(otros) == 0 { 0 } else { Agrega % len(otros) }
+        if Tocado.n != Tocadas {
+            Tocadas = Tocado.n
+            Falla = ""
+            let k = Tocado.tecla
+            let nada: json.Json = json.Null
+            // qué cambia: dónde, y qué va ahí
+            var hay = false
+            var ruta_ = ""
+            var donde: []string = []
+            var pone = nada
+            if k == "up" and len(fs) > 0 { Fila = (Fila + len(fs) - 1) % len(fs) }
+            else if k == "down" and len(fs) > 0 { Fila = (Fila + 1) % len(fs) }
+            else if (k == "," or k == ".") and len(otros) > 0 { Agrega = (Agrega + (if k == "." { 1 } else { len(otros) - 1 })) % len(otros) }
+            else if k == "t" and len(otros) > 0 {
+                hay = true
+                ruta_ = ruta_objeto(Abierto)
+                donde = ["sistemas", otros[Agrega]]
+                pone = json.Obj([:])
+            } else if k == "u" and len(Escritos) > 0 {
+                let e = Escritos[len(Escritos) - 1]
+                Escritos = Escritos[:len(Escritos) - 1]
+                match valores.poner(read_file(e.ruta) else "", e.donde, e.antes) {
+                    ok(t) => { write_file(e.ruta, t) }
+                    error(x) => { Falla = "no se guardó: {x}" }
+                }
+            } else if len(fs) > 0 and k != "u" and k != "up" and k != "down" and k != "t" and k != "," and k != "." {
+                let f = fs[Fila]
+                ruta_ = if f.archivo == valores.de_la_escena { ruta(Args) } else if f.archivo == valores.del_objeto { ruta_objeto(Abierto) } else { program_path(pinturas.archivo) }
+                donde = valores.camino(f)
+                let ahora = read_file(ruta_) else ""
+                if k == "o" { hay = f.propio }
+                else if k == "escrito" and f.es_texto {
+                    hay = true
+                    pone = json.Str(Tocado.texto)
+                } else if k == "escrito" {
+                    match float(replace(Tocado.texto, ",", ".")) {
+                        ok(x) => {
+                            hay = true
+                            pone = valores.con_numero(ahora, f, x)
+                        }
+                        error(_) => { Falla = "no es un número: {Tocado.texto}" }
+                    }
+                } else if not f.es_texto {
+                    hay = true
+                    pone = valores.con_numero(ahora, f, valores.movido(valores.numero(ahora, f), if k == "right" { 1.0 } else { -1.0 }, lists.has(Keys, "shift")))
+                }
+            }
+            if hay {
+                let ahora = read_file(ruta_) else ""
+                let antes = valores.dicho(ahora, donde)
+                match valores.poner(ahora, donde, pone) {
+                    ok(t) => {
+                        if ruta_ != ruta(Args) and Abierto != "" and ahora == "" { make_dir(program_path(objetos.carpeta)) }
+                        write_file(ruta_, t)
+                        Escritos = Escritos + [Escrito(ruta_, donde, antes)]
+                    }
+                    error(e) => { Falla = "no se guardó: {e}" }
+                }
+            }
+        }
+        let titulo = if Abierto != "" { "valores del objeto {Abierto}" } else if elegida.base != "" { "valores de {Elegido} ({elegida.base})" } else { "la luz del lugar" }
+        let malos = [Falla, Aviso] + objetos.Errores |> filter(x => x != "")
+        let rs = valores.renglones(titulo, fs, Fila, Escribe, Letras, if len(otros) == 0 { "" } else { otros[Agrega] }) + malos
+        if rs != Renglones { Renglones = rs }
+    }
+}
+
 process escribir_hud
-on    changed(Hud), changed(EstadoHorno)
-read  Hud, EstadoHorno
+on    changed(Hud), changed(EstadoHorno), changed(Renglones)
+read  Hud, EstadoHorno, Renglones
 write Screen
 = {
-    let renglones_ = Hud + (if EstadoHorno == "" { [] } else { [EstadoHorno] })
+    let renglones_ = (if len(Renglones) > 0 { Renglones } else { Hud }) + (if EstadoHorno == "" { [] } else { [EstadoHorno] })
     let ts = range(len(renglones_)) |> map(i => graphics.text(renglones_[i], 12, 12 + i * 20, 2, graphics.white))
     Screen = range(ancho * alto) |> map(k => {
         let y = k / ancho
@@ -832,10 +969,14 @@ init {
     load pintar.Pintar
     load render.Memoria
     load objetos.Objetos
+    load pinturas.Pinturas
+    load Valores
     load Visor
     start cargar.cargar_shaders
     start cargar.cargar_basicos
     start preparar
+    start pinturas.vigilar
+    start ver_valores on error continue
     start objetos.vigilar
     start cargar.vigilar
     start cargar.importar on error continue

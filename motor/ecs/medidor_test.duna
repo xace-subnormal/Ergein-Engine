@@ -1,0 +1,7 @@
+use "medidor.duna"
+
+test "el promedio y el peor cuadro" {
+    let m = medidor.medir([0.01, 0.01, 0.04])
+    assert(abs(m.por_segundo - 50.0) < 0.001 and abs(m.medio - 20.0) < 0.001 and abs(m.peor - 40.0) < 0.001)
+    assert(medidor.medir([]).por_segundo == 0.0)
+}

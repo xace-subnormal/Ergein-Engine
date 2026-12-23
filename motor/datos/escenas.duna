@@ -1,5 +1,6 @@
 use "../ecs/ecs.duna"
 use "../fisica/fisica.duna"
+use "../fisica/mallas.duna"
 use "../graphics/recursos.duna"
 use "../graphics/horneado.duna"
 use "../graphics/esqueleto.duna"
@@ -124,9 +125,35 @@ fn errores_andar(c: datos.Celda, bases: [string: datos.Base]) []string = {
     })
 }
 
+// Lo que nombra a otra referencia de la escena: con qué va pegado, o a qué está unido
+fn errores_unidos(c: datos.Celda, bases: [string: datos.Base]) []string = {
+    let nada: []string = []
+    fold(keys(c.refs), nada, (es, k) => {
+        let b = datos.propia(c.refs[k] else datos.Referencia(), bases)
+        let junta = match valores_de(b, "junta") {
+            error(_) => nada
+            ok(v) => {
+                let a = ecs.texto(v, "a")
+                let clase = ecs.texto(v, "clase")
+                (if a == k or (a != "" and not contains(c.refs, a)) { ["referencia {k}: está unida a {a}, que no existe"] } else { nada })
+                    + (if lists.has(["bola", "bisagra", "resorte", "cuerda"], clase) { nada } else { ["referencia {k}: no hay juntas de clase {clase}; hay bola, bisagra, resorte y cuerda"] })
+                    + (if lists.any(b.partes, p => datos.es_de(p, "fisica")) { nada } else { ["referencia {k}: para una junta le falta el sistema fisica"] })
+            }
+        }
+        es + junta + match valores_de(b, "pegado") {
+            error(_) => nada
+            ok(v) => {
+                let a = ecs.texto(v, "a")
+                (if a == "" { ["referencia {k}: a pegado le falta a qué"] } else if a == k or not contains(c.refs, a) { ["referencia {k}: va pegado a {a}, que no existe"] } else { nada })
+                    + (if lists.any(b.partes, p => datos.es_de(p, "fisica")) { ["referencia {k}: va pegado a {a}, y entonces no puede tener fisica"] } else { nada })
+            }
+        }
+    })
+}
+
 // Los de todos los sistemas del motor que llevan a algo que está en otro archivo
 fn errores(c: datos.Celda, bases: [string: datos.Base], escenas: []string, dialogos: []string) []string =
-    errores_puertas(c, bases, escenas) + errores_habla(c, bases, dialogos) + errores_recoge(c, bases) + errores_andar(c, bases)
+    errores_puertas(c, bases, escenas) + errores_habla(c, bases, dialogos) + errores_recoge(c, bases) + errores_andar(c, bases) + errores_unidos(c, bases)
 
 // ------------------------------------------------ llegar
 
@@ -165,7 +192,7 @@ unsafe process cargar
 on     changed(Frame)
 read   dialogos.Leidos, dialogos.Todos, recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Materiales, recursos.Modelos, recursos.Animaciones, jugador.Mira
 update Pedida, Actual, Celda, partida.Pedido, partida.Datos, partida.Recuerdos, partida.Suyo, instancias.Proximo, instancias.Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
-write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, recursos.LuzHorneada, recursos.Lugares, fisica.Toques, fisica.Impulsos
+write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, recursos.LuzHorneada, recursos.Lugares, fisica.Toques, fisica.Impulsos, fisica.Arboles
 = {
     if (Pedida.escena != "" or partida.Pedido != partida.Nada) and recursos.Listo and objetos.Leidos and dialogos.Leidos {
         let ahora = datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, instancias.Origenes)
@@ -220,6 +247,7 @@ write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, re
             if Actual == "" {
                 let es = objetos.Errores + datos.errores_bases(objetos.Bases, keys(recursos.Mallas), keys(recursos.Materiales), keys(recursos.Modelos))
                     + datos.errores_animaciones(objetos.Bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).clips)]))
+                    + datos.errores_capas(objetos.Bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).ramas)]))
                 if len(es) > 0 { error(join(es, "\n")) }
             }
             let hay = (list_dir(program_path(carpeta)) else []) |> filter(f => ends_with(f, ".json")) |> map(f => path.stem(f))
@@ -263,7 +291,9 @@ write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, re
                     ecs.Luces = estaticos.con_canales(i.luces, ids, luz.canales)
                     ecs.CamaraActiva = i.camara
                     ecs.Entorno = if r.hora >= 0.0 { ecs.a_la_hora(celda.entorno, r.hora) } else { celda.entorno }
-                    fisica.Colisionadores = i.colisionadores
+                    let m = mallas.poner(i, [:], recursos.Modelos, recursos.Mallas)
+                    fisica.Colisionadores = m.colisionadores
+                    fisica.Arboles = m.arboles
                     fisica.Cuerpos = i.cuerpos
                     fisica.Toques = [:]
                     fisica.Impulsos = []

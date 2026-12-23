@@ -22,8 +22,9 @@ type Animacion { dura: float, canales: []Canal }
 // Lo que mueve vértices: un nodo, y lo que deshace su lugar en la pose en que se modeló
 type Hueso { nodo: int, inversa: t.Mat4[float] }
 
-// orden: los nodos, cada uno después de su padre
-type Esqueleto { nodos: []Nodo, orden: []int, huesos: []Hueso, animaciones: [string: Animacion] }
+// orden: los nodos, cada uno después de su padre. nombres: los de los nodos. Los huesos van de modo que
+// los que cuelgan de un nodo están uno tras otro
+type Esqueleto { nodos: []Nodo, orden: []int, huesos: []Hueso, animaciones: [string: Animacion], nombres: []string }
 
 const por_segundo: float = 60.0
 const ancho: int = 2048
@@ -33,8 +34,14 @@ const alto_max: int = 8192
 type Clip { desde: int, cuadros: int, dura: float }
 
 // El cuadro 0 es la pose de reposo. rango: el mayor número de los giros y el de los lugares, y
-// cuántos huesos hay; ver shaders/huesos.glsl
-type Poses { textura: Texture, rango: []float, clips: [string: Clip] }
+// cuántos huesos hay, y el cuadro donde está de quién cuelga cada uno; ver shaders/huesos.glsl
+type Poses { textura: Texture, rango: []float, clips: [string: Clip], padres: []int, ramas: [string: Rama], lugares: [string: Lugar] }
+
+// Los huesos que cuelgan de un nodo, y él: de desde a hasta, sin contar hasta
+type Rama { desde: int, hasta: int }
+
+// Dónde está un nodo: el hueso que lo lleva, y lo que hay de uno a otro
+type Lugar { hueso: int, en: t.Mat4[float] }
 
 // ------------------------------------------------ un momento de una animación
 
@@ -143,24 +150,125 @@ fn hornear(e: Esqueleto) !Poses = {
     let desde = fold(cuantos, [1], (acc, n) => acc + [acc[len(acc) - 1] + n])
     let total = desde[len(desde) - 1]
     let n = len(e.huesos)
-    let alto = (total * n * 6 + ancho - 1) / ancho
+    // al final, de quién cuelga cada hueso
+    let alto = (total * n * 6 + n + ancho - 1) / ancho
     if n == 0 { error("tiene animaciones, pero nada que mover") }
-    else if alto > alto_max { error("sus animaciones no entran en una textura: {total} cuadros de {n} huesos") } else {
+    else if alto > alto_max or total >= por_cuadro { error("sus animaciones no entran en una textura: {total} cuadros de {n} huesos") } else {
         let quieto = [Cuadro(matrices(e, e.nodos))]
         let cs = fold(range(len(ks)), quieto, (acc, i) => acc + (range(cuantos[i]) |> map(k =>
             Cuadro(matrices(e, pose(e, as_[i], min(float(k) / por_segundo, as_[i].dura)))))))
         let giros = fold(cs, 0.000001, (m, c) => fold(c.ms, m, (m2, x) => max(m2, max(mayor(x, 0), max(mayor(x, 1), mayor(x, 2))))))
         let lugares = fold(cs, 0.000001, (m, c) => fold(c.ms, m, (m2, x) => max(m2, mayor(x, 3))))
-        let px = range(alto * ancho) |> map(i => if i >= total * n * 6 { i32(0) } else {
+        let padres = padres_de(e)
+        let px = range(alto * ancho) |> map(i => if i >= total * n * 6 + n { i32(0) } else if i >= total * n * 6 { juntos(padres[i - total * n * 6] + 1, 0) } else {
             let m = cs[i / (n * 6)].ms[i / 6 % n]
             let f = i % 6 / 2
             if i % 2 == 0 { juntos(a_16(celda(m, f, 0), giros), a_16(celda(m, f, 1), giros)) }
             else { juntos(a_16(celda(m, f, 2), giros), a_16(celda(m, f, 3), lugares)) }
         })
-        Poses(Texture(ancho, alto, px, false), [giros, lugares, float(n), 0.0],
-            fold(range(len(ks)), [:], (d, i) => d with [ks[i]: Clip(desde[i], cuantos[i], as_[i].dura)]))
+        Poses(Texture(ancho, alto, px, false), [giros, lugares, float(n), float(total)],
+            fold(range(len(ks)), [:], (d, i) => d with [ks[i]: Clip(desde[i], cuantos[i], as_[i].dura)]),
+            padres, ramas_de(e), lugares_de(e))
     }
 }
 
 // El cuadro de la textura a los x segundos
 fn cuadro(c: Clip, x: float) int = c.desde + min(max(int(x * por_segundo + 0.5), 0), c.cuadros - 1)
+
+// ------------------------------------------------ quién cuelga de quién
+
+private fn hueso_de(e: Esqueleto, nodo: int) int = fold(range(len(e.huesos)), -1, (r, h) => if r < 0 and e.huesos[h].nodo == nodo { h } else { r })
+
+// El hueso más cercano hacia arriba, contando el nodo, o -1
+private fn que_lleva(e: Esqueleto, nodo: int) int = if nodo < 0 { -1 } else {
+    let h = hueso_de(e, nodo)
+    if h >= 0 { h } else { que_lleva(e, e.nodos[nodo].padre) }
+}
+
+private fn cuelga(e: Esqueleto, nodo: int, de: int) bool = if nodo < 0 { false } else if nodo == de { true } else { cuelga(e, e.nodos[nodo].padre, de) }
+
+private fn padres_de(e: Esqueleto) []int = e.huesos |> map(h => que_lleva(e, e.nodos[h.nodo].padre))
+
+private fn con_nombre(e: Esqueleto) []int = range(len(e.nombres)) |> filter(i => e.nombres[i] != "")
+
+private fn ramas_de(e: Esqueleto) [string: Rama] = fold(con_nombre(e), [:], (m, i) => {
+    let suyos = range(len(e.huesos)) |> filter(h => cuelga(e, e.huesos[h].nodo, i))
+    if len(suyos) == 0 { m } else { m with [e.nombres[i]: Rama(suyos[0], suyos[len(suyos) - 1] + 1)] }
+})
+
+private fn lugares_de(e: Esqueleto) [string: Lugar] = {
+    let ms = mundos(e, e.nodos)
+    fold(con_nombre(e), [:], (m, i) => {
+        let h = que_lleva(e, i)
+        if h < 0 { m } else {
+            let hasta = m4.mul(m4.inversa(ms[e.huesos[h].nodo]), ms[i])
+            m with [e.nombres[i]: Lugar(h, reflejada(m4.mul(m4.inversa(e.huesos[h].inversa), hasta)))]
+        }
+    })
+}
+
+// ------------------------------------------------ una pose
+
+// Cómo está alguien, en los cuatro números que recibe la GPU. ahora y antes: los cuadros entre los
+// que se funde, y mezcla, cuánto hay de ahora. Una capa, con peso de 0 a 1, reemplaza solo lo que
+// mueven los huesos de su rama; va con el resto del cuerpo, no con el de su propia animación
+const por_cuadro: int = 32768
+
+fn empacar(ahora: int, antes: int, mezcla: float, capa: int, rama: Rama, peso: float) []f32 = {
+    let p = int(round(min(max(peso, 0.0), 1.0) * 127.0))
+    let hay = p > 0 and rama.hasta > rama.desde and rama.hasta < 256
+    [f32(float(ahora + (if hay { rama.desde * por_cuadro } else { 0 }))), f32(float(antes + (if hay { rama.hasta * por_cuadro } else { 0 }))),
+        f32(mezcla), f32(float(if hay { capa * 128 + p } else { 0 }))]
+}
+
+private fn dos(p: Poses, i: int) (float, float) = {
+    let c = int(p.textura.px[i])
+    let n = if c < 0 { c + 4294967296 } else { c }
+    (float(n / 256 % 65536) / 32767.0 - 1.0, float(n % 256 * 256 + 255 - n / 16777216) / 32767.0 - 1.0)
+}
+
+// La matriz de un hueso en un cuadro, como la lee la GPU
+fn guardada(p: Poses, cuadro_: int, hueso: int) t.Mat4[float] = {
+    let i = (cuadro_ * int(p.rango[2]) + hueso) * 6
+    let (g, l) = (p.rango[0], p.rango[1])
+    let fs = range(3) |> map(f => {
+        let a = dos(p, i + f * 2)
+        let b = dos(p, i + f * 2 + 1)
+        t.Vec4(a.0 * g, a.1 * g, b.0 * g, b.1 * l)
+    })
+    m4.transpose(t.Mat4(fs[0], fs[1], fs[2], t.Vec4(0.0, 0.0, 0.0, 1.0)))
+}
+
+private fn entre_dos(a: t.Mat4[float], b: t.Mat4[float], k: float) t.Mat4[float] =
+    t.Mat4(a.c0 * (1.0 - k) + b.c0 * k, a.c1 * (1.0 - k) + b.c1 * k, a.c2 * (1.0 - k) + b.c2 * k, a.c3 * (1.0 - k) + b.c3 * k)
+
+private fn fundida(p: Poses, ahora: int, antes: int, k: float, hueso: int) t.Mat4[float] =
+    if k >= 1.0 { guardada(p, ahora, hueso) } else { entre_dos(guardada(p, antes, hueso), guardada(p, ahora, hueso), k) }
+
+// La de un hueso en una pose; lo mismo que hace shaders/huesos.glsl
+fn matriz_en(p: Poses, pose: []f32, hueso: int) t.Mat4[float] = {
+    let x = int(float(pose[0]) + 0.5)
+    let y = int(float(pose[1]) + 0.5)
+    let k = float(pose[2])
+    let w = int(float(pose[3]) + 0.5)
+    let desde = x / por_cuadro
+    let suya = fundida(p, x % por_cuadro, y % por_cuadro, k, hueso)
+    if w == 0 or hueso < desde or hueso >= y / por_cuadro { suya } else {
+        let arriba = p.padres[desde]
+        let capa = guardada(p, w / 128, hueso)
+        let puesta = if arriba < 0 { capa } else { m4.mul(m4.mul(fundida(p, x % por_cuadro, y % por_cuadro, k, arriba), m4.inversa(guardada(p, w / 128, arriba))), capa) }
+        entre_dos(suya, puesta, float(w % 128) / 127.0)
+    }
+}
+
+// Dónde está un nodo del modelo, desde el origen del objeto y sin su escala. pose vacía: en reposo
+fn lugar_en(p: Poses, pose: []f32, nombre: string) !(t.Vec3[float], t.Quat[float]) = match p.lugares[nombre] {
+    error(_) => error("el modelo no tiene {nombre}")
+    ok(l) => {
+        let m = m4.mul(if len(pose) == 0 { guardada(p, 0, l.hueso) } else { matriz_en(p, pose, l.hueso) }, l.en)
+        let r = m4.to_m3(m)
+        let z = v3.normalize_or_zero(r.c2)
+        let x = v3.normalize_or_zero(v3.cross(r.c1, z))
+        (t.Vec3(m.c3.x, m.c3.y, m.c3.z), if v3.length(x) < 0.5 { q.I } else { q.de_m3(t.Mat3(x, v3.cross(z, x), z)) })
+    }
+}

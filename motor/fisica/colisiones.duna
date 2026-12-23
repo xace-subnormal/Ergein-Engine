@@ -3,8 +3,9 @@ use "../avmath/v3.duna"
 use "../avmath/q.duna" as quat
 use "../ecs/ecs.duna"
 use "fisica.duna"
+use "../graphics/rayos.duna"
 
-// Colisiones entre esferas, cajas y cápsulas: qué piezas se tocan, dónde y cuánto.
+// Colisiones entre esferas, cajas, cápsulas y mallas: qué piezas se tocan, dónde y cuánto.
 // Todo es puro y trabaja con los tipos del proyecto; hacia afuera solo se ven
 // Pieza, Contacto y contactos.
 //
@@ -36,6 +37,7 @@ fn contactos(ps: []Pieza, interesa: fn(int, int) bool) []Contacto = {
 // ------------------------------------------------------------------ ayudas que avmath no tiene
 
 private fn abs3(a: t.Vec3[float]) t.Vec3[float] = t.Vec3(abs(a.x), abs(a.y), abs(a.z))
+private fn por_eje(a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = t.Vec3(a.x * b.x, a.y * b.y, a.z * b.z)
 private fn entre(x: float, lo: float, hi: float) float = min(max(x, lo), hi)
 // a metido en la caja centrada en el origen de medio tamaño m
 private fn en_caja(a: t.Vec3[float], m: t.Vec3[float]) t.Vec3[float] =
@@ -65,7 +67,21 @@ private type Limites { lo: t.Vec3[float], hi: t.Vec3[float] }
 private fn a_solido(p: Pieza) Solido = Solido(fisica.escalar(p.forma, p.tr.escala), p.tr.pos, p.tr.rot)
 
 private fn limites(s: Solido) Limites = {
+    // el centro de una malla no es su origen
+    let c = match s.forma {
+        Malla(_, a, e) => {
+            let (lo, hi) = rayos.limites(a)
+            s.pos + quat.rotate(s.rot, por_eje(lo + hi, e) * 0.5)
+        }
+        else => s.pos
+    }
     let m = match s.forma {
+        Malla(_, a, e) => {
+            let (lo, hi) = rayos.limites(a)
+            let h = abs3(por_eje(hi - lo, e)) * 0.5
+            let r = quat.to_m3(s.rot)
+            abs3(r.c0) * h.x + abs3(r.c1) * h.y + abs3(r.c2) * h.z
+        }
         Esfera(r) => t.Vec3(r, r, r)
         Caja(medio) => {
             let e = quat.to_m3(s.rot)
@@ -73,7 +89,7 @@ private fn limites(s: Solido) Limites = {
         }
         Capsula(r, medio) => abs3(quat.rotate(s.rot, t.Vec3(0.0, medio, 0.0))) + t.Vec3(r, r, r)
     }
-    Limites(s.pos - m, s.pos + m)
+    Limites(c - m, c + m)
 }
 
 private fn se_cruzan(a: Limites, b: Limites) bool =
@@ -99,7 +115,13 @@ private fn barrer(ls: []Limites, orden: []int, k: int, j: int, van: [](int, int)
 // ------------------------------------------------------------------ dónde se tocan dos sólidos
 
 // Vacío si no se tocan; hasta 8 puntos entre cajas. La normal va de a hacia b
-private fn toques(a: Solido, b: Solido) []Toque = match a.forma {
+private fn toques(a: Solido, b: Solido) []Toque = match b.forma {
+    Malla(_, x, e) => invertir(contra_malla(b, x, e, a))
+    else => toques_simples(a, b)
+}
+
+private fn toques_simples(a: Solido, b: Solido) []Toque = match a.forma {
+    Malla(_, x, e) => contra_malla(a, x, e, b)
     Esfera(ra) => match b.forma {
         Esfera(rb) => bolas(a.pos, ra, b.pos, rb)
         Caja(mb) => invertir(caja_bola(b, mb, a.pos, ra))
@@ -107,11 +129,13 @@ private fn toques(a: Solido, b: Solido) []Toque = match a.forma {
             let sb = segmento(b, mb)
             bolas(a.pos, ra, cercano_en_segmento(sb.0, sb.1, a.pos), rb)
         }
+        else => []
     }
     Caja(ma) => match b.forma {
         Esfera(rb) => caja_bola(a, ma, b.pos, rb)
         Caja(mb) => cajas(a, ma, b, mb)
         Capsula(rb, mb) => caja_capsula(a, ma, b, rb, mb)
+        else => []
     }
     Capsula(ra, ma) => match b.forma {
         Esfera(rb) => {
@@ -125,6 +149,7 @@ private fn toques(a: Solido, b: Solido) []Toque = match a.forma {
             let c = segmentos_cercanos(sa.0, sa.1, sb.0, sb.1)
             bolas(c.0, ra, c.1, rb)
         }
+        else => []
     }
 }
 
@@ -273,21 +298,25 @@ private fn recortar(poli: []t.Vec3[float], n: t.Vec3[float], hasta: float) []t.V
 // Cara contra cara: la de i se recorta con los lados de la de r, y los puntos que quedan
 // detrás de la cara de r son los contactos. n sale de r hacia i
 private fn toques_cara(r: Solido, er: t.Mat3[float], mr: t.Vec3[float], i: Solido, ei: t.Mat3[float], mi: t.Vec3[float], n: t.Vec3[float], hondo: float) []Toque = {
-    let cara = esquinas(r.pos, er, mr, n)
-    let otra = esquinas(i.pos, ei, mi, -n)
+    let cs = cara_a_cara(esquinas(r.pos, er, mr, n), esquinas(i.pos, ei, mi, -n), n)
+    if len(cs) == 0 { [Toque((r.pos + i.pos) * 0.5, n, hondo)] } else { cs }
+}
+
+// Lo mismo con dos polígonos cualesquiera
+private fn cara_a_cara(cara: []t.Vec3[float], otra: []t.Vec3[float], n: t.Vec3[float]) []Toque = {
+    let lados = len(cara)
     let plano = v3.dot(n, cara[0])
-    let centro = (cara[0] + cara[2]) * 0.5
-    let recorte = fold(range(4), otra, (poli, k) => {
-        let l = v3.normalize_or_zero(v3.cross(cara[(k + 1) % 4] - cara[k], n))
+    let centro = fold(cara, v3.ZERO, (a, p) => a + p) * (1.0 / float(lados))
+    let recorte = fold(range(lados), otra, (poli, k) => {
+        let l = v3.normalize_or_zero(v3.cross(cara[(k + 1) % lados] - cara[k], n))
         // el lado tiene que mirar hacia afuera de la cara
         let fuera = if v3.dot(l, cara[k] - centro) < 0.0 { -l } else { l }
         recortar(poli, fuera, v3.dot(fuera, cara[k]))
     })
-    let cs = recorte |> filter(p => v3.dot(n, p) - plano <= 0.0001) |> map(p => {
+    recorte |> filter(p => v3.dot(n, p) - plano <= 0.0001) |> map(p => {
         let d = plano - v3.dot(n, p)
         Toque(p + n * (d / 2.0), n, max(d, 0.0))
     })
-    if len(cs) == 0 { [Toque((r.pos + i.pos) * 0.5, n, hondo)] } else { cs }
 }
 
 // Arista contra arista: el punto medio entre las dos más metidas en la dirección p.n
@@ -305,4 +334,154 @@ private fn arista_hacia(c: t.Vec3[float], e: t.Mat3[float], m: t.Vec3[float], k:
     let medio = c + eje(e, u) * (signo(v3.dot(eje(e, u), n)) * comp(m, u)) + eje(e, v) * (signo(v3.dot(eje(e, v), n)) * comp(m, v))
     let d = eje(e, k) * comp(m, k)
     (medio - d, medio + d)
+}
+
+// ------------------------------------------------------------------ contra una malla
+
+// Un triángulo en el mundo; n mira hacia afuera
+private type Tri { ps: []t.Vec3[float], n: t.Vec3[float] }
+
+// cara: si empuja derecho hacia afuera del triángulo, y no desde una de sus aristas
+private type Golpe { toque: Toque, cara: bool, tri: int }
+
+// De la malla a lo otro
+private fn contra_malla(m: Solido, a: rayos.Arbol, e: t.Vec3[float], s: Solido) []Toque = {
+    let l = limites(s)
+    let c = desgirar(m.rot, (l.lo + l.hi) * 0.5 - m.pos)
+    let r = quat.to_m3(m.rot)
+    let h0 = (l.hi - l.lo) * 0.5
+    let h = t.Vec3(v3.dot(abs3(r.c0), h0), v3.dot(abs3(r.c1), h0), v3.dot(abs3(r.c2), h0))
+    let i = t.Vec3(1.0 / no_cero(e.x), 1.0 / no_cero(e.y), 1.0 / no_cero(e.z))
+    let c2 = por_eje(c, i)
+    let h2 = abs3(por_eje(h, i))
+    // con un eje al revés, los triángulos también quedan al revés
+    let al_reves = e.x * e.y * e.z < 0.0
+    let ts: []Tri = rayos.en_caja(a, c2 - h2, c2 + h2) |> map(k => {
+        let x = a.tris[k]
+        let ps = [x.a, x.a + x.u, x.a + x.v] |> map(p => m.pos + quat.rotate(m.rot, por_eje(p, e)))
+        let n = v3.normalize_or_zero(v3.cross(ps[1] - ps[0], ps[2] - ps[0]))
+        Tri(ps, if al_reves { -n } else { n })
+    }) |> filter(x => v3.length2(x.n) > 0.5)
+    let nada: []Golpe = []
+    let gs = fold(range(len(ts)), nada, (acc, k) => acc + contra_tri(ts[k], k, s))
+    pocos(sin_costuras(gs, ts) |> map(g => g.toque))
+}
+
+private fn no_cero(x: float) float = if abs(x) < 0.000001 { 0.000001 } else { x }
+
+private fn contra_tri(x: Tri, k: int, s: Solido) []Golpe = match s.forma {
+    Esfera(r) => tri_bola(x, k, s.pos, r)
+    Capsula(r, medio) => {
+        // como bolas en sus puntas, y donde pasa más cerca de una arista
+        let (p, q) = segmento(s, medio)
+        let cs = range(3) |> map(i => segmentos_cercanos(p, q, x.ps[i], x.ps[(i + 1) % 3]))
+        let c = fold(cs, cs[0], (m, y) => if v3.length2(y.0 - y.1) < v3.length2(m.0 - m.1) { y } else { m })
+        tri_bola(x, k, p, r) + tri_bola(x, k, q, r) + (if v3.length2(c.0 - p) < 0.0001 or v3.length2(c.0 - q) < 0.0001 { [] } else { tri_bola(x, k, c.0, r) })
+    }
+    Caja(m) => tri_caja(x, k, s, m)
+    else => []
+}
+
+// El punto de un triángulo más cercano a p (Ericson, 5.1.5)
+private fn cercano_en_tri(ps: []t.Vec3[float], p: t.Vec3[float]) t.Vec3[float] = {
+    let ab = ps[1] - ps[0]
+    let ac = ps[2] - ps[0]
+    let ap = p - ps[0]
+    let bp = p - ps[1]
+    let cp = p - ps[2]
+    let d1 = v3.dot(ab, ap)
+    let d2 = v3.dot(ac, ap)
+    let d3 = v3.dot(ab, bp)
+    let d4 = v3.dot(ac, bp)
+    let d5 = v3.dot(ab, cp)
+    let d6 = v3.dot(ac, cp)
+    let vc = d1 * d4 - d3 * d2
+    let vb = d5 * d2 - d1 * d6
+    let va = d3 * d6 - d5 * d4
+    if d1 <= 0.0 and d2 <= 0.0 { ps[0] }
+    else if d3 >= 0.0 and d4 <= d3 { ps[1] }
+    else if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0 { ps[0] + ab * (d1 / (d1 - d3)) }
+    else if d6 >= 0.0 and d5 <= d6 { ps[2] }
+    else if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0 { ps[0] + ac * (d2 / (d2 - d6)) }
+    else if va <= 0.0 and d4 - d3 >= 0.0 and d5 - d6 >= 0.0 { ps[1] + (ps[2] - ps[1]) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))) }
+    else { ps[0] + ab * (vb / (va + vb + vc)) + ac * (vc / (va + vb + vc)) }
+}
+
+private fn tri_bola(x: Tri, k: int, c: t.Vec3[float], r: float) []Golpe = {
+    let p = cercano_en_tri(x.ps, c)
+    let d = c - p
+    let l = v3.length(d)
+    let sobre = v3.dot(c - x.ps[0], x.n)
+    let cara = l < 0.000001 or l - abs(sobre) < 0.0001 * max(l, 0.01)
+    if l >= r { [] }
+    // con el centro del otro lado, vuelve por donde entró
+    else if sobre < 0.0 { if cara { [Golpe(Toque(p, x.n, r - sobre), true, k)] } else { [] } }
+    else { [Golpe(Toque(p, if cara { x.n } else { d * (1.0 / l) }, r - l), cara, k)] }
+}
+
+// Ejes separadores, como entre cajas: la cara del triángulo (k: 0), las 3 de la caja (1 a 3) y
+// los 9 cruces de aristas (4 a 12)
+private fn tri_caja(x: Tri, k: int, s: Solido, m: t.Vec3[float]) []Golpe = {
+    let e = quat.to_m3(s.rot)
+    let lados = range(3) |> map(i => x.ps[(i + 1) % 3] - x.ps[i])
+    let ps = range(13) |> map(j => {
+        let v = if j == 0 { x.n } else if j < 4 { eje(e, j - 1) } else { v3.cross(lados[(j - 4) / 3], eje(e, (j - 4) % 3)) }
+        let l = v3.length(v)
+        if l < 0.000001 { Prueba(j, 1.0e300, v3.J) } else {
+            let n = v * (1.0 / l)
+            let r = alcance(e, m, n)
+            let ds = x.ps |> map(p => v3.dot(p - s.pos, n))
+            let sale = r + max(ds[0], max(ds[1], ds[2]))      // cuánto hay que mover la caja por n para separarla
+            let vuelve = r - min(ds[0], min(ds[1], ds[2]))    // y por -n
+            if sale < 0.0 or vuelve < 0.0 { Prueba(j, -1.0, n) }
+            // del lado de atrás no se empuja
+            else if j == 0 { Prueba(j, sale, n) }
+            else {
+                let por = v3.dot(n, x.n)
+                let hacia_n = if abs(por) < 0.001 { sale <= vuelve } else { por > 0.0 }
+                Prueba(j, if hacia_n { sale } else { vuelve }, if hacia_n { n } else { -n })
+            }
+        }
+    })
+    let r0 = alcance(e, m, x.n)
+    if (ps |> filter(p => p.hondo < 0.0) |> count) > 0 or ps[0].hondo > r0 * 1.9 { [] } else {
+        let otra = menos_honda(ps[1:])
+        let p = if otra.hondo < ps[0].hondo * 0.9 - 0.002 { otra } else { ps[0] }
+        let ts = if p.k == 0 { cara_a_cara(x.ps, esquinas(s.pos, e, m, -x.n), x.n) }
+            else if p.k < 4 { invertir(cara_a_cara(esquinas(s.pos, e, m, -p.n), x.ps, -p.n)) }
+            else {
+                let i = (p.k - 4) / 3
+                let a = arista_hacia(s.pos, e, m, (p.k - 4) % 3, -p.n)
+                let c = segmentos_cercanos(x.ps[i], x.ps[(i + 1) % 3], a.0, a.1)
+                [Toque((c.0 + c.1) * 0.5, p.n, p.hondo)]
+            }
+        ts |> map(y => Golpe(y, p.k == 0 or v3.dot(y.normal, x.n) > 0.999, k))
+    }
+}
+
+// Una pared o un piso son muchos triángulos, y donde se unen no hay nada con que tropezar: se saca
+// lo que empuja desde una arista que está sobre una cara que también se toca
+private fn sin_costuras(gs: []Golpe, ts: []Tri) []Golpe = {
+    let caras = gs |> filter(g => g.cara)
+    let planos = unique(caras |> map(g => g.tri))
+    gs |> filter(g => g.cara or (planos |> filter(k => {
+        let d = v3.dot(g.toque.punto - ts[k].ps[0], ts[k].n)
+        abs(d) < 0.01 + g.toque.hondo * 0.5 and v3.length2(cercano_en_tri(ts[k].ps, g.toque.punto) - g.toque.punto) < 0.01 + g.toque.hondo * g.toque.hondo
+    }) |> count) == 0)
+}
+
+private const bastan: int = 8
+
+// Sin los repetidos; y si quedan muchos, el más hondo y los que están más lejos entre sí
+private fn pocos(cs: []Toque) []Toque = {
+    let nada: []Toque = []
+    let distintos = fold(sort_by(cs, c => -c.hondo), nada, (r, c) =>
+        if (r |> filter(o => v3.length2(o.punto - c.punto) < 0.0004 and v3.dot(o.normal, c.normal) > 0.98) |> count) > 0 { r } else { r + [c] })
+    if len(distintos) <= bastan { distintos } else {
+        fold(range(bastan - 1), [distintos[0]], (r, _k) => {
+            let lejos = distintos |> map(c => fold(r, 1.0e30, (m, o) => min(m, v3.length2(o.punto - c.punto) + 1.0 - v3.dot(o.normal, c.normal))))
+            let i = fold(range(len(lejos)), 0, (m, k) => if lejos[k] > lejos[m] { k } else { m })
+            r + [distintos[i]]
+        })
+    }
 }

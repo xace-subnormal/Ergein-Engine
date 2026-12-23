@@ -1,0 +1,56 @@
+use "../avmath/v3.duna"
+use "../ecs/ecs.duna"
+use "../datos/datos.duna"
+use "../datos/celdas.duna"
+use "../datos/objetos.duna"
+use "../graphics/recursos.duna"
+use "valores.duna"
+use json
+
+const escena: string = `{"camara": "c", "entorno": {"luz": [0, 1, 0], "fondo": [1, 2, 3]}, "refs": {"c": {"base": "camara", "pos": [0, 0, 0]}, "foco": {"base": "foco", "pos": [0, 1, 0], "sistemas": {"luz": {"alcance": 12}}}}}`
+
+fn fila(fs: []valores.Fila, nombre: string) valores.Fila = (fs |> filter(f => f.nombre == nombre))[0]
+
+fn ver(b: datos.Base, texto: string) []valores.Fila = valores.de_referencia("foco", (celdas.leer(texto, 1.0) else datos.Celda([:], "", ecs.Ambiente())).refs["foco"] else datos.Referencia(), ["foco": b])
+
+test "un valor de algo de la escena se cambia solo ahí, y se puede dejar como venía" {
+    let b = try objetos.leer(`{"sistemas": {"luz": {"alcance": 5}}}`, [:])
+    let f = fila(ver(b, escena), "luz  alcance")
+    assert(f.num == 12.0 and f.propio)
+    let sale = try valores.poner(escena, valores.camino(f), valores.con_numero(escena, f, 13.0))
+    assert(fila(ver(b, sale), "luz  alcance").num == 13.0 and valores.numero(sale, f) == 13.0)
+    let sin: json.Json = json.Null
+    let g = fila(ver(b, try valores.poner(escena, valores.camino(f), sin)), "luz  alcance")
+    assert(g.num == 5.0 and not g.propio)
+}
+
+test "un color cambia de a uno, y lo que falta queda como estaba" {
+    let f = fila(valores.de_entorno(escena), "sol  verde")
+    assert(f.num == 1.6 and not f.propio)
+    let t = try valores.poner(escena, valores.camino(f), valores.con_numero(escena, f, 2.0))
+    assert((valores.dicho(t, ["entorno", "sol"])) == json.numbers([1.7, 2.0, 1.45]) and fila(valores.de_entorno(t), "sol  verde").propio)
+    let u = fila(valores.de_entorno(t), "sol  azul")
+    assert(valores.dicho(try valores.poner(t, valores.camino(u), valores.con_numero(t, u, 3.0)), ["entorno", "sol"]) == json.numbers([1.7, 2.0, 3.0]))
+    // con hora, el sol sale de ella
+    assert(len(valores.de_entorno(`{"entorno": {"hora": 9}}`)) == 6)
+}
+
+test "los materiales van a su archivo, aunque todavía no exista" {
+    let b = datos.Base([datos.Dibujo("cubo", "rojo")])
+    let fs = valores.de_materiales_de(b, "", ["rojo": recursos.liso(v3.ONE * 0.5, 0.6, 0.0)], [:])
+    let f = fila(fs, "rojo  color  verde")
+    assert(f.num == 0.5)
+    let t = try valores.poner("", valores.camino(f), valores.con_numero("", f, 0.9))
+    assert(valores.dicho(t, ["rojo", "color"]) == json.numbers([0.5, 0.9, 0.5]))
+}
+
+test "las flechas cambian la segunda cifra" {
+    assert(valores.movido(1.0, 1.0, false) == 1.1 and valores.movido(1.0, -1.0, false) == 0.9 and valores.movido(0.0, 1.0, false) == 0.1)
+    assert(valores.movido(60.0, 1.0, false) == 61.0 and valores.movido(60.0, 1.0, true) == 70.0 and valores.movido(0.03, -1.0, false) == 0.02)
+}
+
+test "un material no pasa de sus límites" {
+    let b = datos.Base([datos.Dibujo("cubo", "rojo")])
+    let f = fila(valores.de_materiales_de(b, "", ["rojo": recursos.liso(v3.ONE * 0.5, 0.6, 0.0)], [:]), "rojo  metal")
+    assert(valores.con_numero("", f, -0.2) == json.Num(0.0) and valores.con_numero("", f, 3.0) == json.Num(1.0))
+}

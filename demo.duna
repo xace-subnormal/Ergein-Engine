@@ -18,13 +18,18 @@ use "motor/ecs/reloj.duna"
 use "motor/ecs/jugador.duna"
 use "motor/fisica/personaje.duna"
 use "motor/fisica/paso.duna"
+use "motor/fisica/juntas.duna"
 use "motor/ecs/camara.duna"
 use "motor/ecs/animar.duna"
+use "motor/ecs/pegar.duna"
 use "motor/ecs/usar.duna"
 use "motor/ecs/puertas.duna"
 use "motor/ecs/recoger.duna"
 use "motor/ecs/letrero.duna"
 use "motor/datos/opciones.duna"
+use "motor/datos/idioma.duna"
+use "motor/datos/pinturas.duna"
+use "motor/ecs/medidor.duna"
 use "motor/interfaz/pintar.duna"
 use "motor/interfaz/menu.duna"
 use "motor/datos/dialogos.duna"
@@ -41,6 +46,7 @@ init {
     load render.Memoria
     load ecs.Mundo
     load fisica.Fisica
+    load juntas.Juntas
     load objetos.Objetos
     load instancias.Instancias
     load escenas.Escenas
@@ -49,10 +55,14 @@ init {
     load jugador.Jugador
     load camara.Seguir
     load animar.Animar
+    load pegar.Pegar
     load usar.Usar
     load puertas.Puertas
     load letrero.Letrero
     load opciones.Opciones
+    load idioma.Idioma
+    load pinturas.Pinturas
+    load medidor.Medidor
     load controles.Controles
     load ventana.Ventana
     load particulas.Particulas
@@ -79,9 +89,11 @@ init {
     start instancias.atender
     start jugador.controlar
     start personaje.caminar
+    start juntas.unir
     start paso.simular
     start camara.seguir
     start animar.mover
+    start pegar.llevar
     start usar.mirar
     start puertas.cruzar
     start puertas.abrir
@@ -90,6 +102,11 @@ init {
     start letrero.anotar
     start letrero.mostrar
     start opciones.leer
+    start idioma.vigilar
+    start idioma.elegir
+    start pinturas.vigilar
+    start medidor.teclear
+    start medidor.mostrar
     start calidad.ajustar
     start ventana.ajustar
     start entrada.leer
@@ -98,6 +115,7 @@ init {
     start menu.teclear
     start menu.mandar
     start menu.armar_teclas
+    start menu.armar_idiomas
     start menu.apuntar
     start menu.hacer
     start menu.detener

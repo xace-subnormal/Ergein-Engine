@@ -1,0 +1,95 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../graphics/recursos.duna"
+use "../graphics/esqueleto.duna"
+use "../datos/datos.duna"
+use "../datos/celdas.duna"
+use "../datos/instancias.duna"
+use "ecs.duna"
+
+// Lo que va con otra cosa: una linterna en la mano, un farol en un carro, la rueda de un molino. En
+// una escena se dice con el sistema "pegado":
+//   "farol": {..., "sistemas": {"pegado": {"a": "carro"}}}                    queda donde se lo puso
+//   "espada": {..., "sistemas": {"pegado": {"a": "guerrero", "hueso": "Mano.R", "y": 0.1}}}
+// El objeto tiene que estar en el sistema, y uno puede ir pegado a otro que también lo está. Jugando:
+//   pegar.Pegados = pegar.Pegados with [id: pegar.Pegado(padre, "Mano.R", ecs.sin_transform)]
+//   pegar.Pegados = remove(pegar.Pegados, id)                                 la suelta donde está
+// Choca, pero no empuja como algo con fisica. Si se quita aquello con lo que va, se quita también
+
+// a: con quién va. en: dónde está visto desde él, o desde su hueso
+type Pegado { a: int, hueso: string, en: ecs.Transform }
+
+arena Pegar {
+    data Pegados: [int: Pegado] = [:]       // los que se pegan jugando; mandan sobre los de la escena
+}
+
+// b, visto desde a. La escala de a no cuenta
+fn desde(a: ecs.Transform, b: ecs.Transform) ecs.Transform = {
+    let r = t.Quat(-a.rot.v, a.rot.w)
+    ecs.Transform(q.rotate(r, b.pos - a.pos), q.mul(r, b.rot), b.escala)
+}
+
+fn sobre(a: ecs.Transform, en: ecs.Transform) ecs.Transform =
+    ecs.Transform(a.pos + q.rotate(a.rot, en.pos), q.normalize(q.mul(a.rot, en.rot)), en.escala)
+
+// Los de la escena: cada uno con el id de con quién va, o -1 si ya no está
+fn de_escena(ms: [int: ecs.Valores], origenes: [int: datos.Origen]) [int: Pegado] = {
+    let nada: [int: Pegado] = [:]
+    if len(ms) == 0 { nada } else {
+        let ids: [string: int] = fold(keys(origenes), [:], (m, id) => m with [(origenes[id] else datos.Origen()).nombre: id])
+        fold(keys(ms), nada, (r, id) => {
+            let v = ms[id] else ecs.sin_valores
+            let a = ids[ecs.texto(v, "a")] else -1
+            let hueso = ecs.texto(v, "hueso")
+            let suyo = (origenes[id] else datos.Origen()).que.lugar
+            let en = if hueso == "" { desde((origenes[a] else datos.Origen("", datos.en("", ecs.sin_transform))).que.lugar, suyo) } else {
+                ecs.Transform(t.Vec3(ecs.valor(v, "x"), ecs.valor(v, "y"), ecs.valor(v, "z")),
+                    celdas.de_grados(t.Vec3(ecs.valor(v, "gx"), ecs.valor(v, "gy"), ecs.valor(v, "gz"))), suyo.escala)
+            }
+            r with [id: Pegado(a, hueso, en)]
+        })
+    }
+}
+
+private fn hondura(ps: [int: Pegado], id: int, n: int) int = match ps[id] { ok(p) => if n > 16 { n } else { hondura(ps, p.a, n + 1) }, error(_) => n }
+
+// Dónde está el hueso de alguien
+fn en_hueso(tr: ecs.Transform, v: ecs.Visible, pose: []f32, hueso: string, animaciones: [string: esqueleto.Poses]) !ecs.Transform = {
+    let p = try animaciones[v.malla]
+    let (pos, rot) = try esqueleto.lugar_en(p, pose, hueso)
+    sobre(tr, ecs.Transform(t.Vec3(pos.x * tr.escala.x, pos.y * tr.escala.y, pos.z * tr.escala.z), rot, v3.ONE))
+}
+
+process llevar
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Miembros, ecs.Visibles, ecs.Poses, instancias.Origenes, recursos.Animaciones
+    update Pegados, ecs.Transforms, instancias.Pedidos
+= {
+    let de_ella = de_escena(ecs.miembros(ecs.Miembros, "pegado"), instancias.Origenes)
+    if len(de_ella) > 0 or len(Pegados) > 0 {
+        let ps = fold(keys(Pegados), de_ella, (m, id) => m with [id: Pegados[id] else Pegado(-1, "", ecs.sin_transform)])
+        let ts = ecs.Transforms
+        let ids = keys(ps) |> filter(id => contains(ts, id))
+        // cada uno después de aquel con el que va
+        let orden = sort_by(ids, id => hondura(ps, id, 0))
+        let sin_pose: []f32 = []
+        let vs = ecs.Visibles
+        let poses = ecs.Poses
+        let as_ = recursos.Animaciones
+        ecs.Transforms = fold(orden, ts, (r, id) => {
+            let p = ps[id] else Pegado(-1, "", ecs.sin_transform)
+            match r[p.a] {
+                error(_) => r
+                ok(tr) => {
+                    let base = if p.hueso == "" { tr } else { en_hueso(tr, vs[p.a] else ecs.Visible("", "", ""), poses[p.a] else sin_pose, p.hueso, as_) else tr }
+                    r with [id: sobre(base, p.en)]
+                }
+            }
+        })
+        let solos = ids |> filter(id => not contains(ts, (ps[id] else Pegado(-1, "", ecs.sin_transform)).a))
+        if len(solos) > 0 { instancias.Pedidos = instancias.Pedidos + (solos |> map(id => instancias.Quitar(id))) }
+        let viejos = keys(Pegados) |> filter(id => not contains(ts, id))
+        if len(viejos) > 0 { Pegados = fold(viejos, Pegados, (m, id) => remove(m, id)) }
+    }
+}

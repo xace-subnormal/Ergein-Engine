@@ -1,0 +1,5 @@
+{
+  "aspecto": {"malla": "cubo", "material": "azul"},
+  "choque": {"forma": "caja", "medidas": [1, 1, 1]},
+  "sistemas": {"fisica": {"masa": 15}, "junta": {"clase": "bisagra", "desde": -100, "hasta": 100}}
+}

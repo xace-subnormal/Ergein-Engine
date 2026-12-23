@@ -32,7 +32,7 @@ fn escena(ts: [int: ecs.Transform], vs: [int: ecs.Visible], poses: [int: []f32],
 process dibujar
     on changed(Frame)
     read  Frame, Time, ecs.Transforms, ecs.Visibles, ecs.Oculta, ecs.Poses, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, recursos.Lugares, recursos.Animaciones, pintar.Capas, opciones.Puestas, particulas.Vivas
-    write Drawing, Passes
+    write Drawing, Passes, render.Trazos
     update render.Sombras, render.Con
 = {
     // mientras se carga el nivel no hay desde dónde mirar
@@ -49,6 +49,7 @@ process dibujar
     let u = len(c.pases) - 1
     Passes = if u < 0 or len(ps) == 0 { c.pases } else { c.pases with [u: c.pases[u] with { draws: c.pases[u].draws + ps }] }
     Drawing = c.lienzo with { draws: c.lienzo.draws + pintar.trazos(pintar.Capas, recursos.Ubicacion) }
+    render.Trazos = fold(c.pases, len(c.lienzo.draws) + len(ps), (n, p) => n + len(p.draws))
     render.Sombras = c.sombras
     render.Con = recursos.Ubicacion
     }

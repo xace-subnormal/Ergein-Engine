@@ -91,3 +91,25 @@ test "la textura guarda las mismas matrices" {
     }) |> count
     assert(mal == 0)
 }
+
+test "se sabe dónde está un hueso, y lo que cuelga de él" {
+    let m = try gltf.leer(bytes(replace(replace(modelo, `{"children": [2]}`, `{"name": "raiz", "children": [2]}`), `{"translation": [0, 1, 0], "children"`, `{"name": "codo", "translation": [0, 1, 0], "children"`) |> replace(`{"mesh": 1}`, `{"name": "punta", "mesh": 1, "translation": [0, 0.5, 0]}`)), sin_otros)
+    let p = try esqueleto.hornear(m.esqueleto)
+    let c = try p.clips["dobla"]
+    assert(p.padres[(try p.lugares["codo"]).hueso] == (try p.lugares["raiz"]).hueso)
+    let quieto = try esqueleto.lugar_en(p, [], "punta")
+    assert(v3.length(quieto.0 - t.Vec3(0.0, 1.5, 0.0)) < 0.001)
+    // a los 90 grados la punta queda al costado, con x reflejada
+    let fin = esqueleto.cuadro(c, 1.0)
+    let sin = esqueleto.Rama(0, 0)
+    let doblado = try esqueleto.lugar_en(p, esqueleto.empacar(fin, fin, 1.0, 0, sin, 0.0), "punta")
+    assert(v3.length(doblado.0 - t.Vec3(0.5, 1.0, 0.0)) < 0.001)
+    assert(v3.length(q.rotate(doblado.1, v3.J) - v3.I) < 0.001)
+    // el cuerpo quieto, y la animación solo en la rama del codo
+    let rama = try p.ramas["codo"]
+    let capa = try esqueleto.lugar_en(p, esqueleto.empacar(0, 0, 1.0, fin, rama, 1.0), "punta")
+    assert(v3.length(capa.0 - t.Vec3(0.5, 1.0, 0.0)) < 0.001)
+    // y en una rama que no la incluye no cambia nada
+    let otra = try esqueleto.lugar_en(p, esqueleto.empacar(0, 0, 1.0, fin, esqueleto.Rama(0, 1), 1.0), "punta")
+    assert(v3.length(otra.0 - quieto.0) < 0.001)
+}

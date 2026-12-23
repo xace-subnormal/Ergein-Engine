@@ -1,0 +1,31 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../datos/datos.duna"
+use "ecs.duna"
+use "pegar.duna"
+
+fn cerca(a: t.Vec3[float], b: t.Vec3[float]) bool = v3.length(a - b) < 0.0001
+
+test "lo pegado conserva su lugar al moverse y girar el otro" {
+    let carro = ecs.Transform(t.Vec3(2.0, 0.0, 1.0), q.axis_angle(v3.J, 0.7), v3.ONE * 3.0)
+    let farol = ecs.Transform(t.Vec3(2.0, 1.0, 3.0), q.axis_angle(v3.I, 0.2), v3.ONE * 0.5)
+    let en = pegar.desde(carro, farol)
+    let igual = pegar.sobre(carro, en)
+    assert(cerca(igual.pos, farol.pos) and cerca(q.rotate(igual.rot, v3.K), q.rotate(farol.rot, v3.K)) and igual.escala == farol.escala)
+    // media vuelta del carro: el farol queda del otro lado
+    let r = pegar.sobre(ecs.Transform(v3.ZERO, q.mul(q.axis_angle(v3.J, PI), carro.rot), v3.ONE), en)
+    assert(cerca(r.pos, t.Vec3(0.0, 1.0, -2.0)))
+}
+
+fn o(n: string) datos.Origen = datos.Origen(n, datos.en("x", ecs.en(v3.I * float(len(n)))))
+
+test "en la escena, con quién va sale de su nombre" {
+    let ms = [2: ecs.Valores([:], ["a": "carro", "hueso": ""]), 3: ecs.Valores(["y": 0.5], ["a": "carro", "hueso": "mano"]), 4: ecs.Valores([:], ["a": "nadie", "hueso": ""])]
+    let ps = pegar.de_escena(ms, [1: o("carro"), 2: o("ab"), 3: o("abc"), 4: o("abcd")])
+    let a = try ps[2]
+    let b = try ps[3]
+    let c = try ps[4]
+    assert(a.a == 1 and cerca(a.en.pos, v3.I * -3.0))
+    assert(b.a == 1 and b.hueso == "mano" and cerca(b.en.pos, v3.J * 0.5) and c.a == -1)
+}

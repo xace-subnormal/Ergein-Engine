@@ -1,0 +1,72 @@
+use "../ecs/ecs.duna"
+use "opciones.duna"
+use json
+use path
+
+// Los textos en otros idiomas. El juego se escribe en uno, y cada otro es un archivo de datos/idiomas/
+// que dice, para cada texto, cómo se lee ahí. en.json:
+//   {
+//     "idioma": "English",
+//     "Seguir": "Resume",
+//     "Tienes {monedas} monedas": "You have {monedas} coins"
+//   }
+// Vale para los menús, los diálogos, lo que se lee al mirar algo y los avisos. Un texto que falta queda
+// como está. Con algún archivo, en Opciones aparece el idioma; al empezar se usa el del sistema si está.
+// En un sistema propio:
+//   read idioma.Actual
+//   idioma.en(idioma.Actual, "Vida")
+
+const carpeta: string = "datos/idiomas"
+
+arena Idioma {
+    data Original: string = "Español"                       // el del juego, como se lee en el menú
+    data Todos: [string: [string: string]] = [:]
+    data Actual: [string: string] = [:]                     // los textos del que se eligió
+}
+
+fn en(textos: [string: string], s: string) string = textos[s] else s
+
+fn leer(texto: string) ![string: string] = {
+    let j = try json.parse(texto)
+    let ks = json.keys(j)
+    let xs = ks |> map(k => match json.get_str(j, k) { ok(x) => x, error(_) => error("{k} tiene que ser un texto") })
+    let nada: [string: string] = [:]
+    fold(range(len(ks)), nada, (m, i) => m with [ks[i]: xs[i]])
+}
+
+// clave: el nombre de su archivo, sin .json; "" es el original
+fn nombre(todos: [string: [string: string]], original: string, clave: string) string = match todos[clave] {
+    ok(ts) => ts["idioma"] else clave
+    error(_) => original
+}
+
+// El elegido en las opciones; si no se eligió ninguno, el del sistema: "es_AR.UTF-8" es "es"
+fn cual(todos: [string: [string: string]], v: ecs.Valores, sistema: string) string =
+    v.textos["idioma"] else (if len(sistema) >= 2 and contains(todos, sistema[:2]) { sistema[:2] } else { "" })
+
+process vigilar
+    on     start, tick(1s)
+    update Todos
+= {
+    let fs = (list_dir(program_path(carpeta)) else []) |> filter(f => ends_with(f, ".json"))
+    let nada: [string: [string: string]] = [:]
+    let todos = fold(fs, nada, (m, f) => {
+        let k = path.stem(f)
+        match leer(read_file(program_path(path.join(carpeta, f))) else "") {
+            ok(ts) => m with [k: ts]
+            // a medio escribir sigue el de antes
+            error(_) => match Todos[k] { ok(ts) => m with [k: ts], error(_) => m }
+        }
+    })
+    if todos != Todos { Todos = todos }
+}
+
+process elegir
+    on     changed(opciones.Puestas), changed(Todos)
+    read   opciones.Puestas, Todos, Env
+    update Actual
+= {
+    let sin: [string: string] = [:]
+    let ts = Todos[cual(Todos, opciones.Puestas, Env["LANG"] else "")] else sin
+    if ts != Actual { Actual = ts }
+}

@@ -27,7 +27,8 @@ ignora**: conviene guardarlos en otro.
 | `datos/referencias/` | las escenas |
 | `datos/objetos/`, `juego/bases.duna` | los objetos, en archivos o en código |
 | `datos/dialogos/` | las conversaciones |
-| `datos/materiales.duna` | colores y texturas |
+| `datos/materiales.duna`, `datos/materiales.json` | colores y texturas; el segundo se cambia mientras se juega |
+| `datos/idiomas/` | los textos en otros idiomas (`motor/datos/idioma.duna`) |
 | `juego/sistemas.duna` | el comportamiento propio; ahí hay un ejemplo |
 | `juego/menus.duna` | los menús propios |
 | `modelos/`, `texturas/`, `sonidos/`, `musica/` | glTF, PNG y JPEG, wav y qoa: se usan por su nombre, sin extensión |
@@ -42,8 +43,15 @@ Los sistemas que trae el motor, con todos sus valores, están en `motor/datos/ob
 | Correr, saltar, usar | Shift, Espacio, E | LT, A, X |
 | Menú | Esc | Start |
 | Guardar y cargar rápido | F5, F9 | |
+| Cuadros por segundo | F3 | |
 
-Todo menos el menú y F5/F9 se cambia en Opciones > Controles; la pantalla completa está en Opciones > Imagen. Para sumar acciones: `motor/datos/controles.duna`.
+Todo menos el menú, F3, F5 y F9 se cambia en Opciones > Controles; la pantalla completa está en Opciones > Imagen. Para sumar acciones: `motor/datos/controles.duna`.
+
+## Editar
+
+`dunac run visor.duna -- taller` abre una escena para moverle las cosas con el ratón; la lista de teclas está al
+principio de `visor.duna`. Con `i` se cambian los valores de los sistemas, la luz y los materiales. La escena
+`taller` (`dunac run demo.duna -- taller`) muestra bisagras, una cadena, un motor y algo pegado a otra cosa.
 
 ## Distribuir
 

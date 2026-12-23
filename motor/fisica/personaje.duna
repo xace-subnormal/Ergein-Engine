@@ -72,7 +72,7 @@ fn ajustes(v: ecs.Valores) Ajustes = Ajustes(ecs.valor(v, "velocidad"), ecs.valo
 
 type Paso { tr: ecs.Transform, cuerpo: fisica.Cuerpo, estado: Estado }
 
-private fn ancho(f: fisica.Forma) float = match f { Esfera(r) => r, Caja(m) => min(m.x, m.z), Capsula(r, _) => r }
+private fn ancho(f: fisica.Forma) float = match f { Esfera(r) => r, Caja(m) => min(m.x, m.z), Capsula(r, _) => r, else => 0.3 }
 
 // Cuánto se puede bajar hasta pisar algo, si está a menos de escalon; si no, 0
 private fn bajar(forma: fisica.Forma, rot: t.Quat[float], p: t.Vec3[float], vs: []Vecina, a: Ajustes) float = {
@@ -120,7 +120,7 @@ fn mover(is: []paso.Item, yo: paso.Item, tr: ecs.Transform, a: Ajustes, quiere: 
     let rot = q.mul(yo.tr.rot, solidas[0].giro)
     let p = yo.tr.pos + q.rotate(yo.tr.rot, solidas[0].centro)
     let vel = yo.cuerpo.vel
-    let alcance = match forma { Esfera(r) => r, Caja(m) => v3.length(m), Capsula(r, medio) => r + medio }
+    let alcance = match forma { Esfera(r) => r, Caja(m) => v3.length(m), Capsula(r, medio) => r + medio, else => 1.0 }
     let vs = vecinas(is, yo.id, p, alcance + a.escalon + 0.5)
     let quiero = plano(quiere.hacia) * a.velocidad
     let rapidez = v3.length(quiero)

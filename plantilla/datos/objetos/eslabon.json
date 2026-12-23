@@ -1,0 +1,5 @@
+{
+  "aspecto": {"malla": "cubo", "material": "dorado"},
+  "choque": {"forma": "caja", "medidas": [1, 1, 1]},
+  "sistemas": {"fisica": {"masa": 1}, "junta": {}}
+}

@@ -1,6 +1,7 @@
 use "../datos/partida.duna"
 use "../datos/opciones.duna"
 use "../datos/controles.duna"
+use "../datos/idioma.duna"
 use "../graphics/calidad.duna"
 use "../datos/escenas.duna"
 use "../ecs/ecs.duna"
@@ -44,6 +45,8 @@ type Opcion {
     Interruptor(texto: string, clave: string)
     // una de varias; en opciones.duna queda cuál, desde 0
     Lista(texto: string, clave: string, nombres: []string)
+    // una de varias, que queda por su valor en los textos de opciones.duna. sin: cuál es si no se eligió
+    Elige(texto: string, clave: string, valores: []string, nombres: []string, sin: string)
     // con qué se hace una acción de controles.duna. dice: lo que se lee
     Tecla(texto: string, accion: string, dice: string)
     // solo se lee
@@ -118,6 +121,11 @@ fn cambiar(v: ecs.Valores, o: Opcion, hacia: float) ecs.Valores = match o {
         let n = len(nombres)
         ecs.encima(v, ecs.numeros([clave: float((int(opciones.valor(v, clave)) + int(hacia) + n) % n)]))
     }
+    Elige(_, clave, valores, _, sin) => {
+        let n = len(valores)
+        let k = max(lists.index_of(valores, v.textos[clave] else sin), 0)
+        if n == 0 { v } else { ecs.encima(v, ecs.Valores([:], [clave: valores[(k + int(hacia) + n) % n]])) }
+    }
     else => v
 }
 
@@ -129,6 +137,7 @@ fn activar(p: Pulso, o: Opcion) Pulso = match o {
     Boton(_, hace) => p with { hace: hace }
     Interruptor(_, _) => p with { v: cambiar(p.v, o, 1.0) }
     Lista(_, _, _) => p with { v: cambiar(p.v, o, 1.0) }
+    Elige(_, _, _, _, _) => p with { v: cambiar(p.v, o, 1.0) }
     Tecla(_, accion, _) => p with { espera: accion }
     else => p
 }
@@ -172,6 +181,30 @@ fn de_teclas(todas: []controles.Accion, v: ecs.Valores, espera: string, teclado:
     con("Teclas y botones", filas + [Boton("Como venían", Restablecer), Boton("Volver", Volver)])
 }
 
+// El mismo menú en otro idioma; ver idioma.duna. Los nombres de los idiomas no se traducen
+fn traducido(m: Menu, textos: [string: string]) Menu = if len(textos) == 0 { m } else {
+    let os: []Opcion = m.opciones |> map(o => match o {
+        Boton(s, hace) => Boton(idioma.en(textos, s), hace)
+        Deslizador(s, clave, desde, hasta, paso) => Deslizador(idioma.en(textos, s), clave, desde, hasta, paso)
+        Interruptor(s, clave) => Interruptor(idioma.en(textos, s), clave)
+        Lista(s, clave, nombres) => Lista(idioma.en(textos, s), clave, nombres |> map(n => idioma.en(textos, n)))
+        Elige(s, clave, valores, nombres, sin) => Elige(idioma.en(textos, s), clave, valores, nombres, sin)
+        Tecla(s, accion, dice) => Tecla(idioma.en(textos, s), accion, join(split(dice, " / ") |> map(k => idioma.en(textos, k)), " / "))
+        Aviso(s) => Aviso(idioma.en(textos, s))
+    })
+    m with { titulo: idioma.en(textos, m.titulo), opciones: os }
+}
+
+// El menú de opciones con el idioma, antes de Volver, si hay de qué elegir
+fn con_idiomas(m: Menu, todos: [string: [string: string]], original: string, sin: string) Menu = {
+    let otras = m.opciones |> filter(o => match o { Elige(_, clave, _, _, _) => clave != "idioma", else => true })
+    if len(todos) == 0 or len(otras) == 0 { m with { opciones: otras } } else {
+        let vs = [""] + keys(todos)
+        let suya = [Elige("Idioma", "idioma", vs, vs |> map(k => idioma.nombre(todos, original, k)), sin)]
+        m with { opciones: otras[:len(otras) - 1] + suya + otras[len(otras) - 1:] }
+    }
+}
+
 // ------------------------------------------------ dónde va cada cosa
 
 private const ancho: float = 460.0
@@ -200,7 +233,7 @@ fn arrastrar(v: ecs.Valores, o: Opcion, x: float) ecs.Valores = match o {
     else => v
 }
 
-fn piezas(m: Menu, elegida: int, v: ecs.Valores, l: pintar.Letra, c: Estilo) []pintar.Pieza = {
+fn piezas(m: Menu, elegida: int, v: ecs.Valores, l: pintar.Letra, c: Estilo, textos: [string: string]) []pintar.Pieza = {
     let alto_texto = 18.0
     let fondo = [pintar.panel(0.0, 0.0, pintar.ancho, pintar.alto, c.fondo, 0.0)]
     let titulo = pintar.centrado(l, m.titulo, pintar.ancho / 2.0, y_de(m, 0) - 66.0, 34.0, c.titulo, 0.0)
@@ -214,9 +247,14 @@ fn piezas(m: Menu, elegida: int, v: ecs.Valores, l: pintar.Letra, c: Estilo) []p
             Aviso(s) => pintar.centrado(l, s, pintar.ancho / 2.0, ty, alto_texto * 0.9, c.apagado, 0.0)
             Boton(s, _) => caja + pintar.centrado(l, s, pintar.ancho / 2.0, ty, alto_texto, tinta, 0.0)
             Interruptor(s, clave) => caja + pintar.texto(l, s, x0() + 18.0, ty, alto_texto, tinta)
-                + pintar.texto(l, if opciones.valor(v, clave) != 0.0 { "Sí" } else { "No" }, x0() + ancho - 46.0, ty, alto_texto, tinta)
+                + pintar.texto(l, idioma.en(textos, if opciones.valor(v, clave) != 0.0 { "Sí" } else { "No" }), x0() + ancho - 46.0, ty, alto_texto, tinta)
             Lista(s, clave, nombres) => {
                 let dice = "< " + nombres[min(max(int(opciones.valor(v, clave)), 0), len(nombres) - 1)] + " >"
+                caja + pintar.texto(l, s, x0() + 18.0, ty, alto_texto, tinta)
+                    + pintar.texto(l, dice, x0() + ancho - 18.0 - pintar.medir(l, dice, alto_texto), ty, alto_texto, tinta)
+            }
+            Elige(s, clave, valores, nombres, sin) => {
+                let dice = "< " + nombres[max(lists.index_of(valores, v.textos[clave] else sin), 0)] + " >"
                 caja + pintar.texto(l, s, x0() + 18.0, ty, alto_texto, tinta)
                     + pintar.texto(l, dice, x0() + ancho - 18.0 - pintar.medir(l, dice, alto_texto), ty, alto_texto, tinta)
             }
@@ -239,19 +277,21 @@ fn piezas(m: Menu, elegida: int, v: ecs.Valores, l: pintar.Letra, c: Estilo) []p
 
 type Casilla { nombre: string, dice: string }       // dice: "" si no hay ninguna
 
-private fn titulo_de(nombre: string) string = if nombre == "rapida" { "Rápida" } else { "Partida " + nombre }
+// "Partida 1: Cueva"; el nombre de la escena también se puede traducir
+private fn titulo_de(c: Casilla, textos: [string: string]) string =
+    (if c.nombre == "rapida" { idioma.en(textos, "Rápida") } else { idioma.en(textos, "Partida") + " " + c.nombre }) + ": " + idioma.en(textos, if c.dice == "" { "vacía" } else { c.dice })
 
-fn de_guardar(cs: []Casilla) [string: Menu] = {
+fn de_guardar(cs: []Casilla, textos: [string: string]) [string: Menu] = {
     let suyas = cs |> filter(c => c.nombre != "rapida")
-    let lista: []Opcion = suyas |> map(c => if c.dice == "" { Boton(titulo_de(c.nombre) + ": vacía", Guardar(c.nombre)) }
-        else { Boton(titulo_de(c.nombre) + ": " + c.dice, Abrir("reemplazar " + c.nombre)) })
+    let lista: []Opcion = suyas |> map(c => if c.dice == "" { Boton(titulo_de(c, textos), Guardar(c.nombre)) }
+        else { Boton(titulo_de(c, textos), Abrir("reemplazar " + c.nombre)) })
     let todos: [string: Menu] = ["guardar": con("Guardar partida", lista + [Boton("Volver", Volver)])]
-    fold(suyas |> filter(c => c.dice != ""), todos, (m, c) => m with ["reemplazar " + c.nombre: con("¿Reemplazar la partida {c.nombre}?",
+    fold(suyas |> filter(c => c.dice != ""), todos, (m, c) => m with ["reemplazar " + c.nombre: con(replace(idioma.en(textos, "¿Reemplazar la partida {{n}}?"), "{{n}}", c.nombre),
         [Boton("Volver", Volver), Boton("Reemplazar", Guardar(c.nombre))])])
 }
 
-fn de_cargar(cs: []Casilla) Menu = {
-    let lista: []Opcion = cs |> filter(c => c.dice != "") |> map(c => Boton(titulo_de(c.nombre) + ": " + c.dice, Cargar(c.nombre)))
+fn de_cargar(cs: []Casilla, textos: [string: string]) Menu = {
+    let lista: []Opcion = cs |> filter(c => c.dice != "") |> map(c => Boton(titulo_de(c, textos), Cargar(c.nombre)))
     con("Cargar partida", (if len(lista) == 0 { [Aviso("No hay partidas guardadas")] } else { lista }) + [Boton("Volver", Volver)])
 }
 
@@ -329,6 +369,20 @@ unsafe process armar_teclas
     }
 }
 
+unsafe process armar_idiomas
+    on     changed(Abiertos), changed(idioma.Todos)
+    read   Abiertos, idioma.Todos, idioma.Original, Env
+    update Todos
+= {
+    match Todos["opciones"] {
+        ok(m) => {
+            let n = con_idiomas(m, idioma.Todos, idioma.Original, idioma.cual(idioma.Todos, ecs.sin_valores, Env["LANG"] else ""))
+            if n != m { Todos = Todos with ["opciones": n] }
+        }
+        error(_) => {}
+    }
+}
+
 process apuntar
     on     changed(Frame)
     read   Frame, Mouse, Todos, Abiertos
@@ -363,7 +417,7 @@ private const con_opciones: []string = ["opciones", "controles", "imagen", "tecl
 // unsafe para cortar el ciclo: cambia los menús que los otros dos leen
 unsafe process hacer
     on     each(Hecho)
-    read   Hecho, controles.Todas
+    read   Hecho, controles.Todas, idioma.Actual
     update Abiertos, Todos, opciones.Cambios, opciones.Puestas
     write  Elegida, partida.Pedido
 = {
@@ -379,7 +433,7 @@ unsafe process hacer
                     let texto = match partida.ruta(n) { ok(r) => read_file(r) else "", error(_) => "" }
                     Casilla(n, if texto == "" { "" } else { match partida.leer(texto) { ok(g) => escenas.titulo(g.escena), error(_) => "dañada" } })
                 })
-                Todos = if nombre == "guardar" { fold(keys(de_guardar(cs)), Todos, (ms, k) => ms with [k: de_guardar(cs)[k] else ninguno]) } else { Todos with ["cargar": de_cargar(cs)] }
+                Todos = if nombre == "guardar" { fold(keys(de_guardar(cs, idioma.Actual)), Todos, (ms, k) => ms with [k: de_guardar(cs, idioma.Actual)[k] else ninguno]) } else { Todos with ["cargar": de_cargar(cs, idioma.Actual)] }
             }
             if contains(Todos, nombre) { Abiertos = Abiertos + [nombre] } else { print("no existe el menú {nombre}") }
         }
@@ -431,11 +485,11 @@ process detener
 }
 
 process mostrar
-    on     changed(Abiertos), changed(Elegida), changed(Todos), changed(opciones.Puestas), changed(pintar.Letras), changed(Colores)
-    read   Abiertos, Elegida, Todos, opciones.Puestas, pintar.Letras, Colores
+    on     changed(Abiertos), changed(Elegida), changed(Todos), changed(opciones.Puestas), changed(pintar.Letras), changed(Colores), changed(idioma.Actual)
+    read   Abiertos, Elegida, Todos, opciones.Puestas, pintar.Letras, Colores, idioma.Actual
     update pintar.Capas
 = {
     pintar.Capas = if len(Abiertos) == 0 { remove(pintar.Capas, "motor/menu") } else {
-        pintar.Capas with ["motor/menu": piezas(actual(Todos, Abiertos), Elegida, opciones.Puestas, pintar.letra(pintar.Letras), Colores)]
+        pintar.Capas with ["motor/menu": piezas(traducido(actual(Todos, Abiertos), idioma.Actual), Elegida, opciones.Puestas, pintar.letra(pintar.Letras), Colores, idioma.Actual)]
     }
 }

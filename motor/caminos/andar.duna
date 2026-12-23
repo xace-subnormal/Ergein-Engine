@@ -173,7 +173,7 @@ process vigilar
         let zs = ecs.miembros(ecs.Miembros, "zona")
         let as_: []zonas.Area = keys(zs) |> filter(id => contains(ecs.Transforms, id)) |> map(id => {
             let tr = ecs.Transforms[id] else ecs.sin_transform
-            zonas.Area((instancias.Origenes[id] else datos.Origen()).nombre, zonas.Bloque(tr.pos, q.to_m3(tr.rot), tr.escala / 2.0), ecs.valor(zs[id] else ecs.sin_valores, "costo"))
+            zonas.Area((instancias.Origenes[id] else datos.Origen()).nombre, zonas.Bloque(tr.pos, q.to_m3(tr.rot), tr.escala / 2.0, []), ecs.valor(zs[id] else ecs.sin_valores, "costo"))
         })
         if bs != Fijos { Fijos = bs }
         if as_ != Areas { Areas = as_ }

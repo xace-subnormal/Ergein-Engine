@@ -12,6 +12,14 @@ use "ecs.duna"
 // papel, y mientras esté ahí manda:
 //   animar.Acciones = animar.Acciones with [id: animar.Accion("ataca", true)]
 // Al cambiar, una se funde con la otra
+//
+// Un papel puede mover solo una parte del cuerpo: con "capas": {"ataca": "Spine"} en el aspecto, atacar
+// mueve lo que cuelga de ese hueso, y las piernas siguen caminando. Y puede avisar cuando llega a un
+// momento: con "eventos": {"ataca": {"golpe": 0.4}}, a los 0.4 segundos de atacar
+//   process golpear
+//       on     changed(animar.Sucesos)
+//       read   animar.Sucesos
+//   = { ... animar.Sucesos |> filter(s => s.nombre == "golpe") ... s.id ... }
 
 // una_vez: al terminar se saca sola; si no, se repite hasta que alguien la saque
 type Accion { papel: string, una_vez: bool }
@@ -19,7 +27,14 @@ type Accion { papel: string, una_vez: bool }
 // Dónde va cada uno. antes: el papel anterior, que se va perdiendo mientras mezcla va de 0 a 1
 type Marcha { papel: string, x: float, antes: string, x_antes: float, mezcla: float }
 
+// Lo de una parte del cuerpo; peso: cuánto se ve, de 0 a 1
+type Capa { papel: string, x: float, peso: float }
+
+type Suceso { id: int, papel: string, nombre: string }
+
 arena Animar {
+    data Capas: [int: Capa] = [:]
+    data Sucesos: []Suceso = []         // los de este cuadro
     data Acciones: [int: Accion] = [:]
     data Marchas: [int: Marcha] = [:]
 }
@@ -47,24 +62,45 @@ fn avanzar(m: Marcha, papel: string, dura: float, dura_antes: float, repite: boo
 fn clip(e: esqueleto.Poses, hay: ecs.Papeles, papel: string) esqueleto.Clip =
     e.clips[hay.de[papel] else (hay.de["quieto"] else "")] else esqueleto.Clip(0, 1, 0.0)
 
-fn pose(e: esqueleto.Poses, hay: ecs.Papeles, m: Marcha) []f32 = [
-    f32(float(esqueleto.cuadro(clip(e, hay, m.papel), m.x))),
-    f32(float(esqueleto.cuadro(clip(e, hay, m.antes), m.x_antes))), f32(m.mezcla), f32(0.0)]
+fn pose(e: esqueleto.Poses, hay: ecs.Papeles, m: Marcha, c: Capa) []f32 = esqueleto.empacar(
+    esqueleto.cuadro(clip(e, hay, m.papel), m.x), esqueleto.cuadro(clip(e, hay, m.antes), m.x_antes), m.mezcla,
+    esqueleto.cuadro(clip(e, hay, c.papel), c.x), e.ramas[hay.capas[c.papel] else ""] else esqueleto.Rama(0, 0), c.peso)
+
+const sin_capa: Capa = Capa("", 0.0, 0.0)
+
+// papel "": se va perdiendo
+fn avanzar_capa(c: Capa, papel: string, dura: float, repite: bool, dt: float) Capa =
+    if papel == "" { c with { peso: max(c.peso - dt / fundido, 0.0) } } else {
+        let n = if c.papel == papel and c.peso > 0.0 { c } else { Capa(papel, 0.0, 0.0) }
+        let x = n.x + dt
+        Capa(papel, if dura <= 0.0 { 0.0 } else if repite { x - floor(x / dura) * dura } else { min(x, dura) }, min(n.peso + dt / fundido, 1.0))
+    }
+
+// Lo que pasó en un papel al ir de un momento a otro; si hasta es menor, dio la vuelta
+fn pasaron(hay: ecs.Papeles, papel: string, desde: float, hasta: float, dura: float) []string = {
+    let nada: [string: float] = [:]
+    let suyos = hay.sucesos[papel] else nada
+    keys(suyos) |> filter(k => {
+        let t = suyos[k] else 0.0
+        if hasta < desde { t >= desde or t < hasta } else { t >= desde and (t < hasta or (t == hasta and hasta >= dura and desde < hasta)) }
+    })
+}
 
 fn desfase(id: int) float = float(id) * 0.618034 - floor(float(id) * 0.618034)
 
 // Uno que se anima, con las animaciones de su modelo
-private type Uno { id: int, m: Marcha, pose: []f32, termino: bool }
+private type Uno { id: int, m: Marcha, c: Capa, pose: []f32, termino: bool, sucesos: []Suceso }
 
 process mover
     on     changed(ecs.Cuadro)
     read   ecs.Cuadro, ecs.Animados, ecs.Visibles, ecs.Miembros, personaje.Estados, fisica.Cuerpos, recursos.Animaciones
-    update Acciones, Marchas
+    update Acciones, Marchas, Capas, Sucesos
     write  ecs.Poses
 = {
     if len(ecs.Animados) > 0 or len(Marchas) > 0 {
         let caminan = ecs.miembros(ecs.Miembros, "personaje")
         let antes = Marchas
+        let capas = Capas
         let acciones = Acciones
         let dt = ecs.Cuadro.dt
         let ninguna = Accion("", false)
@@ -82,17 +118,29 @@ process mover
                 let a = acciones[id] else ninguna
                 let v = (cs[id] else fisica.cuerpo(0.0)).vel
                 let relativa = v3.length(t.Vec3(v.x, 0.0, v.z)) / max(ecs.valor(caminan[id] else ecs.sin_valores, "velocidad"), 0.01)
-                let papel = if a.papel != "" { a.papel } else if contains(caminan, id) { papel_de(es[id] else personaje.inicial, relativa, hay) } else { "quieto" }
+                let en_capa = a.papel != "" and contains(e.ramas, hay.capas[a.papel] else "")
+                let papel = if a.papel != "" and not en_capa { a.papel } else if contains(caminan, id) { papel_de(es[id] else personaje.inicial, relativa, hay) } else { "quieto" }
                 let ritmo = if papel == "camina" { min(max(relativa, 0.4), 1.6) } else { 1.0 }
                 let dura = clip(e, hay, papel).dura
                 // cada uno empieza en otro punto: si no, una multitud se mueve toda igual
                 let m = antes[id] else Marcha(papel, desfase(id) * dura, papel, 0.0, 1.0)
                 let n = avanzar(m, papel, dura, clip(e, hay, m.papel).dura, not sin_vuelta(papel, a), ritmo, dt)
-                acc + [Uno(id, n, pose(e, hay, n), a.una_vez and n.x >= dura)]
+                let c0 = capas[id] else sin_capa
+                let dura_capa = clip(e, hay, a.papel).dura
+                let c = avanzar_capa(c0, if en_capa { a.papel } else { "" }, dura_capa, not a.una_vez, dt)
+                let hechos = pasaron(hay, papel, if papel == m.papel { m.x } else { 0.0 }, n.x, dura)
+                    + (if en_capa { pasaron(hay, a.papel, if c0.papel == a.papel and c0.peso > 0.0 { c0.x } else { 0.0 }, c.x, dura_capa) } else { [] })
+                acc + [Uno(id, n, c, pose(e, hay, n, c), a.una_vez and (if en_capa { c.x >= dura_capa } else { n.x >= dura }),
+                    hechos |> map(h => Suceso(id, if en_capa and contains(hay.sucesos[a.papel] else [:], h) { a.papel } else { papel }, h)))]
             }
         })
         let sin: [int: Marcha] = [:]
         Marchas = fold(unos, sin, (d, u) => d with [u.id: u.m])
+        let ninguna_capa: [int: Capa] = [:]
+        Capas = fold(unos |> filter(u => u.c.peso > 0.0), ninguna_capa, (d, u) => d with [u.id: u.c])
+        let nada: []Suceso = []
+        let sucesos = if dt > 0.0 { fold(unos, nada, (r, u) => r + u.sucesos) } else { nada }
+        if len(sucesos) > 0 or len(Sucesos) > 0 { Sucesos = sucesos }
         let quietas: [int: []f32] = [:]
         ecs.Poses = fold(unos, quietas, (d, u) => d with [u.id: u.pose])
         // las de una vez que ya terminaron

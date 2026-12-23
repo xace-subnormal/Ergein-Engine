@@ -91,3 +91,13 @@ fn to_f32(m: t.Mat4[float]) []f32 = [
     m.c1.x, m.c1.y, m.c1.z, m.c1.w,
     m.c2.x, m.c2.y, m.c2.z, m.c2.w,
     m.c3.x, m.c3.y, m.c3.z, m.c3.w] |> map(x => f32(x))
+
+// La inversa de una que gira, escala y mueve (la última fila es 0, 0, 0, 1). Se achica antes de
+// invertirla: así vale también para modelos hechos en centímetros
+fn inversa(m: t.Mat4[float]) t.Mat4[float] = {
+    let r = to_m3(m)
+    let k = max(max(v3.length(r.c0), v3.length(r.c1)), max(v3.length(r.c2), 1.0e-12))
+    let i0 = m3.inverse(t.Mat3(r.c0 / k, r.c1 / k, r.c2 / k)) else m3.I
+    let i = t.Mat3(i0.c0 / k, i0.c1 / k, i0.c2 / k)
+    from_m3(i, -m3.apply(i, t.Vec3(m.c3.x, m.c3.y, m.c3.z)))
+}

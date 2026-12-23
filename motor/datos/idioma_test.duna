@@ -1,0 +1,15 @@
+use "../ecs/ecs.duna"
+use "idioma.duna"
+
+test "un texto sin traducir queda como está" {
+    let ts = try idioma.leer(`{"idioma": "English", "Seguir": "Resume"}`)
+    assert(idioma.en(ts, "Seguir") == "Resume" and idioma.en(ts, "Salir") == "Salir")
+    let todos = ["en": ts]
+    assert(idioma.nombre(todos, "Español", "en") == "English" and idioma.nombre(todos, "Español", "") == "Español")
+}
+
+test "manda lo elegido, y si no el idioma del sistema" {
+    let todos = ["en": ["idioma": "English"]]
+    assert(idioma.cual(todos, ecs.sin_valores, "en_US.UTF-8") == "en" and idioma.cual(todos, ecs.sin_valores, "es_ES") == "" and idioma.cual(todos, ecs.sin_valores, "") == "")
+    assert(idioma.cual(todos, ecs.Valores([:], ["idioma": ""]), "en_US") == "")
+}

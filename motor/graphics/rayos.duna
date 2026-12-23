@@ -79,19 +79,22 @@ private fn hay_algo(c: Corte, u: float, v: float) bool = {
     float(255 - band(shr(int(c.px[i]), 24), 255)) / 255.0 >= c.limite
 }
 
-private fn da(a: Arbol, x: Triangulo, r: Rayo) bool = {
+private fn da(a: Arbol, x: Triangulo, r: Rayo) bool = a_cuanto(a, x, r) >= 0.0
+
+// A qué distancia le da, o -1
+private fn a_cuanto(a: Arbol, x: Triangulo, r: Rayo) float = {
     let h = v3.cross(r.d, x.v)
     let det = v3.dot(x.u, h)
-    if abs(det) < 1.0e-14 { false } else {
+    if abs(det) < 1.0e-14 { -1.0 } else {
         let s = r.o - x.a
         let p = v3.dot(s, h) / det
         let k = v3.cross(s, x.u)
         let q = v3.dot(r.d, k) / det
         let lejos = v3.dot(x.v, k) / det
-        if p < 0.0 or q < 0.0 or p + q > 1.0 or lejos < 0.0001 or lejos > r.tope { false }
-        else if x.corte < 0 { true } else {
+        if p < 0.0 or q < 0.0 or p + q > 1.0 or lejos < 0.0001 or lejos > r.tope { -1.0 }
+        else if x.corte < 0 { lejos } else {
             let w = 1.0 - p - q
-            hay_algo(a.cortes[x.corte], x.ca.x * w + x.cb.x * p + x.cc.x * q, x.ca.y * w + x.cb.y * p + x.cc.y * q)
+            if hay_algo(a.cortes[x.corte], x.ca.x * w + x.cb.x * p + x.cc.x * q, x.ca.y * w + x.cb.y * p + x.cc.y * q) { lejos } else { -1.0 }
         }
     }
 }
@@ -107,3 +110,45 @@ private fn toca(a: Arbol, i: int, r: Rayo) bool = {
 }
 
 fn tapado(a: Arbol, r: Rayo) bool = if len(a.nodos) == 0 { false } else { toca(a, 0, r) }
+
+// ------------------------------------------------ el primero que toca
+
+// tri: cuál de los triángulos del árbol, o -1
+type Golpe { lejos: float, tri: int }
+
+private fn primero(a: Arbol, i: int, r: Rayo, g: Golpe) Golpe = {
+    let n = a.nodos[i]
+    let corto = r with { tope: g.lejos }
+    if not cruza(n, corto) { g }
+    else if n.n > 0 {
+        fold(range(n.n), g, (m, k) => {
+            let d = a_cuanto(a, a.tris[n.desde + k], r with { tope: m.lejos })
+            if d >= 0.0 { Golpe(d, n.desde + k) } else { m }
+        })
+    } else { primero(a, i + n.salto, r, primero(a, i + 1, r, g)) }
+}
+
+fn cercano(a: Arbol, r: Rayo) Golpe = if len(a.nodos) == 0 { Golpe(r.tope, -1) } else { primero(a, 0, r, Golpe(r.tope, -1)) }
+
+// Los triángulos que están cerca de esa caja
+fn en_caja(a: Arbol, lo: t.Vec3[float], hi: t.Vec3[float]) []int = {
+    let nada: []int = []
+    if len(a.nodos) == 0 { nada } else { juntar(a, 0, lo, hi, nada) }
+}
+
+private fn se_pisan(alo: t.Vec3[float], ahi: t.Vec3[float], lo: t.Vec3[float], hi: t.Vec3[float]) bool =
+    alo.x <= hi.x and lo.x <= ahi.x and alo.y <= hi.y and lo.y <= ahi.y and alo.z <= hi.z and lo.z <= ahi.z
+
+private fn juntar(a: Arbol, i: int, lo: t.Vec3[float], hi: t.Vec3[float], van: []int) []int = {
+    let n = a.nodos[i]
+    if not se_pisan(n.lo, n.hi, lo, hi) { van }
+    else if n.n > 0 {
+        fold(range(n.n), van, (r, k) => {
+            let b = bulto(a.tris[n.desde + k])
+            if se_pisan(b.lo, b.hi, lo, hi) { r + [n.desde + k] } else { r }
+        })
+    } else { juntar(a, i + n.salto, lo, hi, juntar(a, i + 1, lo, hi, van)) }
+}
+
+// Entre qué esquinas está todo
+fn limites(a: Arbol) (t.Vec3[float], t.Vec3[float]) = if len(a.nodos) == 0 { (v3.ZERO, v3.ZERO) } else { (a.nodos[0].lo, a.nodos[0].hi) }

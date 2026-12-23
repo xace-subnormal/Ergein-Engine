@@ -15,6 +15,8 @@ fn medidas(f: fisica.Forma) t.Vec3[float] = match f {
     Caja(m) => m * 2.0
     Esfera(r) => v3.ONE * (r * 2.0)
     Capsula(r, medio) => t.Vec3(r * 2.0, (medio + r) * 2.0, r * 2.0)
+    // mide lo que su modelo
+    Malla(_, _, _) => v3.ONE
 }
 
 private const minima: float = 0.01
@@ -28,6 +30,7 @@ fn con_medidas(f: fisica.Forma, m: t.Vec3[float], eje: int) fisica.Forma = match
         let r = max(if eje == 2 { m.z } else { m.x }, minima) / 2.0
         fisica.Capsula(r, max(m.y / 2.0 - r, 0.0))
     }
+    Malla(_, _, _) => f
 }
 
 fn lugar(c: fisica.Colisionador) ecs.Transform = ecs.Transform(c.centro, c.giro, medidas(c.forma))
@@ -35,24 +38,27 @@ fn lugar(c: fisica.Colisionador) ecs.Transform = ecs.Transform(c.centro, c.giro,
 fn con_lugar(c: fisica.Colisionador, tr: ecs.Transform, eje: int) fisica.Colisionador =
     c with { centro: tr.pos, giro: tr.rot, forma: con_medidas(c.forma, tr.escala, eje) }
 
-fn nombre(f: fisica.Forma) string = match f { Caja(_) => "caja", Esfera(_) => "esfera", Capsula(_, _) => "capsula" }
+fn nombre(f: fisica.Forma) string = match f { Caja(_) => "caja", Esfera(_) => "esfera", Capsula(_, _) => "capsula", Malla(_, _, _) => "malla" }
 
 // Una forma de esa clase del tamaño de una caja de medidas m: del mismo alto y del ancho mayor
 fn que_ocupe(clase: string, m: t.Vec3[float]) fisica.Forma = {
     let ancho = max(m.x, m.z)
     match clase {
         "esfera" => fisica.Esfera(max(max(ancho, m.y), minima) / 2.0)
+        "malla" => fisica.malla("")
         "capsula" => con_medidas(fisica.Capsula(1.0, 1.0), t.Vec3(ancho, m.y, ancho), -1)
         else => con_medidas(fisica.Caja(v3.ONE), m, -1)
     }
 }
 
-fn ajustar(clase: string, l: recursos.Limites, antes: fisica.Colisionador) fisica.Colisionador =
+fn ajustar(clase: string, l: recursos.Limites, antes: fisica.Colisionador) fisica.Colisionador = if clase == "malla" { antes with { forma: que_ocupe(clase, v3.ONE), centro: v3.ZERO, giro: q.I } } else {
     antes with { forma: que_ocupe(clase, l.hi - l.lo), centro: (l.lo + l.hi) / 2.0, giro: q.I }
+}
 
 fn siguiente(clase: string) string = match clase {
     "caja" => "esfera"
     "esfera" => "capsula"
+    "capsula" => "malla"
     else => "caja"
 }
 
@@ -123,6 +129,8 @@ fn lineas(c: fisica.Colisionador, tr: ecs.Transform, grosor: float, viva: bool) 
                 + arco(abajo, m.c0, -m.c1, r, 0.5, grosor, mat) + arco(abajo, m.c2, -m.c1, r, 0.5, grosor, mat)
                 + lados4
         }
+        // sus triángulos ya se ven en el modelo
+        Malla(_, _, _) => []
     }
 }
 

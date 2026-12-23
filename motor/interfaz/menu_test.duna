@@ -29,7 +29,7 @@ test "una opción cambia de a pasos y no se pasa" {
 // El ratón encuentra cada opción donde se dibuja
 test "lo que está bajo el ratón es lo que se ve ahí" {
     let e = menu.Estilo()
-    let ps = menu.piezas(m(), 1, ecs.sin_valores, pintar.Letra("x", letras.Fuente([:], 1.0, 0.2, Texture(1, 1, [i32(0)], false))), e)
+    let ps = menu.piezas(m(), 1, ecs.sin_valores, pintar.Letra("x", letras.Fuente([:], 1.0, 0.2, Texture(1, 1, [i32(0)], false))), e, [:])
     // el fondo, y una caja por cada una de las tres que se eligen
     let cajas = ps |> filter(p => p.clase == 0 and p.radio == 7.0 and p.h > 20.0)
     let en: []int = cajas |> map(p => menu.bajo(m(), p.x + p.w / 2.0, p.y + p.h / 2.0))
@@ -44,12 +44,12 @@ test "arrastrar lleva el deslizador de punta a punta" {
 
 test "los menús de partidas dicen qué hay en cada una" {
     let cs = [menu.Casilla("1", "Cueva"), menu.Casilla("2", ""), menu.Casilla("rapida", "Paseo")]
-    let g = menu.de_guardar(cs)
+    let g = menu.de_guardar(cs, [:])
     assert(keys(g) == ["guardar", "reemplazar 1"])
     assert((try g["guardar"]).opciones == [menu.Boton("Partida 1: Cueva", menu.Abrir("reemplazar 1")), menu.Boton("Partida 2: vacía", menu.Guardar("2")), menu.Boton("Volver", menu.Volver)])
-    assert(menu.de_cargar(cs).opciones == [menu.Boton("Partida 1: Cueva", menu.Cargar("1")), menu.Boton("Rápida: Paseo", menu.Cargar("rapida")), menu.Boton("Volver", menu.Volver)])
+    assert(menu.de_cargar(cs, [:]).opciones == [menu.Boton("Partida 1: Cueva", menu.Cargar("1")), menu.Boton("Rápida: Paseo", menu.Cargar("rapida")), menu.Boton("Volver", menu.Volver)])
     let sin: []menu.Casilla = []
-    assert(len(menu.de_cargar(sin).opciones) == 2)
+    assert(len(menu.de_cargar(sin, [:]).opciones) == 2)
 }
 
 test "un archivo de opciones roto no cambia nada, y uno viejo no pierde las nuevas" {
@@ -89,4 +89,16 @@ test "elegir una tecla espera la nueva, y mientras tanto lo demás no se mueve" 
     let p = menu.pulsar(ms, pulso(["teclas"]), true, "enter")
     assert(p.espera == "adelante" and menu.pulsar(ms, p, true, "esc") == p and menu.pulsar(ms, p, true, "s") == p)
     assert(menu.de_teclas(controles.del_motor, ecs.sin_valores, "usar", [:]).opciones[6] == menu.Tecla("Usar", "usar", "Aprieta otra..."))
+}
+
+test "los menús cambian de idioma, y el idioma se elige en opciones" {
+    let todos = ["en": ["idioma": "English", "Volver": "Back", "Brillo": "Brightness"]]
+    let o = menu.con_idiomas(menu.con("Opciones", [menu.Deslizador("Brillo", "brillo", 0.5, 2.0, 0.1), menu.Boton("Volver", menu.Volver)]), todos, "Español", "en")
+    assert(len(o.opciones) == 3 and menu.con_idiomas(o, todos, "Español", "en") == o)
+    let v = menu.cambiar(ecs.sin_valores, o.opciones[1], 1.0)
+    assert(ecs.texto(v, "idioma") == "" and ecs.texto(menu.cambiar(v, o.opciones[1], 1.0), "idioma") == "en")
+    let m = menu.traducido(o, try todos["en"])
+    assert(m.titulo == "Opciones" and m.opciones[2] == menu.Boton("Back", menu.Volver) and m.opciones[0] == menu.Deslizador("Brightness", "brillo", 0.5, 2.0, 0.1))
+    let sin: [string: [string: string]] = [:]
+    assert(len(menu.con_idiomas(o, sin, "Español", "").opciones) == 2)
 }

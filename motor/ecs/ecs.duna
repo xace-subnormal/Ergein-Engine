@@ -9,7 +9,11 @@ type Transform {pos: t.Vec3[float], rot: t.Quat[float], escala: t.Vec3[float]}
 type Visible {malla: string, material: string, referencia: string}
 type Camara {fov_y: float}
 // Qué animación de su modelo usa para cada papel; ver animar.duna
-type Papeles { de: [string: string] }
+// capas: los papeles que mueven solo una parte del cuerpo, y desde qué hueso; sucesos: lo que
+// pasa a los tantos segundos de un papel
+type Papeles { de: [string: string], capas: [string: string], sucesos: [string: [string: float]] }
+
+fn papeles(de: [string: string]) Papeles = Papeles(de, [:], [:])
 // luz: hacia dónde está el sol; fondo: el color del horizonte
 // hora: de 0 a 24, o -1 si la luz no depende de ella; dia: cuántos minutos dura un día
 // entero al jugar, o 0 si la hora no pasa

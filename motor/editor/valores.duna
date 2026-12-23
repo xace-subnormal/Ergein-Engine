@@ -1,0 +1,174 @@
+use "../ecs/ecs.duna"
+use "../graphics/types.duna" as g
+use "../graphics/recursos.duna"
+use "../datos/datos.duna"
+use "../datos/celdas.duna"
+use "../datos/objetos.duna"
+use json
+use lists
+
+// Los valores de lo que se mira en el visor, en renglones que se cambian con las flechas o escribiendo:
+// los de los sistemas de un objeto o de algo de la escena, la luz del lugar, y los materiales. Cada uno
+// sabe a qué lugar de qué archivo va
+
+// donde: el camino en el archivo, y si el último es un número va en una lista, con sin de siempre.
+// propio: si lo dice este archivo; si no, viene del objeto, del código o es el de siempre
+type Fila { archivo: string, donde: []string, nombre: string, num: float, texto: string, es_texto: bool, propio: bool, sin: []float }
+
+const de_la_escena: string = "escena"
+const del_objeto: string = "objeto"
+const de_materiales: string = "materiales"
+
+private const sin_lista: []float = []
+
+private fn del_sistema(archivo: string, antes: []string, sistema: string, v: ecs.Valores, dichos: ecs.Valores) []Fila = {
+    let camino = antes + ["sistemas", sistema]
+    (keys(v.de) |> map(k => Fila(archivo, camino + [k], "{sistema}  {k}", v.de[k] else 0.0, "", false, contains(dichos.de, k), sin_lista)))
+        + (keys(v.textos) |> map(k => Fila(archivo, camino + [k], "{sistema}  {k}", 0.0, v.textos[k] else "", true, contains(dichos.textos, k), sin_lista)))
+}
+
+private fn de_sistemas(archivo: string, antes: []string, b: datos.Base, dichos: [string: ecs.Valores]) []Fila = {
+    let nada: []Fila = []
+    fold(b.partes, nada, (r, p) => match p { Sistema(s, v) => r + del_sistema(archivo, antes, s, v, dichos[s] else ecs.sin_valores), else => r })
+}
+
+fn de_referencia(nombre: string, r: datos.Referencia, bases: [string: datos.Base]) []Fila =
+    de_sistemas(de_la_escena, ["refs", nombre], datos.propia(r, bases), r.cambios)
+
+// texto: el de su archivo, o "" si no tiene
+fn de_objeto(texto: string, b: datos.Base) []Fila = {
+    let vacio: json.Json = json.Null
+    de_sistemas(del_objeto, [], b, celdas.cambios(json.parse(texto) else vacio) else datos.sin_cambios)
+}
+
+private const ejes: []string = ["x", "y", "z"]
+private const colores: []string = ["rojo", "verde", "azul"]
+
+private fn de_lista(archivo: string, camino: []string, nombre: string, comps: []string, j: json.Json, sin: []float) []Fila = {
+    let clave = camino[len(camino) - 1]
+    let vacio: json.Json = json.Null
+    let xs: []float = json.items(json.get(j, clave) else vacio) |> map(x => json.as_num(x) else 0.0)
+    let vale = if len(xs) == len(sin) { xs } else { sin }
+    range(len(sin)) |> map(i => Fila(archivo, camino + [str(i)], "{nombre}  {comps[i]}", vale[i], "", false, json.has(j, clave), sin))
+}
+
+// La luz del lugar; ver celdas.duna
+fn de_entorno(texto: string) []Fila = {
+    let vacio: json.Json = json.Null
+    let e = json.get(json.parse(texto) else vacio, "entorno") else vacio
+    let d = g.despejado
+    let con_hora = json.has(e, "hora")
+    let sueltos = (if con_hora { [("hora", 12.0), ("dia", 0.0)] } else { [] })
+        + [("exposicion", d.exposicion), ("adaptar", d.adaptar), ("niebla", d.niebla), ("altura_niebla", d.altura_niebla)]
+    let fs = sueltos |> map(s => Fila(de_la_escena, ["entorno", s.0], s.0, json.get_num(e, s.0) else s.1, "", false, json.has(e, s.0), sin_lista))
+    if con_hora { fs } else {
+        fs + de_lista(de_la_escena, ["entorno", "luz"], "hacia el sol", ejes, e, [0.4, 1.0, -0.6])
+            + de_lista(de_la_escena, ["entorno", "sol"], "sol", colores, e, [d.sol.x, d.sol.y, d.sol.z])
+            + de_lista(de_la_escena, ["entorno", "ambiente"], "cielo", colores, e, [d.ambiente.x, d.ambiente.y, d.ambiente.z])
+            + de_lista(de_la_escena, ["entorno", "suelo"], "suelo", colores, e, [d.suelo.x, d.suelo.y, d.suelo.z])
+            + de_lista(de_la_escena, ["entorno", "fondo"], "fondo", colores, e, [25.0, 30.0, 45.0])
+    }
+}
+
+// Los de lo que dibuja un objeto. texto: el de datos/materiales.json
+fn de_materiales_de(b: datos.Base, texto: string, ms: [string: recursos.Material], modelos: [string: []recursos.Pieza]) []Fila = {
+    let ninguno: []string = []
+    let suyos = unique(fold(b.partes, ninguno, (r, p) => match p {
+        Dibujo(_, m) => r + [m]
+        Modelo(m) => r + ((modelos[m] else []) |> map(x => x.material))
+        else => r
+    }))
+    let vacio: json.Json = json.Null
+    let j = json.parse(texto) else vacio
+    let nada: []Fila = []
+    fold(suyos |> filter(k => (ms[k] else recursos.Material()).shader == recursos.superficie), nada, (r, k) => {
+        let m = ms[k] else recursos.Material()
+        let propio = json.get(j, k) else vacio
+        let color = m.valores["color"] else [1.0, 1.0, 1.0, 1.0]
+        let numeros = ["rugosidad", "metal", "repetir"] |> map(c => Fila(de_materiales, [k, c], "{k}  {c}", (m.valores[c] else [0.0])[0], "", false, json.has(propio, c), sin_lista))
+        r + de_lista(de_materiales, [k, "color"], "{k}  color", colores, propio, color[:3])
+            + de_lista(de_materiales, [k, "emision"], "{k}  emisión", colores, propio, m.valores["emision"] else [0.0, 0.0, 0.0])
+            + numeros + [Fila(de_materiales, [k, "textura"], "{k}  textura", 0.0, m.texturas[0], true, json.has(propio, "textura"), sin_lista)]
+    })
+}
+
+// ------------------------------------------------ cambiar
+
+private fn mil(x: float) float = round(x * 1000.0) / 1000.0 + 0.0
+
+// Lo que cambia una flecha: la segunda cifra, y con rapido la primera
+fn paso(x: float, rapido: bool) float = {
+    let a = abs(x)
+    let p = if a < 0.0005 { 0.1 } else if a < 0.0995 { 0.01 } else if a < 9.95 { 0.1 } else if a < 99.5 { 1.0 } else { 10.0 }
+    if rapido { p * 10.0 } else { p }
+}
+
+fn movido(x: float, hacia: float, rapido: bool) float = mil(x + hacia * paso(x, rapido))
+
+private fn campos(j: json.Json) [string: json.Json] = match j { Obj(fs) => fs, else => [:] }
+
+// Con v en ese camino; lo que falta se crea. Un null lo saca
+private fn con(j: json.Json, camino: []string, v: json.Json) json.Json = {
+    let fs = campos(j)
+    let k = camino[0]
+    if len(camino) > 1 {
+        let vacio: json.Json = json.Null
+        json.Obj(fs with [k: con(fs[k] else vacio, camino[1:], v)])
+    } else { json.Obj(if json.is_null(v) { remove(fs, k) } else { fs with [k: v] }) }
+}
+
+// Dónde está escrito: sin el lugar en la lista
+fn camino(f: Fila) []string = if len(f.sin) > 0 { f.donde[:len(f.donde) - 1] } else { f.donde }
+
+// Lo que dice ahí ese archivo, o null
+fn dicho(texto: string, donde: []string) json.Json = {
+    let vacio: json.Json = json.Null
+    fold(donde, json.parse(texto) else vacio, (j, k) => json.get(j, k) else vacio)
+}
+
+fn poner(texto: string, donde: []string, v: json.Json) !string = celdas.escribir(con(try json.parse(if texto == "" { "{{}}" } else { texto }), donde, v))
+
+// Cuánto vale según el archivo de ahora, que puede haber cambiado desde que se leyó f
+fn numero(texto: string, f: Fila) float = {
+    let d = dicho(texto, camino(f))
+    if len(f.sin) == 0 { json.as_num(d) else f.num } else {
+        let xs = json.items(d)
+        if len(xs) != len(f.sin) { f.num } else { json.as_num(xs[int(f.donde[len(f.donde) - 1]) else 0]) else f.num }
+    }
+}
+
+// Lo que hay que escribir para que f valga eso
+fn con_numero(texto: string, f: Fila, pedido: float) json.Json = {
+    // en un material nada es negativo, y rugosidad y metal van de 0 a 1
+    let c = f.donde[len(f.donde) - 1]
+    let x = if f.archivo != de_materiales { pedido } else { min(max(pedido, 0.0), if c == "rugosidad" or c == "metal" { 1.0 } else { 1000.0 }) }
+    if len(f.sin) == 0 { json.Num(mil(x)) } else {
+        let xs = json.items(dicho(texto, camino(f))) |> map(j => json.as_num(j) else 0.0)
+        let antes = if len(xs) == len(f.sin) { xs } else { f.sin }
+        json.numbers(antes with [int(c) else 0: mil(x)])
+    }
+}
+
+// Los sistemas que no tiene, para agregarle uno
+fn faltan(b: datos.Base, conocidos: [string: ecs.Valores]) []string = {
+    let tiene = objetos.sistemas_de(b)
+    sort(keys(objetos.del_motor) + keys(conocidos)) |> filter(k => not lists.has(tiene, k))
+}
+
+// ------------------------------------------------ mostrar
+
+const a_la_vista: int = 16
+
+// escribe: lo que se está escribiendo en la elegida, o ""
+fn renglones(titulo: string, fs: []Fila, elegida: int, escribiendo: bool, escribe: string, agrega: string) []string = {
+    let n = len(fs)
+    let desde = max(min(elegida - a_la_vista / 2, n - a_la_vista), 0)
+    let filas = range(n) |> filter(i => i >= desde and i < desde + a_la_vista) |> map(i => {
+        let f = fs[i]
+        let vale = if i == elegida and escribiendo { escribe + "_" } else if f.es_texto { json.quote(f.texto) } else { str(mil(f.num)) }
+        (if i == elegida { "> " } else { "  " }) + f.nombre + " = " + vale + (if f.propio { "  *" } else { "" })
+    })
+    [titulo + (if n > a_la_vista { "  ({elegida + 1} de {n})" } else { "" })] + (if n == 0 { ["  no tiene valores"] } else { filas })
+        + (if agrega == "" { [] } else { ["t: agregar el sistema {agrega}   , y .: otro"] })
+        + ["flechas: elegir y cambiar   enter: escribir", "o: como venía   u: deshacer   i: terminar"]
+}

@@ -16,9 +16,13 @@ use path
 //   "aspecto":  {"modelo": "arbol"}   o   {"malla": "cubo", "material": "rojo"}
 //               si el modelo trae animaciones, cuál usa para cada papel (ver motor/ecs/animar.duna):
 //               {"modelo": "zorro", "animaciones": {"quieto": "Survey", "camina": "Walk", "corre": "Run"}}
+//               y con ellas, "capas": {"ataca": "Spine"}, que mueve solo lo que cuelga de ese hueso, y
+//               "eventos": {"ataca": {"golpe": 0.4}}, que avisa a los 0.4 segundos
 //   "choque":   {"forma": "caja", "medidas": [ancho, alto, largo]}
 //               {"forma": "esfera", "radio": 0.5}
 //               {"forma": "capsula", "radio": 0.3, "alto": 1.8}
+//               {"forma": "malla"}, los triángulos de su aspecto: un terreno, una cueva; o los de otro
+//               modelo, "modelo": "cueva_simple". Solo para lo que no cae
 //               y, si hacen falta, "centro": [x, y, z], "giro": [x, y, z] en grados, "friccion": 0.5, "sensor": true.
 //               Con varias formas, una lista: [{"forma": "caja", ...}, {"forma": "esfera", ...}]
 //   "sistemas": {"fisica": {"masa": 2}, "gira": {}}
@@ -69,6 +73,16 @@ const del_motor: [string: ecs.Valores] = [
     // suave. Ver motor/ecs/particulas.duna
     "particulas": ecs.Valores(["cuantas": 20.0, "vida": 1.0, "rapidez": 1.0, "abre": 20.0, "radio": 0.0, "cae": 0.0, "frena": 0.0, "mide": 0.2,
         "termina": 1.0, "rojo": 1.0, "verde": 1.0, "azul": 1.0, "opacidad": 1.0, "suma": 0.0], ["textura": ""]),
+    // va con otro objeto de la escena, el que diga a, como si estuviera pegado donde se lo puso. Con
+    // hueso, va en ese hueso de su modelo, a x, y, z metros de él y girado gx, gy, gz grados: una
+    // espada en la mano. Ver motor/ecs/pegar.duna
+    "pegado": ecs.Valores(["x": 0.0, "y": 0.0, "z": 0.0, "gx": 0.0, "gy": 0.0, "gz": 0.0], ["a": "", "hueso": ""]),
+    // unido a otro, el que diga a, o al mundo si no dice ninguno. clase: bola, bisagra, resorte o cuerda.
+    // x, y, z: por dónde, en metros desde su origen; ex, ey, ez: el eje de la bisagra; desde y hasta:
+    // los grados que gira, 0 y 0 si da toda la vuelta; gira y torque: un motor, en grados por segundo
+    // y N m. El resto es de resortes y cuerdas. Ver motor/fisica/juntas.duna
+    "junta": ecs.Valores(["x": 0.0, "y": 0.0, "z": 0.0, "ex": 0.0, "ey": 1.0, "ez": 0.0, "desde": 0.0, "hasta": 0.0, "gira": 0.0, "torque": 0.0,
+        "ax": 0.0, "ay": 0.0, "az": 0.0, "largo": 0.0, "ritmo": 2.0, "amortigua": 0.2], ["a": "", "clase": "bola"]),
     // la música de la escena, de musica/
     "musica": ecs.Valores(["volumen": 1.0], ["pieza": ""]),
 ]
@@ -90,21 +104,39 @@ private fn positivo(j: json.Json, clave: string) !float = {
     if x <= 0.0 { error("choque: {clave} tiene que ser mayor que 0") } else { x }
 }
 
+private fn nombres_de(j: json.Json, clave: string, que: string) ![string: string] = {
+    let vacio: json.Json = json.Null
+    let suyo = json.get(j, clave) else vacio
+    let ks = json.keys(suyo)
+    let xs = ks |> map(k => match json.get_str(suyo, k) { ok(x) => x, error(_) => error("aspecto: {que} {k} tiene que ser un nombre") })
+    let nada: [string: string] = [:]
+    fold(range(len(ks)), nada, (m, i) => m with [ks[i]: xs[i]])
+}
+
+private fn eventos(j: json.Json) ![string: [string: float]] = {
+    let vacio: json.Json = json.Null
+    let suyo = json.get(j, "eventos") else vacio
+    let ks = json.keys(suyo)
+    let vs = ks |> map(k => try celdas.valores("eventos de {k}", json.get(suyo, k) else vacio))
+    let nada: [string: [string: float]] = [:]
+    fold(range(len(ks)), nada, (m, i) => m with [ks[i]: vs[i].de])
+}
+
 private fn aspecto(j: json.Json) ![]datos.Parte = {
-    let _n = try celdas.revisar_campos("aspecto", j, ["modelo", "malla", "material", "animaciones"])
+    let _n = try celdas.revisar_campos("aspecto", j, ["modelo", "malla", "material", "animaciones", "capas", "eventos"])
     if json.has(j, "modelo") {
         if json.has(j, "malla") or json.has(j, "material") { error("aspecto: lleva un modelo, o una malla con su material") }
         else {
             let modelo = datos.Modelo(try json.get_str(j, "modelo"))
             if not json.has(j, "animaciones") { [modelo] } else {
-                let as_ = try json.get(j, "animaciones")
-                let ks = json.keys(as_)
-                let xs = ks |> map(k => match json.get_str(as_, k) { ok(x) => x, error(_) => error("aspecto: la animación para {k} tiene que ser un nombre") })
-                let de: [string: string] = fold(range(len(ks)), [:], (m, i) => m with [ks[i]: xs[i]])
-                [modelo, datos.Animado(ecs.Papeles(de))]
+                let de = try nombres_de(j, "animaciones", "la animación para")
+                let capas = try nombres_de(j, "capas", "la capa de")
+                let sucesos = try eventos(j)
+                let sobran = (keys(capas) + keys(sucesos)) |> filter(k => not contains(de, k))
+                if len(sobran) > 0 { error("aspecto: {sobran[0]} no está en animaciones") } else { [modelo, datos.Animado(ecs.Papeles(de, capas, sucesos))] }
             }
         }
-    } else if json.has(j, "animaciones") { error("aspecto: solo un modelo lleva animaciones") }
+    } else if json.has(j, "animaciones") or json.has(j, "capas") or json.has(j, "eventos") { error("aspecto: solo un modelo lleva animaciones") }
     else { [datos.Dibujo(try json.get_str(j, "malla"), try json.get_str(j, "material"))] }
 }
 
@@ -114,6 +146,7 @@ private fn forma(j: json.Json) !fisica.Forma = {
         "caja" => ["medidas"]
         "esfera" => ["radio"]
         "capsula" => ["radio", "alto"]
+        "malla" => ["modelo"]
         else => []
     }
     let _n = try celdas.revisar_campos("choque", j, ["forma", "centro", "giro", "friccion", "sensor"] + suyos)
@@ -125,7 +158,8 @@ private fn forma(j: json.Json) !fisica.Forma = {
         let r = try positivo(j, "radio")
         let alto = try positivo(j, "alto")
         if alto < r * 2.0 { error("choque: una cápsula mide de alto al menos el doble del radio") } else { fisica.Capsula(r, alto / 2.0 - r) }
-    } else { error("choque: la forma {cual} no existe; hay caja, esfera y capsula") }
+    } else if cual == "malla" { fisica.malla(if json.has(j, "modelo") { try json.get_str(j, "modelo") } else { "" }) }
+    else { error("choque: la forma {cual} no existe; hay caja, esfera, capsula y malla") }
 }
 
 private fn choque(j: json.Json) !fisica.Colisionador = {
@@ -234,6 +268,7 @@ private fn a_json(c: fisica.Colisionador) json.Json = {
         Caja(m) => ["forma": json.Str("caja"), "medidas": lista(m * 2.0)]
         Esfera(r) => ["forma": json.Str("esfera"), "radio": json.Num(mil(r))]
         Capsula(r, medio) => ["forma": json.Str("capsula"), "radio": json.Num(mil(r)), "alto": json.Num(max(mil((r + medio) * 2.0), mil(r) * 2.0))]
+        Malla(m, _, _) => if m == "" { ["forma": json.Str("malla")] } else { ["forma": json.Str("malla"), "modelo": json.Str(m)] }
     }
     let con_centro = if c.centro == v3.ZERO { f } else { f with ["centro": lista(c.centro)] }
     let giro = celdas.a_grados(c.giro)

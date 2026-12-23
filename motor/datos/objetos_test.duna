@@ -36,7 +36,7 @@ test "cada entidad queda en los sistemas de su objeto, con los valores que no se
 }
 
 test "los errores dicen qué está mal y qué se puede poner" {
-    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, habla, jugador, luz, musica, particulas, pasea, persigue, personaje, pide, puerta, recoge, ronda, sigue, suena, usable, zona, gira")
+    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, habla, jugador, junta, luz, musica, particulas, pasea, pegado, persigue, personaje, pide, puerta, recoge, ronda, sigue, suena, usable, zona, gira")
     assert(falla(`{"sistemas": {"gira": {"rapidez": 1}}}`) == "sistema gira: no existe rapidez; puede llevar velocidad")
     assert(contains(falla(`{"choque": {"forma": "cono"}}`), "la forma cono no existe"))
     assert(contains(falla(`{"choque": {"forma": "esfera", "radio": 0}}`), "mayor que 0"))
@@ -122,7 +122,7 @@ test "un modelo dice qué animación usa para cada papel" {
     assert(datos.errores_animaciones(bs, ["zorro": ["Run", "Survey", "Walk"]]) == [])
     assert(datos.errores_animaciones(bs, ["zorro": ["Run", "Walk"]]) == ["base zorro: el modelo zorro no tiene la animación Survey; tiene Run, Walk"])
     let i = datos.agregar(datos.vacia, 3, "", ecs.sin_transform, b)
-    assert(((i.animados[3] else ecs.Papeles([:])).de["camina"] else "") == "Walk")
+    assert(((i.animados[3] else ecs.papeles([:])).de["camina"] else "") == "Walk")
     assert(contains(falla(`{"aspecto": {"malla": "cubo", "material": "rojo", "animaciones": {}}}`), "solo un modelo"))
 }
 

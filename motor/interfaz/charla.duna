@@ -8,6 +8,7 @@ use "../datos/opciones.duna"
 use "../fisica/personaje.duna"
 use "../datos/dialogos.duna"
 use "../datos/partida.duna"
+use "../datos/idioma.duna"
 use "letras.duna"
 use "pintar.duna"
 use lists
@@ -47,6 +48,15 @@ private const por_segundo: float = 50.0
 private const de_una: float = 100000.0
 
 // ------------------------------------------------ avanzar
+
+// Lo mismo en otro idioma; ver idioma.duna
+fn traducida(p: dialogos.Parte, textos: [string: string]) dialogos.Parte = if len(textos) == 0 { p } else {
+    p with { quien: idioma.en(textos, p.quien), dice: p.dice |> map(s => idioma.en(textos, s)), respuestas: p.respuestas |> map(r => r with { texto: idioma.en(textos, r.texto) }) }
+}
+
+fn traducido(d: dialogos.Dialogo, textos: [string: string]) dialogos.Dialogo = if len(textos) == 0 { d } else {
+    fold(keys(d.partes), d, (r, k) => match d.partes[k] { ok(p) => r with { partes: r.partes with [k: traducida(p, textos)] }, error(_) => r })
+}
 
 type Paso { va: Charla, datos: ecs.Valores, avisos: []string }
 
@@ -154,7 +164,7 @@ private const numeros: []string = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 // unsafe para cortar el ciclo: lo que se conversa detiene al jugador, y él la empieza
 unsafe process seguir
     on     changed(Frame)
-    read   Frame, controles.Apretadas, controles.Todas, opciones.Puestas, Mouse, ecs.Pausa, jugador.Quien, dialogos.Todos
+    read   Frame, controles.Apretadas, controles.Todas, opciones.Puestas, Mouse, ecs.Pausa, jugador.Quien, dialogos.Todos, idioma.Actual
     update Pedida, Va, Antes, Faltan, Hablaba, partida.Datos, jugador.Quieto
     write  Avisado
 = {
@@ -172,7 +182,7 @@ unsafe process seguir
         }
         Pedida = Pedido("", -1)
     } else if p.va.parte != "" and not ecs.Pausa {
-        let d = dialogos.Todos[p.va.dialogo] else dialogos.Dialogo([:])
+        let d = traducido(dialogos.Todos[p.va.dialogo] else dialogos.Dialogo([:]), idioma.Actual)
         let c = p.va with { letras: min(p.va.letras + min(Frame.dt, 0.1) * por_segundo, de_una) }
         p = p with { va: c }
         match d.partes[c.parte] {
@@ -214,12 +224,12 @@ unsafe process mirarse
 }
 
 process mostrar
-    on     changed(Va), changed(partida.Datos), changed(pintar.Letras), changed(dialogos.Todos), changed(controles.ConMando), changed(opciones.Puestas), changed(KeyNames)
-    read   Va, partida.Datos, pintar.Letras, dialogos.Todos, controles.Todas, controles.ConMando, opciones.Puestas, KeyNames
+    on     changed(Va), changed(partida.Datos), changed(pintar.Letras), changed(dialogos.Todos), changed(controles.ConMando), changed(opciones.Puestas), changed(KeyNames), changed(idioma.Actual)
+    read   Va, partida.Datos, pintar.Letras, dialogos.Todos, controles.Todas, controles.ConMando, opciones.Puestas, KeyNames, idioma.Actual
     update pintar.Capas
 = {
     match (dialogos.Todos[Va.dialogo] else dialogos.Dialogo([:])).partes[Va.parte] {
-        ok(p) => { pintar.Capas = pintar.Capas with ["motor/charla": piezas(p, Va, partida.Datos, pintar.letra(pintar.Letras),
+        ok(p) => { pintar.Capas = pintar.Capas with ["motor/charla": piezas(traducida(p, idioma.Actual), Va, partida.Datos, pintar.letra(pintar.Letras),
             if controles.ConMando { "A" } else { controles.etiqueta(controles.Todas, opciones.Puestas, "usar", false, KeyNames) })] }
         error(_) => { if contains(pintar.Capas, "motor/charla") { pintar.Capas = remove(pintar.Capas, "motor/charla") } }
     }

@@ -101,3 +101,18 @@ test "una caja girada también se rodea" {
         len(ps) > 0 and not toca(caja_, de, ps, 0.2)
     }))
 }
+
+fn tri(a: t.Vec3[float], b: t.Vec3[float], c: t.Vec3[float]) zonas.Bloque = {
+    let lo = t.Vec3(min(a.x, min(b.x, c.x)), min(a.y, min(b.y, c.y)), min(a.z, min(b.z, c.z)))
+    let hi = t.Vec3(max(a.x, max(b.x, c.x)), max(a.y, max(b.y, c.y)), max(a.z, max(b.z, c.z)))
+    zonas.Bloque((lo + hi) / 2.0, t.Mat3(v3.I, v3.J, v3.K), (hi - lo) / 2.0, [a, b, c])
+}
+
+test "sobre una malla se camina, y sus paredes cortan el paso" {
+    let sin: []zonas.Bloque = []
+    // un piso de 4 x 4 con una pared en x = 2
+    let bs = sin + [tri(v3.ZERO, t.Vec3(4.0, 0.0, 0.0), t.Vec3(0.0, 0.0, 4.0)), tri(t.Vec3(4.0, 0.0, 0.0), t.Vec3(4.0, 0.0, 4.0), t.Vec3(0.0, 0.0, 4.0)),
+        tri(t.Vec3(2.0, 0.0, 0.0), t.Vec3(2.0, 2.0, 0.0), t.Vec3(2.0, 0.0, 4.0)), tri(t.Vec3(2.0, 2.0, 0.0), t.Vec3(2.0, 2.0, 4.0), t.Vec3(2.0, 0.0, 4.0))]
+    assert(len(zonas.pisos(bs, [0, 1, 2, 3], 1.0, 1.0)) == 1 and len(zonas.pisos(bs, [0, 1, 2, 3], 3.0, 3.0)) == 1)
+    assert(zonas.pisos(bs, [0, 1, 2, 3], 2.02, 1.0) == [])
+}

@@ -1,0 +1,119 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/q.duna"
+use "../graphics/rayos.duna"
+use "fisica.duna"
+use "paso.duna"
+use lists
+
+// ¿Qué hay en esa dirección? Para disparar, ver o medir. Los sensores no cuentan, ni una forma
+// que tenga el punto de partida adentro:
+//
+//   read ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores
+//   let is = paso.items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores)     // una vez para todos los rayos
+//   let d = rayo.lanzar(is, ojos, q.rotate(rot, v3.K), 50.0, [yo])
+//   if d.id >= 0 { ... d.punto, d.normal, d.lejos }
+//
+// Lo que se ve en el centro de la pantalla: desde la cámara, con (ecs.Transforms[ecs.CamaraActiva]) y su frente
+
+// id: la entidad, o -1 si no hay nada hasta tope. normal: hacia afuera de lo que se tocó
+type Dado { id: int, punto: t.Vec3[float], normal: t.Vec3[float], lejos: float }
+
+private type Toca { lejos: float, normal: t.Vec3[float] }
+
+private const no: Toca = Toca(-1.0, v3.ZERO)
+
+private fn bola(o: t.Vec3[float], d: t.Vec3[float], r: float) Toca = {
+    let b = v3.dot(o, d)
+    let c = v3.dot(o, o) - r * r
+    let h = b * b - c
+    if c < 0.0 or b > 0.0 or h < 0.0 { no } else {
+        let l = -b - sqrt(h)
+        Toca(l, (o + d * l) * (1.0 / r))
+    }
+}
+
+private fn comp(v: t.Vec3[float], i: int) float = if i == 0 { v.x } else if i == 1 { v.y } else { v.z }
+
+private type Losa { entra: float, sale: float, eje: int }
+
+private fn caja(o: t.Vec3[float], d: t.Vec3[float], h: t.Vec3[float]) Toca = {
+    let l = fold(range(3), Losa(-1.0, 1.0e30, -1), (r, i) => {
+        let (oi, di, hi) = (comp(o, i), comp(d, i), comp(h, i))
+        if abs(di) < 1.0e-12 { if abs(oi) > hi { r with { sale: -2.0 } } else { r } } else {
+            let a = (-hi - oi) / di
+            let b = (hi - oi) / di
+            Losa(max(r.entra, min(a, b)), min(r.sale, max(a, b)), if min(a, b) > r.entra { i } else { r.eje })
+        }
+    })
+    if l.entra > l.sale or l.entra < 0.0 { no } else {
+        let s = if comp(d, l.eje) > 0.0 { -1.0 } else { 1.0 }
+        Toca(l.entra, if l.eje == 0 { v3.I * s } else if l.eje == 1 { v3.J * s } else { v3.K * s })
+    }
+}
+
+private fn capsula(o: t.Vec3[float], d: t.Vec3[float], r: float, medio: float) Toca = {
+    let y = min(max(o.y, -medio), medio)
+    if v3.length2(o - v3.J * y) < r * r { no } else {
+        // el costado, y si no, las puntas
+        let a = d.x * d.x + d.z * d.z
+        let b = o.x * d.x + o.z * d.z
+        let c = o.x * o.x + o.z * o.z - r * r
+        let h = b * b - a * c
+        let l = if a < 1.0e-12 or h < 0.0 { -1.0 } else { (-b - sqrt(h)) / a }
+        let p = o + d * l
+        if l >= 0.0 and abs(p.y) <= medio { Toca(l, t.Vec3(p.x / r, 0.0, p.z / r)) } else {
+            let arriba = bola(o - v3.J * medio, d, r)
+            let abajo = bola(o + v3.J * medio, d, r)
+            if arriba.lejos < 0.0 { abajo } else if abajo.lejos < 0.0 or arriba.lejos < abajo.lejos { arriba } else { abajo }
+        }
+    }
+}
+
+private fn no_cero(x: float) float = if abs(x) < 0.000001 { 0.000001 } else { x }
+
+private fn malla(a: rayos.Arbol, e: t.Vec3[float], o: t.Vec3[float], d: t.Vec3[float], tope: float) Toca = {
+    let i = t.Vec3(1.0 / no_cero(e.x), 1.0 / no_cero(e.y), 1.0 / no_cero(e.z))
+    let d2 = t.Vec3(d.x * i.x, d.y * i.y, d.z * i.z)
+    let l = v3.length(d2)
+    let g = rayos.cercano(a, rayos.rayo(t.Vec3(o.x * i.x, o.y * i.y, o.z * i.z), d2 * (1.0 / l), tope * l))
+    if g.tri < 0 { no } else {
+        let x = a.tris[g.tri]
+        let n0 = v3.cross(x.u, x.v)
+        let n = v3.normalize_or_zero(t.Vec3(n0.x * i.x, n0.y * i.y, n0.z * i.z))
+        Toca(g.lejos / l, if v3.dot(n, d) > 0.0 { -n } else { n })
+    }
+}
+
+// Contra una forma ya escalada, que está en su lugar con centro o y ejes m
+private fn contra(f: fisica.Forma, c: t.Vec3[float], m: t.Mat3[float], desde: t.Vec3[float], dir: t.Vec3[float], tope: float) Toca = {
+    let al_objeto = m3.transpose(m)
+    let o = m3.apply(al_objeto, desde - c)
+    let d = m3.apply(al_objeto, dir)
+    let x = match f {
+        Esfera(r) => bola(o, d, r)
+        Caja(h) => caja(o, d, h)
+        Capsula(r, medio) => capsula(o, d, r, medio)
+        Malla(_, a, e) => malla(a, e, o, d, tope)
+    }
+    x with { normal: m3.apply(m, x.normal) }
+}
+
+// Lo primero que hay desde un punto hacia dir, a no más de tope metros. salvo: las entidades que no cuentan
+fn lanzar(is: []paso.Item, desde: t.Vec3[float], dir: t.Vec3[float], tope: float, salvo: []int) Dado = {
+    let d = v3.normalize_or_zero(dir)
+    let nada = Dado(-1, desde + d * tope, -d, tope)
+    if v3.length2(d) < 0.5 { nada } else {
+        fold(is, nada, (r, i) => if lists.has(salvo, i.id) { r } else {
+            fold(i.cols, r, (r2, c) => if c.sensor { r2 } else {
+                let x = contra(c.forma, i.tr.pos + q.rotate(i.tr.rot, c.centro), q.to_m3(q.mul(i.tr.rot, c.giro)), desde, d, r2.lejos)
+                if x.lejos < 0.0 or x.lejos >= r2.lejos { r2 } else { Dado(i.id, desde + d * x.lejos, x.normal, x.lejos) }
+            })
+        })
+    }
+}
+
+// Si nada tapa el camino entre dos puntos
+fn se_ven(is: []paso.Item, a: t.Vec3[float], b: t.Vec3[float], salvo: []int) bool =
+    lanzar(is, a, b - a, v3.length(b - a), salvo).id < 0

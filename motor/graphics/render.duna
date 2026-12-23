@@ -30,6 +30,7 @@ type Contexto {
 arena Memoria {
     data Sombras: []Pass = []
     data Con: recursos.Index = recursos.Index([:], [:], [:])
+    data Trazos: int = 0                // los del último cuadro
 }
 
 type Cuadro { pases: []Pass, lienzo: Canvas, sombras: []Pass }

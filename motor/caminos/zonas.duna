@@ -18,7 +18,8 @@ private const lado: int = 64            // celdas de una zona, a lo más
 private const demasiadas: int = 600000
 
 // Algo que no se mueve. m: sus ejes; h: la mitad de cada lado
-type Bloque { c: t.Vec3[float], m: t.Mat3[float], h: t.Vec3[float] }
+// tri: las esquinas, si es un triángulo de una malla; entonces m y h son los de la caja que lo rodea
+type Bloque { c: t.Vec3[float], m: t.Mat3[float], h: t.Vec3[float], tri: []t.Vec3[float] }
 
 // Un lugar marcado en la escena. costo: cuánto cuesta caminar por él, 1 lo normal
 type Area { nombre: string, b: Bloque, costo: float }
@@ -45,11 +46,24 @@ const vacio: Mapa = Mapa(0.0, 0.0, 0, 0, [0], [], [], [], 1.0, [], [], [0], [])
 
 fn bloque(tr_pos: t.Vec3[float], rot: t.Quat[float], c: fisica.Colisionador) Bloque = Bloque(
     tr_pos + q.rotate(rot, c.centro), q.to_m3(q.mul(rot, c.giro)),
-    match c.forma { Caja(h) => h, Esfera(r) => v3.ONE * r, Capsula(r, medio) => t.Vec3(r, medio + r, r) })
+    match c.forma { Caja(h) => h, Esfera(r) => v3.ONE * r, Capsula(r, medio) => t.Vec3(r, medio + r, r), Malla(_, _, _) => v3.ZERO }, [])
+
+private const recta: t.Mat3[float] = t.Mat3(v3.I, v3.J, v3.K)
+
+private fn de_forma(tr_pos: t.Vec3[float], rot: t.Quat[float], c: fisica.Colisionador) []Bloque = match c.forma {
+    Malla(_, a, e) => { let r: []Bloque = a.tris |> map(x => {
+        let ps = [x.a, x.a + x.u, x.a + x.v] |> map(p => tr_pos + q.rotate(rot, c.centro + q.rotate(c.giro, t.Vec3(p.x * e.x, p.y * e.y, p.z * e.z))))
+        let lo = t.Vec3(min(ps[0].x, min(ps[1].x, ps[2].x)), min(ps[0].y, min(ps[1].y, ps[2].y)), min(ps[0].z, min(ps[1].z, ps[2].z)))
+        let hi = t.Vec3(max(ps[0].x, max(ps[1].x, ps[2].x)), max(ps[0].y, max(ps[1].y, ps[2].y)), max(ps[0].z, max(ps[1].z, ps[2].z)))
+        Bloque((lo + hi) / 2.0, recta, (hi - lo) / 2.0, ps)
+    })
+    r }
+    else => [bloque(tr_pos, rot, c)]
+}
 
 fn bloques(is: []paso.Item) []Bloque = {
     let nada: []Bloque = []
-    fold(is, nada, (r, i) => r + (i.cols |> filter(c => not c.sensor) |> map(c => bloque(i.tr.pos, i.tr.rot, c))))
+    fold(is, nada, (r, i) => fold(i.cols |> filter(c => not c.sensor), r, (r2, c) => r2 + de_forma(i.tr.pos, i.tr.rot, c)))
 }
 
 private fn medida(b: Bloque) t.Vec3[float] = t.Vec3(
@@ -81,7 +95,33 @@ private fn cortar(r: Tramo, o: float, d: float, h: float) Tramo =
 // Solo se engorda hacia los costados
 private fn mas(d: float, gordo: float) float = if abs(d) < 0.7 { gordo } else { 0.0 }
 
-private fn atravesar(b: Bloque, x: float, z: float, gordo: float) Tramo = {
+private const fino: float = 0.05        // lo que ocupa un triángulo por debajo
+
+private fn en_plano(a: t.Vec3[float], b: t.Vec3[float], x: float, z: float) float = {
+    let (dx, dz) = (b.x - a.x, b.z - a.z)
+    let l2 = dx * dx + dz * dz
+    let k = if l2 < 0.000001 { 0.0 } else { min(max(((x - a.x) * dx + (z - a.z) * dz) / l2, 0.0), 1.0) }
+    hypot(x - a.x - dx * k, z - a.z - dz * k)
+}
+
+private fn atravesar_tri(ps: []t.Vec3[float], b: Bloque, x: float, z: float, gordo: float) Tramo = {
+    let n = v3.normalize_or_zero(v3.cross(ps[1] - ps[0], ps[2] - ps[0]))
+    if abs(n.y) >= pendiente {
+        let area = (ps[1].x - ps[0].x) * (ps[2].z - ps[0].z) - (ps[1].z - ps[0].z) * (ps[2].x - ps[0].x)
+        let p = ((x - ps[0].x) * (ps[2].z - ps[0].z) - (z - ps[0].z) * (ps[2].x - ps[0].x)) / area
+        let k = ((ps[1].x - ps[0].x) * (z - ps[0].z) - (ps[1].z - ps[0].z) * (x - ps[0].x)) / area
+        if p < -0.0001 or k < -0.0001 or p + k > 1.0001 { no_toca } else {
+            let y = ps[0].y + (ps[1].y - ps[0].y) * p + (ps[2].y - ps[0].y) * k
+            Tramo(y - fino, y, abs(n.y))
+        }
+    } else {
+        // una pared: cuenta lo que pasa cerca de alguno de sus lados
+        let cerca = min(en_plano(ps[0], ps[1], x, z), min(en_plano(ps[1], ps[2], x, z), en_plano(ps[2], ps[0], x, z)))
+        if cerca > gordo + fino { no_toca } else { Tramo(b.c.y - b.h.y, b.c.y + b.h.y, 0.0) }
+    }
+}
+
+private fn atravesar(b: Bloque, x: float, z: float, gordo: float) Tramo = if len(b.tri) == 3 { atravesar_tri(b.tri, b, x, z, gordo) } else {
     let p = t.Vec3(x - b.c.x, 0.0, z - b.c.z)
     let libre = Tramo(-1000000.0, 1000000.0, 0.0)
     let r1 = cortar(libre, v3.dot(p, b.m.c0), b.m.c0.y, b.h.x + mas(b.m.c0.y, gordo))

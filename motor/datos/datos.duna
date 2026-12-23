@@ -94,9 +94,24 @@ private fn errores_personaje(nombre: string, b: Base) []string = {
     if camina and not (cae and choca) {["base {nombre}: para ser personaje le falta el sistema fisica o un choque"]} else {[]}
 }
 
+// Lo que choca con una malla: qué malla, y que no se caiga
+private fn errores_malla(nombre: string, b: Base, mallas: []string, modelos: []string) []string = fold(b.partes, sin_errores, (es, p) => match p {
+    Solido(c) => match c.forma {
+        Malla(m, _, _) => {
+            let se_ve = lists.any(b.partes, x => match x { Dibujo(_, _) => true, Modelo(_) => true, else => false })
+            let pesa = lists.any(b.partes, x => match x { Sistema(s, v) => s == "fisica" and (v.de["masa"] else 1.0) > 0.0, else => false })
+            es + (if m == "" and not se_ve { ["base {nombre}: para chocar con su malla le falta un aspecto"] } else { [] })
+                + (if m == "" or lists.has(modelos, m) or lists.has(mallas, m) { [] } else { ["base {nombre}: choca con el modelo {m}, que no existe"] })
+                + (if pesa { ["base {nombre}: lo que choca con una malla no puede caer: sácale fisica, ponle masa 0 o usa otra forma"] } else { [] })
+        }
+        else => es
+    }
+    else => es
+})
+
 fn errores_bases(bases: [string: Base], mallas: []string, materiales: []string, modelos: []string) []string =
     fold(keys(bases), [], (acc, k) =>
-        acc + errores_personaje(k, bases[k] else Base()) + fold((bases[k] else Base()).partes, [], (es, p) => es + errores_parte(k, p, mallas, materiales, modelos)))
+        acc + errores_personaje(k, bases[k] else Base()) + errores_malla(k, bases[k] else Base(), mallas, modelos) + fold((bases[k] else Base()).partes, [], (es, p) => es + errores_parte(k, p, mallas, materiales, modelos)))
 
 private fn errores_camara(c: Celda, bases: [string: Base]) []string = match c.refs[c.camara] {
     error(_) => ["celda: no existe la referencia {c.camara}, que es su cámara"]
@@ -115,6 +130,17 @@ fn errores_animaciones(bases: [string: Base], hay: [string: []string]) []string 
     fold(b.partes, es, (acc, p) => match p {
         Animado(ps) => acc + (unique(values(ps.de)) |> filter(a => not lists.has(suyas, a))
             |> map(a => "base {k}: el modelo {modelo} no tiene la animación {a}" + (if len(suyas) == 0 { ", ni ninguna" } else { "; tiene " + join(suyas, ", ") })))
+        else => acc
+    })
+})
+
+// huesos: los de cada modelo. Las capas que nombran uno que no está
+fn errores_capas(bases: [string: Base], huesos: [string: []string]) []string = fold(keys(bases), sin_errores, (es, k) => {
+    let b = bases[k] else Base()
+    let modelo = fold(b.partes, "", (m, p) => match p { Modelo(n) => n, else => m })
+    let suyos = huesos[modelo] else sin_errores
+    fold(b.partes, es, (acc, p) => match p {
+        Animado(ps) => acc + (unique(values(ps.capas)) |> filter(h => not lists.has(suyos, h)) |> map(h => "base {k}: el modelo {modelo} no tiene el hueso {h}; tiene " + join(suyos, ", ")))
         else => acc
     })
 })

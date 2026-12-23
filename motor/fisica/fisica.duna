@@ -1,6 +1,7 @@
 use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "../avmath/q.duna"
+use "../graphics/rayos.duna"
 
 // Medidas sin escalar: la escala del Transform se aplica encima. El cubo de la malla
 // "cubo" mide 1, así que le corresponde Caja(t.Vec3(0.5, 0.5, 0.5))
@@ -10,7 +11,13 @@ type Forma {
     Caja(medio: t.Vec3[float])
     // un segmento de (0, -medio, 0) a (0, medio, 0) con grosor r: mide 2 * (medio + r) de alto
     Capsula(r: float, medio: float)
+    // los triángulos de un modelo, o "" para los del aspecto del objeto: un terreno, una cueva, una
+    // escalera de caracol. Solo para lo que no cae, y se choca desde afuera: por detrás no hay nada.
+    // Los triángulos los pone mallas.duna al armar la escena
+    Malla(modelo: string, arbol: rayos.Arbol, escala: t.Vec3[float])
 }
+
+fn malla(modelo: string) Forma = Malla(modelo, rayos.Arbol([], [], []), v3.ONE)
 
 // Una de las formas con las que choca una entidad. Sin Cuerpo, es estática.
 // friccion: 0 es hielo; entre dos superficies vale la media geométrica de las dos
@@ -45,7 +52,27 @@ fn cuerpo(masa: float) Cuerpo = Cuerpo(masa, v3.ZERO, v3.ZERO, 0.0, false, false
 // lugar: el punto, desde el centro de a
 type Impulso { a: int, b: int, lugar: t.Vec3[float], normal: float, friccion: t.Vec3[float] }
 
+// Bola: giran para cualquier lado alrededor de un punto. Bisagra: solo sobre un eje. Resorte: tira o
+// empuja hasta quedar a largo metros. Cuerda: no deja que se alejen más que largo
+type Clase { Bola, Bisagra, Resorte, Cuerda }
+
+// Dos entidades unidas, que entonces no chocan entre sí; a: -1 es el mundo.
+// en_a y en_b: el punto donde se unen, desde el origen de cada una y en sus ejes; eje_a y eje_b, el de
+// la bisagra; cero: el giro de b visto desde a con el que la bisagra marca 0
+// desde y hasta: entre qué ángulos gira, en radianes; si desde no es menor, da toda la vuelta
+// gira y torque: un motor, a tantos radianes por segundo y con a lo más esa fuerza (N m)
+// ritmo: cuántas veces por segundo va y viene el resorte; amortigua: 0 no se detiene nunca, y con 1 no rebota
+type Junta {
+    a: int, b: int, clase: Clase
+    en_a: t.Vec3[float], en_b: t.Vec3[float]
+    eje_a: t.Vec3[float], eje_b: t.Vec3[float], cero: t.Quat[float]
+    desde: float, hasta: float, gira: float, torque: float
+    largo: float, ritmo: float, amortigua: float
+}
+
 arena Fisica {
+    data Juntas: []Junta = []           // las arma juntas.duna
+    data Tensiones: []float = []        // los impulsos de cada una, de un subpaso a otro
     data Cuerpos: [int: Cuerpo] = [:]
     data Colisionadores: [int: []Colisionador] = [:]
     data Gravedad: t.Vec3[float] = t.Vec3(0.0, -9.8, 0.0)
@@ -55,6 +82,7 @@ arena Fisica {
     // para un subpaso y los impulsos de los contactos
     data Resto: float = 0.0
     data Impulsos: []Impulso = []
+    data Arboles: [string: rayos.Arbol] = [:]   // los de los modelos con los que se choca
 }
 
 // La forma con la escala aplicada. Una esfera escalada distinto en cada eje sería un
@@ -66,6 +94,7 @@ fn escalar(f: Forma, e: t.Vec3[float]) Forma = match f {
         let r2 = r * max(abs(e.x), abs(e.z))
         Capsula(r2, max((medio + r) * abs(e.y) - r2, 0.0))
     }
+    Malla(m, a, antes) => Malla(m, a, por_eje(antes, e))
 }
 
 private fn por_eje(a: t.Vec3[float], b: t.Vec3[float]) t.Vec3[float] = t.Vec3(a.x * b.x, a.y * b.y, a.z * b.z)
@@ -76,6 +105,7 @@ fn escalado(c: Colisionador, e: t.Vec3[float]) Colisionador = {
     if c.giro == q.I or (e.x == e.y and e.y == e.z) { recto } else {
         match c.forma {
             Esfera(_) => recto
+            Malla(_, _, _) => recto
             Caja(m) => {
                 let (giro, h) = estirar(c.giro, m, e, false)
                 recto with { forma: Caja(h), giro: giro }

@@ -1,0 +1,26 @@
+use "../avmath/types.duna" as t
+use "../graphics/recursos.duna"
+use "pinturas.duna"
+use json
+
+const rojo: recursos.Material = recursos.liso(t.Vec3(0.9, 0.3, 0.3), 0.6, 0.0)
+
+test "el archivo va encima de lo del código, y al sacarlo vuelve lo de antes" {
+    let nada: [string: recursos.Material] = [:]
+    let j = try json.parse(`{"rojo": {"rugosidad": 0.2, "textura": "ladrillo"}, "neon": {"emision": [0, 2, 3]}}`)
+    let r = pinturas.mezclar(j, ["rojo": rojo], nada, nada)
+    let x = try r.todos["rojo"]
+    let n = try r.todos["neon"]
+    assert((try x.valores["rugosidad"]) == [0.2] and (try x.valores["color"]) == (try rojo.valores["color"]) and x.texturas[0] == "ladrillo")
+    assert((try n.valores["emision"]) == [0.0, 2.0, 3.0] and len(r.errores) == 0)
+    // otra vez, no cambia nada
+    assert(pinturas.mezclar(j, r.todos, r.puestas, r.antes) == r)
+    assert(pinturas.mezclar(try json.parse("{{}}"), r.todos, r.puestas, r.antes).todos == ["rojo": rojo])
+}
+
+test "uno mal escrito se avisa, y los demás valen" {
+    let nada: [string: recursos.Material] = [:]
+    let j = try json.parse(`{"rojo": {"brilla": 1}, "azul": {"metal": 1}}`)
+    let r = pinturas.mezclar(j, ["rojo": rojo], nada, nada)
+    assert(len(r.errores) == 1 and starts_with(r.errores[0], "material rojo: ") and (try r.todos["rojo"]) == rojo and contains(r.todos, "azul"))
+}

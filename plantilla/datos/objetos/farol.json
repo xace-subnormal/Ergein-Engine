@@ -1,0 +1,4 @@
+{
+  "aspecto": {"malla": "cubo", "material": "dorado"},
+  "sistemas": {"luz": {"alcance": 8}, "pegado": {}}
+}

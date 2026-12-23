@@ -1,0 +1,76 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../datos/datos.duna"
+use "../datos/instancias.duna"
+use "fisica.duna"
+use math
+
+// Cosas unidas: puertas que se empujan, cadenas, puentes, una lámpara que cuelga. Las dos partes se
+// miden como están puestas en la escena, y el sistema "junta" va en una de ellas:
+//   una puerta que se abre 100 grados para cada lado, con la bisagra en su borde:
+//     "junta": {"clase": "bisagra", "x": -0.5, "desde": -100, "hasta": 100}
+//   un eslabón que cuelga del anterior:
+//     "junta": {"a": "eslabon_1", "y": 0.25}
+//   una rueda con motor:      {"a": "carro", "clase": "bisagra", "ex": 1, "ey": 0, "gira": 360, "torque": 200}
+//   una bolsa colgada a 2 m:  {"clase": "cuerda", "y": 0.5, "ay": 2.5}
+// En un resorte o una cuerda, ax, ay y az son el otro extremo: desde el origen de a, en sus ejes, o
+// si es el mundo, desde donde está puesto este. largo en 0 es la distancia que hay al empezar.
+// Lo unido no choca entre sí. Para soltarlo jugando se saca del sistema:
+//   ecs.Miembros = ecs.Miembros with ["junta": remove(ecs.miembros(ecs.Miembros, "junta"), id)]
+// Y para unir jugando se agrega a Puestas, con fisica.Junta
+
+arena Juntas {
+    data Puestas: []fisica.Junta = []
+}
+
+private fn al_reves(r: t.Quat[float]) t.Quat[float] = t.Quat(-r.v, r.w)
+
+fn clase(nombre: string) fisica.Clase = match nombre { "bisagra" => fisica.Bisagra, "resorte" => fisica.Resorte, "cuerda" => fisica.Cuerda, else => fisica.Bola }
+
+// a: con quién, o -1; la y lb: dónde se puso cada uno
+fn armar(a: int, b: int, v: ecs.Valores, la: ecs.Transform, lb: ecs.Transform) fisica.Junta = {
+    let c = clase(ecs.texto(v, "clase"))
+    let en_b = t.Vec3(ecs.valor(v, "x"), ecs.valor(v, "y"), ecs.valor(v, "z"))
+    let punto = lb.pos + q.rotate(lb.rot, en_b)
+    let otro = t.Vec3(ecs.valor(v, "ax"), ecs.valor(v, "ay"), ecs.valor(v, "az"))
+    let lejos = c == fisica.Resorte or c == fisica.Cuerda
+    let en_a = if lejos { if a < 0 { lb.pos + otro } else { otro } } else { q.rotate(al_reves(la.rot), punto - la.pos) }
+    let eje = {
+        let e = v3.normalize_or_zero(t.Vec3(ecs.valor(v, "ex"), ecs.valor(v, "ey"), ecs.valor(v, "ez")))
+        if e == v3.ZERO { v3.J } else { e }
+    }
+    let largo = ecs.valor(v, "largo")
+    fisica.Junta(a, b, c, en_a, en_b, q.rotate(al_reves(la.rot), q.rotate(lb.rot, eje)), eje, q.mul(al_reves(la.rot), lb.rot),
+        math.radians(ecs.valor(v, "desde")), math.radians(ecs.valor(v, "hasta")), math.radians(ecs.valor(v, "gira")), ecs.valor(v, "torque"),
+        if largo > 0.0 { largo } else { v3.length(la.pos + q.rotate(la.rot, en_a) - punto) }, ecs.valor(v, "ritmo"), ecs.valor(v, "amortigua"))
+}
+
+fn de_escena(ms: [int: ecs.Valores], origenes: [int: datos.Origen]) []fisica.Junta = {
+    let nada: []fisica.Junta = []
+    if len(ms) == 0 { nada } else {
+        let ids: [string: int] = fold(keys(origenes), [:], (m, id) => m with [(origenes[id] else datos.Origen()).nombre: id])
+        fold(keys(ms), nada, (r, id) => {
+            let v = ms[id] else ecs.sin_valores
+            let con = ecs.texto(v, "a")
+            let suyo = (origenes[id] else datos.Origen()).que.lugar
+            if con == "" { r + [armar(-1, id, v, ecs.sin_transform, suyo)] } else {
+                // si el otro se quitó, queda suelto
+                match ids[con] { ok(a) => r + [armar(a, id, v, (origenes[a] else datos.Origen()).que.lugar, suyo)], error(_) => r }
+            }
+        })
+    }
+}
+
+process unir
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Miembros, instancias.Origenes, Puestas
+    update fisica.Juntas
+= {
+    let ms = ecs.miembros(ecs.Miembros, "junta")
+    if len(ms) > 0 or len(Puestas) > 0 or len(fisica.Juntas) > 0 {
+        let js = de_escena(ms, instancias.Origenes) + Puestas
+        if js != fisica.Juntas { fisica.Juntas = js }
+    }
+}

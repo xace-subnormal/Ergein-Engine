@@ -1,0 +1,123 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../graphics/mesh.duna"
+use "fisica.duna"
+use "mallas.duna"
+use "paso.duna"
+use "rayo.duna"
+
+const nada: []fisica.Impulso = []
+const g: t.Vec3[float] = t.Vec3(0.0, -9.8, 0.0)
+
+fn malla(ps: []t.Vec3[float], is: []int) mesh.Malla = mesh.Malla(ps, [], [], [], is, [], t.Vec2(0.0, 0.0), 0.0, [], [])
+
+fn con(ms: []mesh.Malla) fisica.Colisionador = fisica.solido(fisica.Malla("x", mallas.arbol(ms), v3.ONE))
+
+// Un terreno de n x n cuadrados de 1 m, con la altura que diga f
+fn terreno(n: int, f: fn(float, float) float) mesh.Malla = {
+    let m = n + 1
+    let ps = range(m * m) |> map(i => {
+        let x = float(i % m) - float(n) / 2.0
+        let z = float(i / m) - float(n) / 2.0
+        t.Vec3(x, f(x, z), z)
+    })
+    malla(ps, fold(range(n * n), [], (r, k) => {
+        let i = k / n * m + k % n
+        r + [i, i + m, i + 1, i + 1, i + m, i + m + 1]
+    }))
+}
+
+fn suelo(m: mesh.Malla) paso.Item = paso.item(0, ecs.en(v3.ZERO), fisica.cuerpo(0.0), [con([m])])
+
+fn segundos(is: []paso.Item, s: float) []paso.Item = fold(range(int(s * 60.0)), (is, nada), (e, k) => {
+    let a = paso.avanzar(e.0, e.1, g, 0.0, 1.0 / 60.0)
+    (a.items, a.impulsos)
+}).0
+
+const cubo: fisica.Forma = fisica.Caja(t.Vec3(0.5, 0.5, 0.5))
+
+test "sobre una malla plana se apoyan una esfera, una cápsula y una caja" {
+    let plano = suelo(terreno(10, (x, z) => 0.0))
+    let formas = [(fisica.Esfera(0.4), 0.4), (fisica.Capsula(0.3, 0.5), 0.8), (cubo, 0.5)]
+    let mal = range(3) |> filter(k => {
+        let e = segundos([plano, paso.item(1, ecs.en(t.Vec3(0.13, 1.5, 0.21)), fisica.cuerpo(1.0), [fisica.solido(formas[k].0)])], 3.0)
+        abs(e[1].tr.pos.y - formas[k].1) > 0.02 or v3.length(e[1].cuerpo.vel) > 0.05
+    })
+    assert(mal == [])
+}
+
+test "al deslizarse por el piso no tropieza donde se unen los triángulos" {
+    let plano = suelo(terreno(20, (x, z) => 0.0))
+    let liso = fisica.solido(cubo) with { friccion: 0.0 }
+    let c = fisica.cuerpo(1.0) with { vel: t.Vec3(3.0, 0.0, 0.7) }
+    let e = segundos([plano, paso.item(1, ecs.en(t.Vec3(-6.0, 0.5, -0.4)), c, [liso])], 3.0)
+    assert(abs(e[1].cuerpo.vel.x - 3.0) < 0.02 and abs(e[1].cuerpo.vel.y) < 0.02 and v3.length(e[1].cuerpo.giro) < 0.05)
+    let b = segundos([plano, paso.item(1, ecs.en(t.Vec3(-6.0, 0.4, -0.4)), c, [fisica.solido(fisica.Esfera(0.4)) with { friccion: 0.0 }])], 3.0)
+    assert(abs(b[1].cuerpo.vel.x - 3.0) < 0.02 and abs(b[1].tr.pos.y - 0.4) < 0.02)
+}
+
+test "en un valle la esfera va y viene sin hundirse ni salirse" {
+    let valle = suelo(terreno(12, (x, z) => (x * x + z * z) * 0.05))
+    let e = segundos([valle, paso.item(1, ecs.en(t.Vec3(3.0, 2.0, 0.0)), fisica.cuerpo(1.0), [fisica.solido(fisica.Esfera(0.4))])], 10.0)
+    let p = e[1].tr.pos
+    // sobre triángulos de 1 m el fondo no llega a ser una curva
+    let suelo_ = (p.x * p.x + p.z * p.z) * 0.05
+    assert(hypot(p.x, p.z) < 3.2 and p.y - suelo_ > 0.37 and p.y - suelo_ < 0.55)
+}
+
+// Las caras de un cubo de lado 2 hacia afuera
+fn bloque() mesh.Malla = {
+    let ps = range(8) |> map(i => t.Vec3(float(i % 2) * 2.0 - 1.0, float(i / 2 % 2) * 2.0 - 1.0, float(i / 4) * 2.0 - 1.0))
+    malla(ps, [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5])
+}
+
+test "una pared de malla frena, y no deja pasar" {
+    let is = [paso.item(0, ecs.en(v3.ZERO), fisica.cuerpo(0.0), [con([bloque()])]),
+        paso.item(1, ecs.en(t.Vec3(-3.0, 0.0, 0.2)), fisica.cuerpo(1.0) with { vel: v3.I * 4.0, sin_peso: true }, [fisica.solido(fisica.Esfera(0.3))])]
+    let e = segundos(is, 2.0)
+    assert(abs(e[1].tr.pos.x + 1.3) < 0.02)
+}
+
+test "un cubo sobre un bloque de malla girado y escalado" {
+    let tr = ecs.Transform(t.Vec3(0.0, -2.0, 0.0), q.axis_angle(v3.J, 0.5), t.Vec3(3.0, 2.0, 3.0))
+    let e = segundos([paso.item(0, tr, fisica.cuerpo(0.0), [con([bloque()])]), paso.item(1, ecs.en(t.Vec3(0.3, 1.5, 0.1)), fisica.cuerpo(1.0), [fisica.solido(cubo)])], 3.0)
+    assert(abs(e[1].tr.pos.y - 0.5) < 0.02 and v3.length(e[1].cuerpo.vel) < 0.05)
+}
+
+test "un cubo a medias en el borde se cae" {
+    let e = segundos([paso.item(0, ecs.en(t.Vec3(0.0, -1.0, 0.0)), fisica.cuerpo(0.0), [con([bloque()])]), paso.item(1, ecs.en(t.Vec3(1.2, 0.6, 0.0)), fisica.cuerpo(1.0), [fisica.solido(cubo)])], 3.0)
+    assert(e[1].tr.pos.y < -1.5)
+}
+
+// ------------------------------------------------ rayos
+
+fn uno(id: int, p: t.Vec3[float], f: fisica.Forma) paso.Item = paso.item(id, ecs.en(p), fisica.cuerpo(0.0), [fisica.solido(f)])
+
+fn cerca(a: t.Vec3[float], b: t.Vec3[float]) bool = v3.length(a - b) < 0.0001
+
+test "un rayo da en lo más cercano, con su normal" {
+    let is = [uno(1, v3.K * 5.0, fisica.Esfera(1.0)), uno(2, v3.K * 9.0, cubo), uno(3, v3.I * 4.0, cubo), uno(4, v3.J * 6.0, fisica.Capsula(0.5, 1.0))]
+    let a = rayo.lanzar(is, v3.ZERO, v3.K * 3.0, 20.0, [])
+    assert(a.id == 1 and abs(a.lejos - 4.0) < 0.0001 and cerca(a.normal, -v3.K) and cerca(a.punto, v3.K * 4.0))
+    assert(rayo.lanzar(is, v3.ZERO, v3.K, 20.0, [1]).id == 2 and rayo.lanzar(is, v3.ZERO, v3.K, 3.0, []).id == -1)
+    let b = rayo.lanzar(is, v3.ZERO, v3.I, 20.0, [])
+    assert(b.id == 3 and abs(b.lejos - 3.5) < 0.0001 and cerca(b.normal, -v3.I))
+    let c = rayo.lanzar(is, v3.ZERO, v3.J, 20.0, [])
+    assert(c.id == 4 and abs(c.lejos - 4.5) < 0.0001 and cerca(c.normal, -v3.J))
+    let d = rayo.lanzar(is, t.Vec3(-3.0, 6.3, 0.0), v3.I, 20.0, [])
+    assert(d.id == 4 and abs(d.lejos - 2.5) < 0.0001)
+    assert(rayo.se_ven(is, v3.ZERO, v3.K * 3.9, []) and not rayo.se_ven(is, v3.ZERO, v3.K * 4.1, []))
+}
+
+test "un rayo no ve sensores, ni la forma de donde sale" {
+    let is = [paso.item(1, ecs.en(v3.K * 2.0), fisica.cuerpo(0.0), [fisica.sensor(cubo)]), uno(2, v3.ZERO, fisica.Esfera(0.5)), uno(3, v3.K * 6.0, cubo), uno(4, v3.ZERO, fisica.Capsula(0.4, 0.5)), uno(5, v3.ZERO, cubo)]
+    assert(rayo.lanzar(is, v3.ZERO, v3.K, 20.0, []).id == 3)
+}
+
+test "un rayo da en una malla girada y escalada" {
+    let tr = ecs.Transform(v3.K * 10.0, q.axis_angle(v3.J, PI / 2.0), t.Vec3(3.0, 1.0, 1.0))
+    let d = rayo.lanzar([paso.item(1, tr, fisica.cuerpo(0.0), [con([bloque()])])], t.Vec3(0.1, 0.2, 0.0), v3.K, 50.0, [])
+    assert(d.id == 1 and abs(d.lejos - 7.0) < 0.0001 and cerca(d.normal, -v3.K))
+}

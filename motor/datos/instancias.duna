@@ -2,6 +2,8 @@ use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "../ecs/ecs.duna"
 use "../fisica/fisica.duna"
+use "../fisica/mallas.duna"
+use "../graphics/recursos.duna"
 use "datos.duna"
 use "objetos.duna"
 
@@ -60,8 +62,8 @@ fn aplicar(i: datos.Instancia, proximo: int, ps: []Pedido, bases: [string: datos
 // ellos piden. Corre primero en el cuadro, con los pedidos del anterior
 unsafe process atender
     on     changed(Frame)
-    read   objetos.Bases, ecs.CamaraActiva
-    update Pedidos, Proximo, Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+    read   objetos.Bases, ecs.CamaraActiva, recursos.Modelos, recursos.Mallas
+    update Pedidos, Proximo, Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos, fisica.Arboles
 = {
     if len(Pedidos) > 0 and ecs.CamaraActiva >= 0 {
         let c = aplicar(datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, Origenes),
@@ -72,7 +74,9 @@ unsafe process atender
         ecs.Camaras = c.i.camaras
         ecs.Luces = c.i.luces
         ecs.Miembros = c.i.miembros
-        fisica.Colisionadores = c.i.colisionadores
+        let m = mallas.poner(c.i, fisica.Arboles, recursos.Modelos, recursos.Mallas)
+        fisica.Colisionadores = m.colisionadores
+        if len(m.arboles) != len(fisica.Arboles) { fisica.Arboles = m.arboles }
         fisica.Cuerpos = c.i.cuerpos
         Origenes = c.i.origenes
         Proximo = c.proximo

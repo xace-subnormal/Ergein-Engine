@@ -2,7 +2,7 @@ use "../fisica/personaje.duna"
 use "ecs.duna"
 use "animar.duna"
 
-const hay: ecs.Papeles = ecs.Papeles(["quieto": "Idle", "camina": "Walk", "corre": "Run", "salta": "Jump"])
+const hay: ecs.Papeles = ecs.papeles(["quieto": "Idle", "camina": "Walk", "corre": "Run", "salta": "Jump"])
 const suelo: personaje.Estado = personaje.Estado(true, 0.0, false, 0.0, 0.0)
 
 test "el papel sale de cómo se mueve" {
@@ -10,7 +10,7 @@ test "el papel sale de cómo se mueve" {
     let aire = personaje.Estado(false, 0.5, true, 0.0, 0.0)
     assert(animar.papel_de(aire, 1.0, hay) == "salta")
     // sin las otras, camina
-    let pocas = ecs.Papeles(["camina": "Walk"])
+    let pocas = ecs.papeles(["camina": "Walk"])
     assert(animar.papel_de(aire, 1.8, pocas) == "camina")
 }
 
@@ -26,4 +26,19 @@ test "una repite y la otra queda en el final" {
     let m = animar.Marcha("salta", 0.9, "quieto", 0.0, 1.0)
     assert(abs(animar.avanzar(m, "salta", 1.0, 1.0, true, 1.0, 0.3).x - 0.2) < 0.000001)
     assert(animar.avanzar(m, "salta", 1.0, 1.0, false, 1.0, 0.3).x == 1.0)
+}
+
+test "un suceso avisa una sola vez, también al dar la vuelta y en el último instante" {
+    let con = ecs.papeles(["ataca": "Hit"]) with { sucesos: ["ataca": ["golpe": 0.4, "fin": 1.0]] }
+    assert(animar.pasaron(con, "ataca", 0.3, 0.4, 1.0) == [] and animar.pasaron(con, "ataca", 0.4, 0.5, 1.0) == ["golpe"])
+    assert(animar.pasaron(con, "ataca", 0.9, 1.0, 1.0) == ["fin"] and animar.pasaron(con, "ataca", 1.0, 1.0, 1.0) == [])
+    assert(animar.pasaron(con, "ataca", 0.9, 0.45, 1.0) == ["fin", "golpe"] and animar.pasaron(con, "camina", 0.0, 1.0, 1.0) == [])
+}
+
+test "una capa aparece y se va de a poco" {
+    let a = animar.avanzar_capa(animar.sin_capa, "ataca", 1.0, false, 0.09)
+    assert(a.x == 0.09 and abs(a.peso - 0.5) < 0.000001)
+    let b = animar.avanzar_capa(a, "ataca", 1.0, false, 2.0)
+    assert(b.x == 1.0 and b.peso == 1.0)
+    assert(animar.avanzar_capa(b, "", 0.0, false, 0.09).peso < 0.51 and animar.avanzar_capa(b, "", 0.0, false, 1.0).peso == 0.0)
 }
