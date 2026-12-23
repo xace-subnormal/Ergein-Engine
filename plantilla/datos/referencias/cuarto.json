@@ -1,0 +1,17 @@
+{
+  "camara": "camara",
+  "entorno": {"hora":16.0},
+  "refs": {
+    "camara": {"base":"camara_sigue","pos":[0,2,-4]},
+    "cubo": {"base":"cubo_verde","pos":[1.5,0.5,1]},
+    "entrada": {"base":"llegada","pos":[0,0.05,-2.6]},
+    "jugador": {"base":"jugador","pos":[0,0.05,0]},
+    "pared_este": {"base":"bloque","pos":[4,1.25,0],"escala":[0.3,2.5,8.3]},
+    "pared_norte": {"base":"bloque","pos":[0,1.25,4],"escala":[7.7,2.5,0.3]},
+    "pared_oeste": {"base":"bloque","pos":[-4,1.25,0],"escala":[0.3,2.5,8.3]},
+    "pared_sur_1": {"base":"bloque","pos":[-2.25,1.25,-4],"escala":[3.2,2.5,0.3]},
+    "pared_sur_2": {"base":"bloque","pos":[2.25,1.25,-4],"escala":[3.2,2.5,0.3]},
+    "piso": {"base":"bloque","pos":[0,-0.5,-0.5],"escala":[8.3,1,9.3]},
+    "salida": {"base":"umbral","pos":[0,1.25,-4.2],"escala":[1.3,2.5,0.5],"sistemas":{"puerta":{"escena":"paseo","llegada":"frente_puerta"}}}
+  }
+}

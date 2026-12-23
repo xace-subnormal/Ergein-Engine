@@ -89,20 +89,26 @@ private fn leer_ref(j: json.Json) !datos.Referencia = {
     }
 }
 
-private fn valores(sistema: string, j: json.Json) ![string: float] = {
+// Lo que dice de un sistema un objeto, o una referencia que lo cambia
+fn valores(sistema: string, j: json.Json) !ecs.Valores = {
     let ks = json.keys(j)
-    let xs = ks |> map(k => match json.get_num(j, k) { ok(x) => x, error(_) => error("sistema {sistema}: {k} tiene que ser un número") })
-    let v: [string: float] = fold(range(len(ks)), [:], (m, i) => m with [ks[i]: xs[i]])
-    v
+    let es_num = ks |> map(k => match json.get_num(j, k) { ok(_) => true, error(_) => false })
+    let es_texto = ks |> map(k => match json.get_str(j, k) { ok(_) => true, error(_) => false })
+    let raros = range(len(ks)) |> filter(i => not es_num[i] and not es_texto[i])
+    if len(raros) > 0 { error("sistema {sistema}: {ks[raros[0]]} tiene que ser un número o un texto") } else {
+        fold(range(len(ks)), ecs.sin_valores, (v, i) =>
+            if es_num[i] { v with { de: v.de with [ks[i]: json.get_num(j, ks[i]) else 0.0] } }
+            else { v with { textos: v.textos with [ks[i]: json.get_str(j, ks[i]) else ""] } })
+    }
 }
 
-private fn cambios(j: json.Json) ![string: [string: float]] = {
+private fn cambios(j: json.Json) ![string: ecs.Valores] = {
     let vacio: json.Json = json.Null
     let ss = json.get(j, "sistemas") else vacio
     let ks = json.keys(ss)
     let malos = ks |> map(k => match valores(k, json.get(ss, k) else vacio) { ok(_) => "", error(e) => e }) |> filter(e => e != "")
     if len(malos) > 0 { error(malos[0]) } else {
-        fold(ks, datos.sin_cambios, (m, k) => m with [k: valores(k, json.get(ss, k) else vacio) else [:]])
+        fold(ks, datos.sin_cambios, (m, k) => m with [k: valores(k, json.get(ss, k) else vacio) else ecs.sin_valores])
     }
 }
 
@@ -169,13 +175,13 @@ fn cambiar(texto: string, nombre: string, campo: string, v: t.Vec3[float]) !stri
 
 private fn trio(v: t.Vec3[float]) json.Json = json.numbers([v.x, v.y, v.z])
 
-private fn de_valores(v: [string: float]) json.Json = {
-    let fs: [string: json.Json] = fold(keys(v), [:], (m, k) => m with [k: json.Num(v[k] else 0.0)])
-    json.Obj(fs)
+private fn de_valores(v: ecs.Valores) json.Json = {
+    let fs: [string: json.Json] = fold(keys(v.de), [:], (m, k) => m with [k: json.Num(v.de[k] else 0.0)])
+    json.Obj(fold(keys(v.textos), fs, (m, k) => m with [k: json.Str(v.textos[k] else "")]))
 }
 
-private fn de_cambios(c: [string: [string: float]]) json.Json = {
-    let fs: [string: json.Json] = fold(keys(c), [:], (m, k) => m with [k: de_valores(c[k] else [:])])
+private fn de_cambios(c: [string: ecs.Valores]) json.Json = {
+    let fs: [string: json.Json] = fold(keys(c), [:], (m, k) => m with [k: de_valores(c[k] else ecs.sin_valores)])
     json.Obj(fs)
 }
 

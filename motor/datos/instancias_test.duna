@@ -6,7 +6,7 @@ use "datos.duna"
 use "objetos.duna"
 use "instancias.duna"
 
-const conocidos: [string: [string: float]] = ["gira": ["velocidad": 45.0]]
+const conocidos: [string: ecs.Valores] = ["gira": ecs.numeros(["velocidad": 45.0])]
 
 fn bases() ![string: datos.Base] = [
     "ojo": datos.Base([datos.sistema("camara", ["fov": 60.0])]),
@@ -20,12 +20,12 @@ fn mundo(bs: [string: datos.Base]) datos.Instancia =
 
 test "lo que se pone entra a todos sus sistemas, con su velocidad" {
     let bs = try bases()
-    let c = instancias.aplicar(mundo(bs), 0, [instancias.Poner(datos.Referencia("bala", ecs.en(v3.J), ["fisica": ["masa": 7.0]]), v3.K), instancias.poner("bala", ecs.en(v3.I))], bs)
+    let c = instancias.aplicar(mundo(bs), 0, [instancias.Poner(datos.Referencia("bala", ecs.en(v3.J), ["fisica": ecs.numeros(["masa": 7.0])]), v3.K), instancias.poner("bala", ecs.en(v3.I))], bs)
     assert(keys(c.i.transforms) == [0, 1, 2] and keys(c.i.visibles) == [1, 2] and keys(c.i.colisionadores) == [1, 2])
     assert((c.i.transforms[1] else ecs.sin_transform).pos == v3.J)
     assert((c.i.cuerpos[1] else fisica.cuerpo(0.0)).vel == v3.K and (c.i.cuerpos[1] else fisica.cuerpo(0.0)).masa == 7.0 and (c.i.cuerpos[2] else fisica.cuerpo(0.0)).masa == 2.0)
     let giran = ecs.miembros(c.i.miembros, "gira")
-    assert(keys(giran) == [1, 2] and ecs.valor(giran[1] else ecs.Valores([:]), "velocidad") == 45.0)
+    assert(keys(giran) == [1, 2] and ecs.valor(giran[1] else ecs.sin_valores, "velocidad") == 45.0)
 }
 
 test "quitar no deja nada, y su id no se vuelve a usar" {

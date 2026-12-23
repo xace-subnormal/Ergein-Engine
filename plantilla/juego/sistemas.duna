@@ -1,8 +1,11 @@
+use "../motor/ecs/ecs.duna"
+
 // Los sistemas del juego. Un objeto entra a uno nombrándolo, en juego/bases.duna o en su archivo:
 //   datos.sistema("gira", ["velocidad": 60.0])      "sistemas": {"gira": {"velocidad": 60}}
-// Un sistema también puede poner y quitar objetos: ver motor/datos/instancias.duna.
+// Un sistema también puede poner y quitar objetos (motor/datos/instancias.duna), responder cuando el
+// jugador usa algo (motor/ecs/usar.duna) y llevarlo a otra escena (motor/datos/escenas.duna).
 // Para agregarlo: su nombre y sus valores en todos, su process aquí y su start en demo.duna.
-//   "gira": ["velocidad": 45.0],
+//   "gira": ecs.numeros(["velocidad": 45.0]),
 //
 //   process gira
 //       on     changed(Frame)
@@ -13,5 +16,6 @@
 //           tr with { rot: q.normalize(q.mul(q.axis_angle(v3.J, math.radians(ecs.valor(v, "velocidad")) * Frame.dt), tr.rot)) })
 //   }
 
-// Cada sistema con sus valores, y cuánto valen si el objeto no los dice
-const todos: [string: [string: float]] = [:]
+// Cada sistema con sus valores, y cuánto valen si el objeto no los dice. Los que además llevan
+// textos: ecs.Valores(["tamaño": 1.0], ["dice": ""])
+const todos: [string: ecs.Valores] = [:]

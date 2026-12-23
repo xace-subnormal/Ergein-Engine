@@ -11,7 +11,7 @@ use "objetos.duna"
 //   instancias.Pedidos = instancias.Pedidos + [instancias.poner("bala", ecs.en(p))]
 //   instancias.Pedidos = instancias.Pedidos + [instancias.Quitar(id)]
 // Con otros valores que los de su objeto, o ya en movimiento:
-//   instancias.Poner(datos.Referencia("bala", ecs.en(p), ["luz": ["alcance": 9.0]]), vel)
+//   instancias.Poner(datos.Referencia("bala", ecs.en(p), ["luz": ecs.numeros(["alcance": 9.0])]), vel)
 // Da igual si el objeto se describió en el código o en un archivo
 
 type Pedido {

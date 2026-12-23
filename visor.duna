@@ -250,8 +250,8 @@ fn renglones(c: datos.Celda, elegido: string, modo: gizmo.Modo, p: t.Vec3[float]
     }
     let cambios = (c.refs[elegido] else datos.Referencia()).cambios
     let suyos = keys(cambios) |> map(s => {
-        let v = cambios[s] else [:]
-        "solo en este: {s} " + join(keys(v) |> map(k => "{k} {v[k] else 0.0}"), ", ")
+        let v = cambios[s] else ecs.sin_valores
+        "solo en este: {s} " + join((keys(v.de) |> map(k => "{k} {v.de[k] else 0.0}")) + (keys(v.textos) |> map(k => "{k} {v.textos[k] else ""}")), ", ")
     })
     let entrada = if e.eje < 0 { [] } else { ["{campo_de(modo)} {nombres_eje[e.eje]} = {e.texto}_"] }
     let malo = if aviso == "" { [] } else { lines(aviso) }
@@ -758,9 +758,9 @@ update render.Sombras, render.Con
     let pose = pose_de(recursos.Animaciones[modelo] else esqueleto.Poses(), Clip, Time)
     let suyos = escena.referencias(celda, Bases) |> map(o => if len(pose) > 0 and o.malla == modelo and o.material == "" { o with { pose: pose } } else { o })
     let objetos_ = suyos + escena.grilla() + choques + elegido + manijas
-    let armada = datos.armar(celda, Bases)
+    let armada = datos.armar(celda, Bases, 0)
     let luz = if Vigente and Abierto == "" { Horneada.luz } else { horneado.nada }
-    let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo, dibujo.luces(armada.transforms, estaticos.con_canales(armada.luces, celda, luz.canales)), Celda.entorno.clima, horas.momento(Celda.entorno.hora))
+    let e = g.Escena(g.Camara(Vista.pos, gizmo.ejes(Vista), pantalla.fov_y), objetos_, Celda.entorno.luz, Celda.entorno.fondo, dibujo.luces(armada.transforms, estaticos.con_canales(armada.luces, datos.entidades(celda, 0), luz.canales)), Celda.entorno.clima, horas.momento(Celda.entorno.hora))
     let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, luz.lugares, recursos.Animaciones)
     let nada_: []Pass = []
     let c = render.cuadro(e, pantalla.ancho / pantalla.alto, Time, r, if render.Con == recursos.Ubicacion { render.Sombras } else { nada_ })

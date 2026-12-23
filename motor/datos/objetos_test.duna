@@ -7,7 +7,7 @@ use "../fisica/fisica.duna"
 use "datos.duna"
 use "objetos.duna"
 
-const conocidos: [string: [string: float]] = ["gira": ["velocidad": 45.0]]
+const conocidos: [string: ecs.Valores] = ["gira": ecs.numeros(["velocidad": 45.0])]
 
 const barril: string = `{"aspecto": {"modelo": "barril"},
  "choque": {"forma": "capsula", "radio": 0.3, "alto": 1.0, "centro": [0, 0.5, 0]},
@@ -36,7 +36,7 @@ test "cada entidad queda en los sistemas de su objeto, con los valores que no se
 }
 
 test "los errores dicen qué está mal y qué se puede poner" {
-    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, jugador, luz, personaje, sigue, gira")
+    assert(falla(`{"sistemas": {"vuela": {}}}`) == "no existe el sistema vuela; hay camara, fisica, jugador, luz, personaje, puerta, sigue, usable, gira")
     assert(falla(`{"sistemas": {"gira": {"rapidez": 1}}}`) == "sistema gira: no existe rapidez; puede llevar velocidad")
     assert(contains(falla(`{"choque": {"forma": "cono"}}`), "la forma cono no existe"))
     assert(contains(falla(`{"choque": {"forma": "esfera", "radio": 0}}`), "mayor que 0"))
@@ -124,4 +124,13 @@ test "un modelo dice qué animación usa para cada papel" {
     let i = datos.agregar(datos.vacia, 3, "", ecs.sin_transform, b)
     assert(((i.animados[3] else ecs.Papeles([:])).de["camina"] else "") == "Walk")
     assert(contains(falla(`{"aspecto": {"malla": "cubo", "material": "rojo", "animaciones": {}}}`), "solo un modelo"))
+}
+
+test "un sistema lleva números y textos, cada uno en su lugar" {
+    let b = try objetos.leer(`{"sistemas": {"usable": {"texto": "Abrir"}}}`, conocidos)
+    let u = match b.partes[0] { Sistema(_, v) => v, else => ecs.sin_valores }
+    assert(ecs.texto(u, "texto") == "Abrir" and ecs.valor(u, "distancia") == 2.5)
+    assert(falla(`{"sistemas": {"usable": {"texto": 3}}}`) == "sistema usable: texto tiene que ser un texto")
+    assert(falla(`{"sistemas": {"gira": {"velocidad": "mucha"}}}`) == "sistema gira: velocidad tiene que ser un número")
+    assert(falla(`{"sistemas": {"gira": {"velocidad": true}}}`) == "sistema gira: velocidad tiene que ser un número o un texto")
 }

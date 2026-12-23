@@ -1,0 +1,94 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+use "../graphics/types.duna" as g
+use "../datos/datos.duna"
+use "../datos/escenas.duna"
+use "ecs.duna"
+use "usar.duna"
+use "puertas.duna"
+
+const ojos: t.Vec3[float] = t.Vec3(0.0, 1.6, 0.0)
+
+fn cosa(x: float, y: float, z: float, medio: t.Vec3[float]) (ecs.Transform, []fisica.Colisionador) =
+    (ecs.en(t.Vec3(x, y, z)), [fisica.solido(fisica.Caja(medio))])
+
+// Qué se usa de esas cosas (con ids desde 1; el jugador es el 0). Las de usables, a 2.5 m
+fn usa(cosas: [](ecs.Transform, []fisica.Colisionador), usables: []int, dir: t.Vec3[float]) int = {
+    let ts: [int: ecs.Transform] = fold(range(len(cosas)), [0: ecs.sin_transform], (m, i) => m with [i + 1: cosas[i].0])
+    let cs: [int: []fisica.Colisionador] = fold(range(len(cosas)), [0: [fisica.solido(fisica.Capsula(0.3, 0.6))]], (m, i) => m with [i + 1: cosas[i].1])
+    let us: [int: ecs.Valores] = fold(usables, [:], (m, i) => m with [i: ecs.numeros(["distancia": 2.5])])
+    usar.elegir(paso.items(ts, [:], cs), ts, us, 0, ojos, v3.normalize_or_zero(dir))
+}
+
+const chica: t.Vec3[float] = t.Vec3(0.2, 0.2, 0.2)
+
+test "se usa lo que está adelante y cerca" {
+    assert(usa([cosa(0.0, 1.2, 1.5, chica)], [1], v3.K) == 1)
+    assert(usa([cosa(0.0, 1.2, 4.0, chica)], [1], v3.K) == -1)
+    assert(usa([cosa(0.0, 1.2, -1.5, chica)], [1], v3.K) == -1)
+    // si no es usable, no
+    assert(usa([cosa(0.0, 1.2, 1.5, chica)], [], v3.K) == -1)
+}
+
+test "de algo grande cuenta lo que se mira, no su centro" {
+    // una puerta de 3 m de ancho, mirada cerca de la punta
+    assert(usa([cosa(1.4, 1.5, 1.0, t.Vec3(1.5, 1.5, 0.1))], [1], v3.K) == 1)
+}
+
+test "entre varias, la que está más de frente" {
+    let dos = [cosa(-0.5, 1.6, 1.5, chica), cosa(0.5, 1.6, 1.5, chica)]
+    assert(usa(dos, [1, 2], t.Vec3(-0.3, 0.0, 1.0)) == 1 and usa(dos, [1, 2], t.Vec3(0.3, 0.0, 1.0)) == 2)
+}
+
+test "a través de una pared no se usa nada" {
+    let pared = cosa(0.0, 1.5, 0.8, t.Vec3(2.0, 1.5, 0.05))
+    assert(usa([cosa(0.0, 1.6, 1.5, chica), pared], [1], v3.K) == -1)
+}
+
+test "algo sin choque se usa por su lugar" {
+    let sin: []fisica.Colisionador = []
+    assert(usa([(ecs.en(t.Vec3(0.0, 1.6, 1.0)), sin)], [1], v3.K) == 1)
+}
+
+// ------------------------------------------------ puertas y llegadas
+
+fn puerta(escena: string) ecs.Valores = ecs.Valores([:], ["escena": escena, "llegada": "fin"])
+
+test "se cruza la que toca el jugador, si no hay que usarla" {
+    let ps = [3: puerta("a"), 4: puerta("b"), 5: puerta("c")]
+    assert(puertas.tocadas(ps, [4: ecs.sin_valores], [3: [0, 9], 4: [0], 5: [9]], 0) == [3])
+    assert(puertas.destino(ps[3] else ecs.sin_valores) == escenas.Destino("a", "fin"))
+}
+
+fn bases() [string: datos.Base] = [
+    "ojo": datos.Base([datos.sistema("camara", [:])]),
+    "yo": datos.Base([datos.sistema("jugador", [:])]),
+    "nada": datos.Base([]),
+    "umbral": datos.Base([datos.Solido(fisica.sensor(fisica.Esfera(1.0))), datos.Sistema("puerta", ecs.Valores([:], ["escena": "", "llegada": ""]))]),
+    "muda": datos.Base([datos.Sistema("puerta", ecs.Valores([:], ["escena": "a", "llegada": ""]))]),
+]
+
+fn celda(refs: [string: datos.Referencia]) datos.Celda =
+    datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0, g.despejado, -1.0, 0.0))
+
+test "el jugador aparece en la llegada, y mirando como ella" {
+    let alla = ecs.en(v3.I * 7.0) with { rot: q.axis_angle(v3.J, 1.0) }
+    let c = celda(["fin": datos.en("nada", alla), "yo": datos.en("yo", ecs.sin_transform)])
+    let r = try escenas.llegar(c, bases(), "fin")
+    let yo = (try r.refs["yo"]).lugar
+    assert(yo.pos == v3.I * 7.0 and abs(datos.vuelta(yo.rot) - 1.0) < 0.000001)
+    assert(try escenas.llegar(c, bases(), "") == c)
+    assert((match escenas.llegar(c, bases(), "otra") { ok(_) => "", error(e) => e }) == "no existe la llegada otra")
+}
+
+test "una puerta mal puesta se avisa" {
+    let a = datos.en("umbral", ecs.sin_transform)
+    let b = a with { cambios: ["puerta": ecs.Valores([:], ["escena": "x"])] }
+    let bien = a with { cambios: ["puerta": ecs.Valores([:], ["escena": "a"])] }
+    let es = escenas.errores_puertas(celda(["a": a, "b": b, "c": bien, "d": datos.en("muda", ecs.sin_transform)]), bases(), ["a"])
+    assert(es == ["referencia a: a la puerta le falta a qué escena lleva", "referencia b: la puerta lleva a la escena x, que no existe",
+        "referencia d: a la puerta le falta el sistema usable, o un choque que sea sensor"])
+}

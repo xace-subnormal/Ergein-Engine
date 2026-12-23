@@ -1,0 +1,57 @@
+use "../fisica/fisica.duna"
+use "../datos/escenas.duna"
+use "ecs.duna"
+use "jugador.duna"
+use "usar.duna"
+use lists
+
+// El sistema "puerta" lleva a otra escena:
+//   "sistemas": {"puerta": {"escena": "cueva", "llegada": "entrada"}, "usable": {"texto": "Entrar"}}
+// escena es el nombre de su archivo, y llegada, una referencia de ella: ahí aparece el jugador.
+// Si además es usable, se pasa con e; si no, al cruzar una de sus formas, que tiene que ser un
+// sensor
+
+arena Puertas {
+    data Dentro: []int = []         // las que el jugador está cruzando
+    data Vino: int = -1             // el jugador para el que vale Dentro
+    data Recien: float = 0.0        // segundos desde que llegó
+}
+
+// Al llegar se puede aparecer dentro de una puerta: solo cuenta después de salir de ella
+private const espera: float = 0.2
+
+fn tocadas(puertas: [int: ecs.Valores], usables: [int: ecs.Valores], toques: [int: []int], quien: int) []int =
+    keys(puertas) |> filter(id => not contains(usables, id) and lists.has(toques[id] else [], quien))
+
+fn destino(v: ecs.Valores) escenas.Destino = escenas.Destino(ecs.texto(v, "escena"), ecs.texto(v, "llegada"))
+
+process cruzar
+    on     changed(Frame)
+    read   Frame, ecs.Miembros, fisica.Toques, jugador.Quien
+    update Dentro, Vino, Recien
+    write  escenas.Pedida
+= {
+    let ps = ecs.miembros(ecs.Miembros, "puerta")
+    if Vino != jugador.Quien {
+        Vino = jugador.Quien
+        Recien = 0.0
+    }
+    if len(ps) > 0 {
+        let ahora = tocadas(ps, ecs.miembros(ecs.Miembros, "usable"), fisica.Toques, jugador.Quien)
+        let nuevas = ahora |> filter(id => not lists.has(Dentro, id))
+        if Recien < espera { Recien = Recien + min(Frame.dt, 0.05) }
+        else if len(nuevas) > 0 { escenas.Pedida = destino(ps[nuevas[0]] else ecs.sin_valores) }
+        if ahora != Dentro { Dentro = ahora }
+    }
+}
+
+process abrir
+    on     each(usar.Usado)
+    read   usar.Usado, ecs.Miembros
+    write  escenas.Pedida
+= {
+    match ecs.miembros(ecs.Miembros, "puerta")[usar.Usado] {
+        ok(v) => { escenas.Pedida = destino(v) }
+        error(_) => {}
+    }
+}

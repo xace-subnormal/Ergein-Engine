@@ -1,4 +1,6 @@
 use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
 use "../ecs/ecs.duna"
 use "../graphics/types.duna" as g
 use "../fisica/fisica.duna"
@@ -24,12 +26,15 @@ type Parte {
 type Base { partes: []Parte }
 
 // Para describir una base con código. Vale para todos, también "fisica", "luz" y "camara"
-fn sistema(nombre: string, valores: [string: float]) Parte = Sistema(nombre, ecs.Valores(valores))
+fn sistema(nombre: string, valores: [string: float]) Parte = Sistema(nombre, ecs.numeros(valores))
 
-// cambios: los valores que en esta son otros que en su base: ["luz": ["alcance": 12.0]]
-type Referencia { base: string, lugar: ecs.Transform, cambios: [string: [string: float]] }
+// Uno que además lleva textos: sistema_con("usable", ["distancia": 3.0], ["texto": "Abrir"])
+fn sistema_con(nombre: string, valores: [string: float], textos: [string: string]) Parte = Sistema(nombre, ecs.Valores(valores, textos))
 
-const sin_cambios: [string: [string: float]] = [:]
+// cambios: los valores que en esta son otros que en su base: ["luz": ecs.numeros(["alcance": 12.0])]
+type Referencia { base: string, lugar: ecs.Transform, cambios: [string: ecs.Valores] }
+
+const sin_cambios: [string: ecs.Valores] = [:]
 
 fn en(base: string, lugar: ecs.Transform) Referencia = Referencia(base, lugar, sin_cambios)
 
@@ -39,7 +44,7 @@ fn propia(r: Referencia, bases: [string: Base]) Base = {
     if len(r.cambios) == 0 { b } else {
         Base(b.partes |> map(p => match p {
             Sistema(nombre, v) => match r.cambios[nombre] {
-                ok(c) => Sistema(nombre, ecs.Valores(fold(keys(c), v.de, (m, k) => m with [k: c[k] else 0.0])))
+                ok(c) => Sistema(nombre, ecs.encima(v, c))
                 error(_) => p
             }
             else => p
@@ -110,14 +115,21 @@ fn errores_animaciones(bases: [string: Base], hay: [string: []string]) []string 
     })
 })
 
+// Un valor que no es de la clase que lleva su sistema: un texto por un número, o al revés
+fn errores_clase(sistema: string, dados: ecs.Valores, hay: ecs.Valores) []string =
+    (keys(dados.de) |> filter(k => contains(hay.textos, k)) |> map(k => "sistema {sistema}: {k} tiene que ser un texto"))
+    + (keys(dados.textos) |> filter(k => contains(hay.de, k)) |> map(k => "sistema {sistema}: {k} tiene que ser un número"))
+
 // Solo se puede cambiar un valor que la base ya tiene
 fn errores_cambios(nombre: string, r: Referencia, b: Base) []string = {
     let nada: []string = []
     fold(keys(r.cambios), nada, (es, s) => {
         let suyos = b.partes |> filter(p => es_de(p, s))
         if len(suyos) == 0 { es + ["{nombre}: {r.base} no está en el sistema {s}"] } else {
-            let hay = match suyos[0] { Sistema(_, v) => v.de, else => [:] }
-            es + (keys(r.cambios[s] else [:]) |> filter(k => not contains(hay, k)) |> map(k => "{nombre}: el sistema {s} no tiene {k}; tiene " + join(keys(hay), ", ")))
+            let hay = match suyos[0] { Sistema(_, v) => v, else => ecs.sin_valores }
+            let dados = r.cambios[s] else ecs.sin_valores
+            es + (ecs.nombres(dados) |> filter(k => not lists.has(ecs.nombres(hay), k)) |> map(k => "{nombre}: el sistema {s} no tiene {k}; tiene " + join(ecs.nombres(hay), ", ")))
+                + (errores_clase(s, dados, hay) |> map(e => "{nombre}: {e}"))
         }
     })
 }
@@ -134,9 +146,16 @@ fn errores_celda(c: Celda, bases: [string: Base]) []string =
 // ------------------------------------------------ instanciar
 
 // La entidad de cada referencia: su posición en el orden de los nombres
-fn entidades(c: Celda) [string: int] = {
+// a partir de desde
+fn entidades(c: Celda, desde: int) [string: int] = {
     let ks = keys(c.refs)
-    range(len(ks)) |> fold([:], (m, i) => m with [ks[i]: i])
+    range(len(ks)) |> fold([:], (m, i) => m with [ks[i]: desde + i])
+}
+
+// Hacia dónde queda de frente algo con ese giro, en radianes alrededor de y
+fn vuelta(rot: t.Quat[float]) float = {
+    let f = q.rotate(rot, v3.K)
+    atan2(f.x, f.z)
 }
 
 // La luz con esos valores, vista desde el objeto
@@ -197,12 +216,12 @@ fn quitar(i: Instancia, id: int) Instancia = i with {
 
 fn instanciar(c: Celda, bases: [string: Base]) !Instancia = {
     let es = errores_celda(c, bases)
-    if len(es) > 0 { error(join(es, "\n")) } else { armar(c, bases) }
+    if len(es) > 0 { error(join(es, "\n")) } else { armar(c, bases, 0) }
 }
 
 // Sin revisar: lo que usa una base que no existe solo queda con su lugar
-fn armar(c: Celda, bases: [string: Base]) Instancia = {
-    let ids = entidades(c)
+fn armar(c: Celda, bases: [string: Base], desde: int) Instancia = {
+    let ids = entidades(c, desde)
     fold(keys(c.refs), vacia with { camara: ids[c.camara] else -1 }, (acc, k) => {
         let r = c.refs[k] else Referencia()
         agregar(acc, ids[k] else -1, k, r.lugar, propia(r, bases))

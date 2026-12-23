@@ -1,0 +1,121 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/m3.duna"
+use "../avmath/q.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+use "../fisica/personaje.duna"
+use "ecs.duna"
+use "jugador.duna"
+use "camara.duna"
+use lists
+
+// El sistema "usable": el jugador lo usa con e. Es lo que más de frente tiene de lo que está a
+// menos de su distancia, contada desde los ojos, y que nada tape. Qué pasa después lo dice un
+// sistema del juego, que corre una vez por cada uso:
+//
+//   process abrir
+//       on     each(usar.Usado)
+//       read   usar.Usado, ecs.Miembros
+//       update ecs.Transforms
+//   = {
+//       if contains(ecs.miembros(ecs.Miembros, "cofre"), usar.Usado) { ... }
+//   }
+
+arena Usar {
+    data Mirado: int = -1       // lo que se usaría ahora, o -1
+    data Usado: int = -1
+    data Apretada: bool = false
+}
+
+const tecla: string = "e"
+
+private const cono: float = 0.82        // el coseno de unos 35 grados
+private const cada: float = 0.2
+private const grosor: float = 0.05
+
+// El punto de una forma más cercano a p. c ya está escalado, y su centro va desde tr.pos
+fn cercano(c: fisica.Colisionador, tr: ecs.Transform, p: t.Vec3[float]) t.Vec3[float] = {
+    let o = tr.pos + q.rotate(tr.rot, c.centro)
+    let m = q.to_m3(q.mul(tr.rot, c.giro))
+    let l = m3.apply(m3.transpose(m), p - o)
+    let en_eje = match c.forma { Capsula(_, medio) => v3.J * min(max(l.y, -medio), medio), else => v3.ZERO }
+    let radio = match c.forma { Esfera(r) => r, Capsula(r, _) => r, else => 0.0 }
+    let d = l - en_eje
+    let en = match c.forma {
+        Caja(h) => t.Vec3(min(max(l.x, -h.x), h.x), min(max(l.y, -h.y), h.y), min(max(l.z, -h.z), h.z))
+        else => en_eje + d * min(1.0, radio / max(v3.length(d), 0.000001))
+    }
+    o + m3.apply(m, en)
+}
+
+// Un punto de algo que se puede usar; frente: el coseno del ángulo con el que se lo mira
+type Punto { id: int, en: t.Vec3[float], frente: float, lejos: float }
+
+private const nada: Punto = Punto(-1, v3.ZERO, -1.0, 0.0)
+
+// El punto de sus formas que está más de frente, a no más de distancia
+fn mejor(id: int, tr: ecs.Transform, cols: []fisica.Colisionador, ojos: t.Vec3[float], dir: t.Vec3[float], distancia: float) Punto = {
+    let n = int(distancia / cada) + 1
+    let m = max(len(cols), 1)
+    fold(range(n * m), nada, (b, k) => {
+        let mira = ojos + dir * (cada * float(k / m + 1))
+        // sin formas, cuenta su lugar
+        let en = if len(cols) == 0 { tr.pos } else { cercano(cols[k % m], tr, mira) }
+        let d = en - ojos
+        let lejos = v3.length(d)
+        let frente = if lejos < 0.05 { 1.0 } else { v3.dot(d, dir) / lejos }
+        if lejos <= distancia and frente > b.frente + 0.0001 { Punto(id, en, frente, lejos) } else { b }
+    })
+}
+
+// Si algo sólido tapa ese punto; ni el jugador ni el mismo objeto cuentan
+private fn tapado(is: []paso.Item, yo: int, p: Punto, ojos: t.Vec3[float]) bool = {
+    let hasta = p.lejos - grosor * 2.0
+    let n = int(ceil(max(hasta, 0.0) / (grosor * 2.0)))
+    let vs = personaje.vecinas(is |> filter(i => i.id != p.id), yo, (ojos + p.en) / 2.0, p.lejos / 2.0 + grosor)
+    if n == 0 or len(vs) == 0 { false } else {
+        let d = v3.normalize_or_zero(p.en - ojos)
+        len(personaje.probar(fisica.Esfera(grosor), q.I, range(n) |> map(k => ojos + d * (hasta * float(k + 1) / float(n))), vs)) > 0
+    }
+}
+
+// Lo que usaría quien mira desde ojos hacia dir, o -1
+fn elegir(is: []paso.Item, ts: [int: ecs.Transform], us: [int: ecs.Valores], yo: int, ojos: t.Vec3[float], dir: t.Vec3[float]) int = {
+    let sin: []fisica.Colisionador = []
+    let formas: [int: paso.Item] = fold(is |> filter(i => contains(us, i.id)), [:], (m, i) => m with [i.id: i])
+    let ps = keys(us)
+        |> filter(id => id != yo and contains(ts, id))
+        |> map(id => {
+            let distancia = ecs.valor(us[id] else ecs.sin_valores, "distancia")
+            match formas[id] {
+                ok(i) => mejor(id, i.tr, i.cols, ojos, dir, distancia)
+                error(_) => mejor(id, ts[id] else ecs.sin_transform, sin, ojos, dir, distancia)
+            }
+        })
+        |> filter(p => p.id >= 0 and p.frente >= cono)
+    // de los que están igual de frente, el más cercano
+    let orden = sort_by(ps, p => (1.0 - p.frente) + p.lejos * 0.02)
+    let vistos = orden |> filter(p => not tapado(is, yo, p, ojos))
+    if len(vistos) == 0 { -1 } else { vistos[0].id }
+}
+
+// unsafe para cortar el ciclo: corre primero en el cuadro, y así lo que un sistema haga con
+// Usado puede cambiar cualquier cosa
+unsafe process mirar
+    on     changed(Frame)
+    read   Keys, ecs.Transforms, ecs.Miembros, fisica.Cuerpos, fisica.Colisionadores, jugador.Quien, jugador.Mira
+    update Mirado, Apretada
+    write  Usado
+= {
+    let us = ecs.miembros(ecs.Miembros, "usable")
+    let yo = jugador.Quien
+    let id = if len(us) == 0 or not contains(ecs.Transforms, yo) { -1 } else {
+        let ojos = (ecs.Transforms[yo] else ecs.sin_transform).pos + v3.J * camara.alto_de(ecs.Miembros)
+        elegir(paso.items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores), ecs.Transforms, us, yo, ojos, q.rotate(camara.mirando(jugador.Mira), v3.K))
+    }
+    if id != Mirado { Mirado = id }
+    let ahora = lists.has(Keys, tecla)
+    if ahora and not Apretada and id >= 0 { Usado = id }
+    if ahora != Apretada { Apretada = ahora }
+}

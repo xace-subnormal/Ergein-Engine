@@ -1,0 +1,39 @@
+use "ecs.duna"
+use "usar.duna"
+use graphics
+use sandstorm
+
+// Escribe abajo, en el medio, lo que se puede hacer con lo que se mira: "E  Abrir". Un juego con
+// su propia interfaz no arranca mostrar, y lee usar.Mirado
+
+arena Letrero { data Puesto: string = "" }
+
+const ancho: int = 960
+const alto: int = 540
+
+fn frase(ms: [string: [int: ecs.Valores]], mirado: int) string = match ecs.miembros(ms, "usable")[mirado] {
+    ok(v) => upper(usar.tecla) + "  " + ecs.texto(v, "texto")
+    error(_) => ""
+}
+
+process mostrar
+    on     changed(usar.Mirado)
+    read   usar.Mirado, ecs.Miembros
+    update Puesto
+    write  Screen
+= {
+    let dice = frase(ecs.Miembros, usar.Mirado)
+    if dice != Puesto {
+        Puesto = dice
+        let largo = len(graphics.text(dice, 0, 0, 2, graphics.white).bits) / 7 * 12
+        let y0 = alto * 7 / 8
+        let x = graphics.text(dice, (ancho - largo) / 2, y0, 2, graphics.white)
+        Screen = range(ancho * alto) |> map(k => {
+            let y = k / ancho
+            if y < y0 or y > y0 + 18 { sandstorm.transparent }
+            else if graphics.in_text(x, k % ancho, y) { graphics.white }
+            else if graphics.in_text(x, k % ancho - 2, y - 2) { graphics.black }
+            else { sandstorm.transparent }
+        })
+    }
+}

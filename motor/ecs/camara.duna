@@ -16,6 +16,13 @@ arena Seguir { data Atraso: float = 0.0 }
 
 private const radio: float = 0.2
 private const cada: float = 0.15
+private const muy_cerca: float = 0.6
+
+// A qué altura del jugador están los ojos
+fn alto_de(ms: [string: [int: ecs.Valores]]) float = {
+    let vs = values(ecs.miembros(ms, "sigue"))
+    if len(vs) == 0 { 1.6 } else { ecs.valor(vs[0], "alto") }
+}
 
 // Al pasar un escalón el jugador cambia de altura de golpe, y la cámara lo alcanza de a poco.
 // En todo lo demás (saltos, caídas, ascensores) va exactamente con él
@@ -46,7 +53,7 @@ process seguir
         match ecs.Transforms[jugador.Quien] {
             error(_) => {}
             ok(tr) => {
-                let v = ms[id] else ecs.Valores([:])
+                let v = ms[id] else ecs.sin_valores
                 let falta = atraso(Atraso, (personaje.Estados[jugador.Quien] else personaje.inicial).corrido, Frame.dt)
                 Atraso = falta
                 let y = tr.pos.y - falta
@@ -56,7 +63,8 @@ process seguir
                 let pos = if distancia < cada { ojos } else {
                     alejar(paso.items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores), jugador.Quien, ojos, rot, distancia)
                 }
-                if distancia < cada { oculta = jugador.Quien }
+                // también cuando una pared la empuja hasta quedar dentro del jugador
+                if v3.length(pos - ojos) < muy_cerca { oculta = jugador.Quien }
                 ecs.Transforms = ecs.Transforms with [id: ecs.Transform(pos, rot, v3.ONE)]
             }
         }

@@ -73,12 +73,12 @@ test "una base con malla y material que no existen" {
 
 test "una referencia cambia solo los valores que dice, y solo en ella" {
     let bs = bases() with ["farol": datos.Base([datos.sistema("luz", ["alcance": 5.0, "rojo": 1.0, "fuerza": 2.0]), datos.sistema("gira", ["velocidad": 1.0])])]
-    let otra = datos.Referencia("farol", ecs.sin_transform, ["luz": ["alcance": 12.0]])
+    let otra = datos.Referencia("farol", ecs.sin_transform, ["luz": ecs.numeros(["alcance": 12.0])])
     // a = 0, b = 1, ojo = 2
     let i = try datos.instanciar(celda(["a": otra, "b": en("farol", 0.0), "ojo": en("camara", 0.0)]), bs)
     assert((try i.luces[0]).alcance == 12.0 and (try i.luces[1]).alcance == 5.0)
     assert((try i.luces[0]).color == (try i.luces[1]).color)
-    let mal = datos.Referencia("farol", ecs.sin_transform, ["luz": ["largo": 1.0], "fisica": ["masa": 1.0]])
+    let mal = datos.Referencia("farol", ecs.sin_transform, ["luz": ecs.numeros(["largo": 1.0]), "fisica": ecs.numeros(["masa": 1.0])])
     let es = datos.errores_celda(celda(["a": mal, "ojo": en("camara", 0.0)]), bs)
     assert(es == ["referencia a: farol no está en el sistema fisica", "referencia a: el sistema luz no tiene largo; tiene alcance, fuerza, rojo"])
 }

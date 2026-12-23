@@ -81,7 +81,7 @@ process mover
                 let hay = x.value
                 let a = acciones[id] else ninguna
                 let v = (cs[id] else fisica.cuerpo(0.0)).vel
-                let relativa = v3.length(t.Vec3(v.x, 0.0, v.z)) / max(ecs.valor(caminan[id] else ecs.Valores([:]), "velocidad"), 0.01)
+                let relativa = v3.length(t.Vec3(v.x, 0.0, v.z)) / max(ecs.valor(caminan[id] else ecs.sin_valores, "velocidad"), 0.01)
                 let papel = if a.papel != "" { a.papel } else if contains(caminan, id) { papel_de(es[id] else personaje.inicial, relativa, hay) } else { "quieto" }
                 let ritmo = if papel == "camina" { min(max(relativa, 0.4), 1.6) } else { 1.0 }
                 let dura = clip(e, hay, papel).dura

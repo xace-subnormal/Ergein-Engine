@@ -61,7 +61,7 @@ fn bultos(c: datos.Celda, bases: [string: datos.Base], medidas: [string: recurso
 })
 
 fn referencias(c: datos.Celda, bases: [string: datos.Base]) []g.Objeto = {
-    let i = datos.armar(c, bases)
+    let i = datos.armar(c, bases, 0)
     let sin_pose: []f32 = []
     let marcas = i.transforms
         |> filter(e => not contains(i.visibles, e.key))

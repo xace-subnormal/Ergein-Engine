@@ -38,6 +38,17 @@ const todos: [string: datos.Base] = [
     "jugador": datos.Base(persona() + [datos.Dibujo("persona", "azul"), datos.sistema("jugador", [:])]),
     "camara_sigue": datos.Base([datos.sistema("camara", [:]), datos.sistema("sigue", [:])]),
     "bloque": bloque("gris"),
+    // Una puerta que se usa con e, y una que se pasa al cruzarla. Adónde llevan lo dice cada
+    // una en la escena: "sistemas": {"puerta": {"escena": "cuarto", "llegada": "entrada"}}
+    "puerta": datos.Base([
+        datos.Dibujo("cubo", "azul"),
+        datos.Solido(fisica.solido(fisica.Caja(v3.ONE * 0.5))),
+        datos.sistema_con("usable", [:], ["texto": "Entrar"]),
+        datos.sistema("puerta", [:]),
+    ]),
+    "umbral": datos.Base([datos.Solido(fisica.sensor(fisica.Caja(v3.ONE * 0.5))), datos.sistema("puerta", [:])]),
+    // Solo un lugar: donde aparece el jugador al llegar
+    "llegada": datos.Base([]),
     "cubo_rojo": cubo("rojo"),
     "cubo_verde": cubo("verde"),
     "cubo_azul": cubo("azul"),

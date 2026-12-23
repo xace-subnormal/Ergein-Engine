@@ -86,9 +86,8 @@ fn pedido(c: datos.Celda, ps: []hornear.Pieza, ls: []hornear.Lampara, texturas: 
     hornear.Pedido(firma(c, ps, ls), con_corte, ls, cortes, c.entorno.hora >= 0.0, c.entorno.luz)
 }
 
-// Las luces de la escena, con el canal que le tocó a cada una
-fn con_canales(ls: [int: g.Luz], c: datos.Celda, canales: [string: int]) [int: g.Luz] = {
-    let ids = datos.entidades(c)
+// Las luces de la escena, con el canal que le tocó a cada una. ids: ver datos.entidades
+fn con_canales(ls: [int: g.Luz], ids: [string: int], canales: [string: int]) [int: g.Luz] = {
     fold(keys(canales), ls, (r, k) => match r[ids[k] else -1] {
         ok(l) => r with [(ids[k] else -1): l with { canal: canales[k] else -1 }]
         error(_) => r

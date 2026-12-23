@@ -1,0 +1,145 @@
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "../graphics/recursos.duna"
+use "../graphics/horneado.duna"
+use "../graphics/esqueleto.duna"
+use "datos.duna"
+use "celdas.duna"
+use "objetos.duna"
+use "estaticos.duna"
+use "instancias.duna"
+use lists
+use path
+
+// Abre las escenas de datos/referencias/. Para ir a otra mientras se juega:
+//   update escenas.Pedida
+//   escenas.Pedida = escenas.Destino("cueva", "entrada")
+// El jugador de la escena nueva aparece donde está esa referencia, y mirando hacia donde mira
+// ella. Con llegada "", donde lo puso la escena. Lo que había en la anterior desaparece: al
+// volver, está como en el archivo
+
+type Destino { escena: string, llegada: string }
+
+const ninguno: Destino = Destino("", "")
+
+arena Escenas {
+    data Pedida: Destino = ninguno
+    data Actual: string = ""
+    data Vuelta: float = 0.0        // hacia dónde mira el jugador al entrar, en radianes
+}
+
+const carpeta: string = "datos/referencias"
+
+// ------------------------------------------------ las puertas de una escena
+
+private fn valores_de(b: datos.Base, sistema: string) !ecs.Valores = {
+    let suyos = b.partes |> filter(p => datos.es_de(p, sistema))
+    if len(suyos) == 0 { error("no está en {sistema}") } else {
+        match suyos[0] { Sistema(_, v) => v, else => ecs.sin_valores }
+    }
+}
+
+// escenas: las que hay
+fn errores_puertas(c: datos.Celda, bases: [string: datos.Base], escenas: []string) []string = {
+    let nada: []string = []
+    fold(keys(c.refs), nada, (es, k) => {
+        let b = datos.propia(c.refs[k] else datos.Referencia(), bases)
+        match valores_de(b, "puerta") {
+            error(_) => es
+            ok(v) => {
+                let a = ecs.texto(v, "escena")
+                let se_cruza = lists.any(objetos.choques_de(b), x => x.sensor)
+                let se_usa = lists.any(b.partes, p => datos.es_de(p, "usable"))
+                es + (if a == "" { ["referencia {k}: a la puerta le falta a qué escena lleva"] }
+                    else if not lists.has(escenas, a) { ["referencia {k}: la puerta lleva a la escena {a}, que no existe"] } else { nada })
+                    + (if se_cruza or se_usa { nada } else { ["referencia {k}: a la puerta le falta el sistema usable, o un choque que sea sensor"] })
+            }
+        }
+    })
+}
+
+// ------------------------------------------------ llegar
+
+private fn jugador_de(c: datos.Celda, bases: [string: datos.Base]) string =
+    fold(keys(c.refs), "", (j, k) => if j == "" and lists.any((bases[(c.refs[k] else datos.Referencia()).base] else datos.Base()).partes, p => datos.es_de(p, "jugador")) { k } else { j })
+
+// La escena con el jugador en esa referencia
+fn llegar(c: datos.Celda, bases: [string: datos.Base], llegada: string) !datos.Celda = if llegada == "" { c } else {
+    match c.refs[llegada] {
+        error(_) => error("no existe la llegada {llegada}")
+        ok(donde) => {
+            let j = jugador_de(c, bases)
+            match c.refs[j] {
+                error(_) => error("no hay un jugador que llegue a {llegada}")
+                ok(r) => c with { refs: c.refs with [j: r with { lugar: r.lugar with { pos: donde.lugar.pos, rot: donde.lugar.rot } }] }
+            }
+        }
+    }
+}
+
+private fn vuelta(c: datos.Celda, bases: [string: datos.Base]) float =
+    datos.vuelta((c.refs[jugador_de(c, bases)] else datos.en("", ecs.sin_transform)).lugar.rot)
+
+private fn abrir(texto: string, bases: [string: datos.Base], escenas: []string, llegada: string) !datos.Celda = if texto == "" { error("su archivo no está en {carpeta}, o está vacío") } else {
+    let c = try celdas.leer(texto, 960.0 / 540.0)
+    let es = datos.errores_celda(c, bases)
+    let ps = if len(es) > 0 { es } else { errores_puertas(c, bases, escenas) }
+    if len(ps) > 0 { error(join(ps, "\n")) } else { try llegar(c, bases, llegada) }
+}
+
+// unsafe para cortar el ciclo, como instancias.atender: corre primero en el cuadro. Una escena que no
+// se puede abrir corta el programa si es la primera; si no, se avisa y se sigue en la que estaba
+unsafe process cargar
+on     changed(Frame)
+read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Materiales, recursos.Modelos, recursos.Animaciones
+update Pedida, Actual, instancias.Proximo, ecs.Transforms
+write  Vuelta, instancias.Pedidos, recursos.LuzHorneada, recursos.Lugares, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos, fisica.Toques, fisica.Impulsos
+= {
+    if Pedida.escena != "" and recursos.Listo and objetos.Leidos {
+        let va = Pedida
+        Pedida = ninguno
+        if Actual == "" {
+            let es = objetos.Errores + datos.errores_bases(objetos.Bases, keys(recursos.Mallas), keys(recursos.Materiales), keys(recursos.Modelos))
+                + datos.errores_animaciones(objetos.Bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).clips)]))
+            if len(es) > 0 { error(join(es, "\n")) }
+        }
+        let hay = (list_dir(program_path(carpeta)) else []) |> filter(f => ends_with(f, ".json")) |> map(f => path.stem(f))
+        let texto = read_file(program_path("{carpeta}/{va.escena}.json")) else ""
+        match abrir(texto, objetos.Bases, hay, va.llegada) {
+            error(e) => {
+                if Actual == "" { error("escena {va.escena}: {e}") }
+                print("no se puede ir a {va.escena}: {e}")
+            }
+            ok(celda) => {
+                // los ids siguen de largo: lo que un sistema recuerde de la otra escena no se
+                // confunde con lo de esta
+                let desde = fold(keys(ecs.Transforms), instancias.Proximo, (m, id) => max(m, id + 1))
+                let i = datos.armar(celda, objetos.Bases, desde)
+                instancias.Proximo = desde + len(celda.refs)
+                instancias.Pedidos = []
+                Actual = va.escena
+                Vuelta = vuelta(celda, objetos.Bases)
+                ecs.Transforms = i.transforms
+                ecs.Visibles = i.visibles
+                ecs.Animados = i.animados
+                ecs.Camaras = i.camaras
+                ecs.Miembros = i.miembros
+                // sin luz horneada, o si es de cuando la escena era otra, queda la de tiempo real
+                let archivo = program_path(horneado.ruta(va.escena))
+                let guardada = if file_exists(archivo) { horneado.leer(read_bytes(archivo) else []) else horneado.nada } else { horneado.nada }
+                let firma = estaticos.firma(celda, estaticos.piezas(celda, objetos.Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales), estaticos.lamparas(celda, objetos.Bases))
+                let luz = if guardada.firma == firma { guardada } else { horneado.nada }
+                if len(guardada.px) > 0 and len(luz.px) == 0 { print("la luz horneada de {va.escena} quedó vieja: hay que hornear de nuevo en el visor") }
+                recursos.LuzHorneada = horneado.textura(luz)
+                recursos.Lugares = luz.lugares
+                ecs.Luces = estaticos.con_canales(i.luces, datos.entidades(celda, desde), luz.canales)
+                ecs.CamaraActiva = i.camara
+                ecs.Entorno = celda.entorno
+                fisica.Colisionadores = i.colisionadores
+                fisica.Cuerpos = i.cuerpos
+                fisica.Toques = [:]
+                fisica.Impulsos = []
+            }
+        }
+    }
+}

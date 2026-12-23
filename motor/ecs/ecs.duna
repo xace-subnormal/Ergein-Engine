@@ -22,8 +22,20 @@ fn a_la_hora(a: Ambiente, hora: float) Ambiente = {
     a with { hora: h, luz: l.hacia, fondo: l.fondo, clima: a.clima with { sol: l.sol, ambiente: l.ambiente, suelo: l.suelo } }
 }
 
-// Los valores de una entidad en un sistema: ["velocidad": 45.0]
-type Valores { de: [string: float] }
+// Los valores de una entidad en un sistema: números, ["velocidad": 45.0], y textos,
+// ["escena": "cueva"]
+type Valores { de: [string: float], textos: [string: string] }
+
+const sin_valores: Valores = Valores([:], [:])
+
+fn numeros(de: [string: float]) Valores = Valores(de, [:])
+
+fn nombres(v: Valores) []string = keys(v.de) + keys(v.textos)
+
+// Los de v, con los de otros en lugar de los que se llaman igual
+fn encima(v: Valores, otros: Valores) Valores = Valores(
+    fold(keys(otros.de), v.de, (m, k) => m with [k: otros.de[k] else 0.0]),
+    fold(keys(otros.textos), v.textos, (m, k) => m with [k: otros.textos[k] else ""]))
 
 const sin_transform: Transform = Transform(v3.ZERO, q.I, v3.ONE)
 
@@ -52,6 +64,8 @@ arena Mundo {
 fn miembros(ms: [string: [int: Valores]], sistema: string) [int: Valores] = ms[sistema] else [:]
 
 fn valor(v: Valores, nombre: string) float = v.de[nombre] else 0.0
+
+fn texto(v: Valores, nombre: string) string = v.textos[nombre] else ""
 
 fn cada[C](cs: [int: C], f: fn(C) C) [int: C] = {
     fold(keys(cs), cs, (acc, id) => match acc[id] {

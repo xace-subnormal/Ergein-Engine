@@ -183,7 +183,7 @@ process caminar
         let gravedad = max(-fisica.Gravedad.y, 0.0)
         let quienes = is |> filter(i => contains(ms, i.id) and paso.movible(i))
         let ts = ecs.Transforms
-        let ps = quienes |> map(i => (i.id, mover(is, i, ts[i.id] else ecs.sin_transform, ajustes(ms[i.id] else ecs.Valores([:])),
+        let ps = quienes |> map(i => (i.id, mover(is, i, ts[i.id] else ecs.sin_transform, ajustes(ms[i.id] else ecs.sin_valores),
             Quiere[i.id] else nadie, antes[i.id] else inicial, gravedad, dt)))
         ecs.Transforms = fold(ps, ts, (m, x) => m with [x.0: x.1.tr])
         fisica.Cuerpos = fold(ps, fisica.Cuerpos, (m, x) => m with [x.0: x.1.cuerpo])
