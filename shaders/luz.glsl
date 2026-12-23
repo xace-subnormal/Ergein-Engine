@@ -21,16 +21,28 @@ vec3 cielo(vec3 d) {
     return c + sol_color.rgb * (pow(s, 24.0) * 0.03 + pow(s, 9000.0) * 12.0);
 }
 
-// Más densa abajo, y encendida hacia el sol
-vec3 con_niebla(vec3 c, vec3 p) {
-    if (sol_color.w <= 0.0) return c;
+// Lo que refleja algo liso si no hay nada delante
+vec3 reflejo_cielo(vec3 d, float rugosidad) {
+    float filo = mix(0.08, 0.7, rugosidad);
+    return mix(suelo.rgb, ambiente.rgb + fondo.rgb * 0.5, smoothstep(-filo, filo, d.y));
+}
+
+// Cuánto se ve a través de la niebla, de 0 a 1. Es más densa abajo
+float niebla_hasta(vec3 p) {
     vec3 v = p - ojo.xyz;
     float largo = length(v);
     float k = 1.0 / max(ambiente.w, 0.01);
     float dy = v.y * k;
     float medio = abs(dy) > 0.001 ? (1.0 - exp(-dy)) / dy : 1.0;
     float cuanta = sol_color.w * exp(-max(ojo.y, 0.0) * k) * medio * largo;
-    float s = max(dot(v / max(largo, 0.001), sol.xyz), 0.0);
+    return exp(-min(cuanta, 20.0));
+}
+
+// Encendida hacia el sol
+vec3 con_niebla(vec3 c, vec3 p) {
+    if (sol_color.w <= 0.0) return c;
+    vec3 v = p - ojo.xyz;
+    float s = max(dot(v / max(length(v), 0.001), sol.xyz), 0.0);
     vec3 niebla = fondo.rgb + ambiente.rgb * 0.15 + sol_color.rgb * pow(s, 8.0) * 0.12;
-    return mix(niebla, c, exp(-min(cuanta, 20.0)));
+    return mix(niebla, c, niebla_hasta(p));
 }

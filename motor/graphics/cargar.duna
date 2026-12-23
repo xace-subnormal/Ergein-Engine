@@ -44,7 +44,7 @@ process cargar_shaders
     )))
     recursos.Shaders = pares |> fold([:], (m, p) => {
         let con = m with [p.0: glsl.quieto(p.1)]
-        if glsl.tiene_huesos(p.1) { con with ["{p.0}{recursos.viva}": glsl.con_huesos(p.1)] } else { con }
+        if glsl.tiene_huesos(p.1) { con with ["{p.0}{recursos.viva}": glsl.con_huesos(p.1), "{p.0}{recursos.suelta}": glsl.con_sueltos(p.1)] } else { con }
     })
 }
 

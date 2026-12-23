@@ -1,0 +1,179 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../avmath/m4.duna"
+use "../graphics/recursos.duna"
+use "../graphics/esqueleto.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+use "../fisica/rayo.duna"
+use "../fisica/personaje.duna"
+use "../datos/datos.duna"
+use "../datos/instancias.duna"
+use "ecs.duna"
+use "jugador.duna"
+use math
+
+// Lo que se acomoda encima de la animación:
+//   "mirada": {"hueso": "Cabeza", "alcance": 6}          mira al jugador, o a otro con "a"
+//   "pies": {"izquierda": "Muslo.L, Pierna.L, Pie.L", "derecha": "Muslo.R, Pierna.R, Pie.R"}
+//                                                        en una escalera apoya cada pie donde va
+// Y desde un sistema, que una mano llegue a un punto del mundo:
+//   ik.Alcances = ik.Alcances with [id: [ik.Alcance(["Brazo.R", "Antebrazo.R", "Mano.R"], punto)]]
+// El que usa esto deja de animarse en la GPU: conviene para unos pocos, y no para una multitud
+
+type Alcance { cadena: []string, punto: t.Vec3[float] }
+
+// giro: cuánto lleva girada la cabeza. pies: cuánto está corrido cada uno
+type Suave { giro: t.Quat[float], pies: (float, float) }
+
+arena Ik {
+    data Alcances: [int: []Alcance] = [:]
+    data Suaves: [int: Suave] = [:]
+}
+
+private const de_frente: Suave = Suave(q.I, (0.0, 0.0))
+
+// El giro más corto que lleva a hacia b
+fn entre(a: t.Vec3[float], b: t.Vec3[float]) t.Quat[float] = {
+    let (u, v) = (v3.normalize_or_zero(a), v3.normalize_or_zero(b))
+    let c = v3.dot(u, v)
+    if c < -0.9999 { q.axis_angle(v3.normalize_or_zero(v3.cross(u, if abs(u.x) < 0.8 { v3.I } else { v3.J })), PI) } else { q.normalize(t.Quat(v3.cross(u, v), 1.0 + c)) }
+}
+
+// Ese giro, a lo más de tantos radianes
+private fn hasta(g: t.Quat[float], tope: float) t.Quat[float] = {
+    let s = v3.length(g.v)
+    let a = 2.0 * atan2(s, abs(g.w))
+    if a <= tope or s < 0.000001 { g } else { q.axis_angle(g.v * ((if g.w < 0.0 { -1.0 } else { 1.0 }) / s), tope) }
+}
+
+private fn angulo(lado: float, a: float, b: float) float = {
+    let c = min(max((a * a + b * b - lado * lado) / max(2.0 * a * b, 0.000001), -1.0), 1.0)
+    atan2(sqrt(max(1.0 - c * c, 0.0)), c)
+}
+
+private fn hueso_de(p: esqueleto.Poses, nombre: string) !(int, esqueleto.Rama) = {
+    let r = try p.ramas[nombre]
+    (r.desde, r)
+}
+
+// Dobla una cadena de tres (muslo, pierna, pie) para que la punta llegue a ese lugar, visto desde el
+// objeto. Si queda lejos, se estira hacia ahí
+fn alcanzar(p: esqueleto.Poses, ms: []t.Mat4[float], cadena: []string, punto: t.Vec3[float]) ![]t.Mat4[float] = if len(cadena) != 3 { error("una cadena son tres huesos") } else {
+    let (ha, ra) = try hueso_de(p, cadena[0])
+    let (hb, rb) = try hueso_de(p, cadena[1])
+    let (hc, _) = try hueso_de(p, cadena[2])
+    let a = esqueleto.articulacion(p, ms, ha)
+    let b = esqueleto.articulacion(p, ms, hb)
+    let c = esqueleto.articulacion(p, ms, hc)
+    let (l1, l2) = (v3.length(b - a), v3.length(c - b))
+    let d = min(max(v3.length(punto - a), abs(l1 - l2) + 0.001), (l1 + l2) * 0.999)
+    // se dobla para donde ya estaba doblada; si estaba recta, la rodilla va hacia adelante
+    let doblada = v3.cross(a - b, c - b)
+    let eje = if v3.length(doblada) > 0.001 * l1 * l2 { v3.normalize_or_zero(doblada) } else { v3.normalize_or_zero(v3.cross(c - a, v3.K)) }
+    let falta = angulo(d, l1, l2) - angulo(v3.length(c - a), l1, l2)
+    let m1 = esqueleto.girada(ms, rb, b, q.axis_angle(eje, falta))
+    let c1 = esqueleto.articulacion(p, m1, hc)
+    esqueleto.girada(m1, ra, a, entre(c1 - a, punto - a))
+}
+
+// Todo corrido
+fn corrida(ms: []t.Mat4[float], d: t.Vec3[float]) []t.Mat4[float] = ms |> map(m => m4.mul(m4.translation(d), m))
+
+private fn al_reves(r: t.Quat[float]) t.Quat[float] = t.Quat(-r.v, r.w)
+
+fn desde_objeto(tr: ecs.Transform, p: t.Vec3[float]) t.Vec3[float] = {
+    let d = q.rotate(al_reves(tr.rot), p - tr.pos)
+    t.Vec3(d.x / tr.escala.x, d.y / tr.escala.y, d.z / tr.escala.z)
+}
+
+fn al_mundo(tr: ecs.Transform, p: t.Vec3[float]) t.Vec3[float] = tr.pos + q.rotate(tr.rot, t.Vec3(p.x * tr.escala.x, p.y * tr.escala.y, p.z * tr.escala.z))
+
+private fn nombres(s: string) []string = split(s, ",") |> map(x => trim(x))
+
+// Cuánto hay que subir o bajar ese pie para que pise: el suelo debajo, contra donde pisa el objeto
+private fn desnivel(is: []paso.Item, id: int, tr: ecs.Transform, p: esqueleto.Poses, ms: []t.Mat4[float], cadena: []string, tope: float) float = {
+    let nada = 0.0
+    match p.ramas[if len(cadena) == 3 { cadena[2] } else { "" }] {
+        error(_) => nada
+        ok(r) => {
+            let pie = al_mundo(tr, esqueleto.articulacion(p, ms, r.desde))
+            let g = rayo.lanzar(is, t.Vec3(pie.x, tr.pos.y + tope + 0.1, pie.z), -v3.J, tope * 2.0 + 0.1, [id])
+            if g.id < 0 { nada } else { g.punto.y - tr.pos.y }
+        }
+    }
+}
+
+// unsafe para cortar el ciclo con pegar.duna: usa la animación del cuadro anterior
+unsafe process acomodar
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Miembros, ecs.Visibles, ecs.Transforms, ecs.Poses, recursos.Animaciones, instancias.Origenes, jugador.Quien, Alcances, fisica.Cuerpos, fisica.Colisionadores, personaje.Estados
+    update Suaves, ecs.Sueltas
+= {
+    let miran = ecs.miembros(ecs.Miembros, "mirada")
+    let pisan = ecs.miembros(ecs.Miembros, "pies")
+    let ts = ecs.Transforms
+    let vs = ecs.Visibles
+    let as_ = recursos.Animaciones
+    let todos = keys(miran) + keys(pisan) + keys(Alcances)
+    let ids = unique(todos) |> filter(id => contains(ts, id) and contains(as_, (vs[id] else ecs.Visible("", "", "")).malla))
+    if len(ids) > 0 or len(Suaves) > 0 {
+        let sin: []paso.Item = []
+        let is = if len(pisan) == 0 { sin } else { paso.items(ts, fisica.Cuerpos, fisica.Colisionadores) |> filter(i => not paso.movible(i)) }
+        let (estados, poses, alcances, antes, origenes, quien) = (personaje.Estados, ecs.Poses, Alcances, Suaves, instancias.Origenes, jugador.Quien)
+        let k = 1.0 - exp(-ecs.Cuadro.dt * 8.0)
+        let quieta: []f32 = []
+        let nada: []Alcance = []
+        let unos: [](int, []f32, Suave) = ids |> map(id => {
+            let tr = ts[id] else ecs.sin_transform
+            let p = as_[(vs[id] else ecs.Visible("", "", "")).malla] else esqueleto.Poses()
+            let ms0 = esqueleto.todas(p, poses[id] else quieta)
+            let s = antes[id] else de_frente
+
+            // los pies: el cuerpo baja con el que pisa más abajo, y cada pierna se dobla lo que sobra
+            let v = pisan[id] else ecs.sin_valores
+            let (izq, der, tope) = (nombres(ecs.texto(v, "izquierda")), nombres(ecs.texto(v, "derecha")), ecs.valor(v, "hasta"))
+            let apoyado = contains(pisan, id) and (match estados[id] { ok(e) => e.apoyado, error(_) => true })
+            let quiere = if not apoyado { (0.0, 0.0) } else { (desnivel(is, id, tr, p, ms0, izq, tope), desnivel(is, id, tr, p, ms0, der, tope)) }
+            let pies = (s.pies.0 + (quiere.0 - s.pies.0) * k, s.pies.1 + (quiere.1 - s.pies.1) * k)
+            let baja = min(min(pies.0, pies.1), 0.0) / tr.escala.y
+            let ms1 = if abs(pies.0) + abs(pies.1) < 0.002 { ms0 } else {
+                fold([(izq, pies.0), (der, pies.1)], corrida(ms0, v3.J * baja), (ms, x) => match p.ramas[if len(x.0) == 3 { x.0[2] } else { "" }] {
+                    ok(r) => alcanzar(p, ms, x.0, esqueleto.articulacion(p, ms0, r.desde) + v3.J * (x.1 / tr.escala.y)) else ms
+                    error(_) => ms
+                })
+            }
+
+            let ms2 = fold(alcances[id] else nada, ms1, (ms, a) => alcanzar(p, ms, a.cadena, desde_objeto(tr, a.punto)) else ms)
+
+            // la cabeza, girada desde donde la deja la animación
+            let w = miran[id] else ecs.sin_valores
+            match p.ramas[ecs.texto(w, "hueso")] {
+                error(_) => (id, esqueleto.sueltas(ms2), Suave(q.I, pies))
+                ok(r) => {
+                    let a = ecs.texto(w, "a")
+                    let otro = if a == "" { quien } else { fold(keys(origenes), -1, (x, o) => if (origenes[o] else datos.Origen()).nombre == a { o } else { x }) }
+                    let c = esqueleto.articulacion(p, ms2, r.desde)
+                    let hacia = match ts[otro] {
+                        ok(b) => if otro == id or v3.length(b.pos - tr.pos) > ecs.valor(w, "alcance") { v3.K } else { desde_objeto(tr, b.pos + v3.J * 1.6) - c }
+                        error(_) => v3.K
+                    }
+                    let giro = {
+                        let tope_ = math.radians(ecs.valor(w, "hasta"))
+                        let g = entre(v3.K, hacia)
+                        // lo que queda detrás no se sigue
+                        if v3.normalize_or_zero(hacia).z < cos(min(tope_ + 0.5, PI)) { q.I } else { hasta(g, tope_) }
+                    }
+                    let va = q.normalize(t.Quat(s.giro.v * (1.0 - k) + giro.v * k, s.giro.w * (1.0 - k) + giro.w * k))
+                    (id, esqueleto.sueltas(esqueleto.girada(ms2, r, c, va)), Suave(va, pies))
+                }
+            }
+        })
+        // las de un muñeco no son de aquí
+        let ajenas = fold(keys(Suaves), ecs.Sueltas, (m, id) => remove(m, id))
+        let ningun: [int: Suave] = [:]
+        ecs.Sueltas = fold(unos, ajenas, (m, u) => m with [u.0: u.1])
+        Suaves = fold(unos, ningun, (m, u) => m with [u.0: u.2])
+    }
+}

@@ -54,6 +54,8 @@ arena Mundo {
     data Visibles: [int: Visible] = [:]
     data Animados: [int: Papeles] = [:]
     data Poses: [int: []f32] = [:]          // en qué cuadro va cada una; ver graphics/types.duna
+    // la de quien no sigue solo su animación: la cambió ik.duna, o la lleva muneco.duna. Manda sobre Poses
+    data Sueltas: [int: []f32] = [:]
     data Camaras: [int: Camara] = [:]
     // con pos y dir vistas desde el objeto
     data Luces: [int: g.Luz] = [:]
@@ -66,6 +68,12 @@ arena Mundo {
 }
 
 //helpers
+
+// Cómo está ahora: vacía, en reposo
+fn pose(poses: [int: []f32], sueltas: [int: []f32], id: int) []f32 = {
+    let quieta: []f32 = []
+    sueltas[id] else (poses[id] else quieta)
+}
 
 // Las entidades de un sistema. Con esto y las fn cada y con se escribe un sistema:
 //   ecs.Transforms = ecs.con(ecs.Transforms, ecs.miembros(ecs.Miembros, "gira"), (tr, v) => ...)

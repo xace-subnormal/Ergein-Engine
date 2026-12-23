@@ -52,7 +52,7 @@ fn a_grados(r: t.Quat[float]) t.Vec3[float] = {
 //                    pueden pasar de 1
 // Lo demás va con las dos, y lo que falta queda como en g.despejado
 private const de_la_hora: []string = ["luz", "fondo", "sol", "ambiente", "suelo"]
-private const de_clima: []string = de_la_hora + ["hora", "dia", "niebla", "altura_niebla", "exposicion", "adaptar"]
+private const de_clima: []string = de_la_hora + ["hora", "dia", "niebla", "altura_niebla", "exposicion", "adaptar", "cerca"]
 
 private fn num_o(j: json.Json, clave: string, otro: float) !float = if json.has(j, clave) { json.get_num(j, clave) } else { otro }
 
@@ -63,6 +63,27 @@ private fn clima(j: json.Json) !g.Clima = {
         g.Clima(try vec_o(j, "sol", d.sol), try vec_o(j, "ambiente", d.ambiente), try vec_o(j, "suelo", d.suelo),
             try num_o(j, "niebla", d.niebla), try num_o(j, "altura_niebla", d.altura_niebla),
             try num_o(j, "exposicion", d.exposicion), try num_o(j, "adaptar", d.adaptar))
+    }
+}
+
+// Desde cuántos metros se duerme lo de esa escena; ver lejos.duna. 0: nada
+fn cerca(texto: string) !float = {
+    let c = try num_o(try json.get(try json.parse(texto), "entorno"), "cerca", 0.0)
+    if c < 0.0 { error("entorno: cerca no puede ser negativo") } else { c }
+}
+
+// Otra escena, puesta dentro de esta y corrida
+type Trozo { nombre: string, escena: string, pos: t.Vec3[float] }
+
+fn trozos(texto: string) ![]Trozo = {
+    let j = try json.parse(texto)
+    if not json.has(j, "partes") { [] } else {
+        let ps = try json.get(j, "partes")
+        json.keys(ps) |> map(k => {
+            let p = try json.get(ps, k)
+            try revisar_campos("parte {k}", p, ["escena", "pos"])
+            Trozo(k, try json.get_str(p, "escena"), try vec_o(p, "pos", v3.ZERO))
+        })
     }
 }
 

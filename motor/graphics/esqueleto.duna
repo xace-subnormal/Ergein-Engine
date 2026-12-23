@@ -35,7 +35,7 @@ type Clip { desde: int, cuadros: int, dura: float }
 
 // El cuadro 0 es la pose de reposo. rango: el mayor número de los giros y el de los lugares, y
 // cuántos huesos hay, y el cuadro donde está de quién cuelga cada uno; ver shaders/huesos.glsl
-type Poses { textura: Texture, rango: []float, clips: [string: Clip], padres: []int, ramas: [string: Rama], lugares: [string: Lugar] }
+type Poses { textura: Texture, rango: []float, clips: [string: Clip], padres: []int, ramas: [string: Rama], lugares: [string: Lugar], centros: []t.Vec3[float] }
 
 // Los huesos que cuelgan de un nodo, y él: de desde a hasta, sin contar hasta
 type Rama { desde: int, hasta: int }
@@ -168,7 +168,10 @@ fn hornear(e: Esqueleto) !Poses = {
         })
         Poses(Texture(ancho, alto, px, false), [giros, lugares, float(n), float(total)],
             fold(range(len(ks)), [:], (d, i) => d with [ks[i]: Clip(desde[i], cuantos[i], as_[i].dura)]),
-            padres, ramas_de(e), lugares_de(e))
+            padres, ramas_de(e), lugares_de(e), e.huesos |> map(h => {
+                let c = m4.inversa(h.inversa).c3
+                t.Vec3(-c.x, c.y, c.z)
+            }))
     }
 }
 
@@ -245,8 +248,34 @@ private fn entre_dos(a: t.Mat4[float], b: t.Mat4[float], k: float) t.Mat4[float]
 private fn fundida(p: Poses, ahora: int, antes: int, k: float, hueso: int) t.Mat4[float] =
     if k >= 1.0 { guardada(p, ahora, hueso) } else { entre_dos(guardada(p, antes, hueso), guardada(p, ahora, hueso), k) }
 
+// Una pose con más números que estos trae las matrices de cada hueso, tres filas de 4
+const de_animacion: int = 4
+
+private fn de_filas(p: []f32, hueso: int) t.Mat4[float] = {
+    let i = hueso * 12
+    m4.transpose(t.Mat4(t.Vec4(float(p[i]), float(p[i + 1]), float(p[i + 2]), float(p[i + 3])), t.Vec4(float(p[i + 4]), float(p[i + 5]), float(p[i + 6]), float(p[i + 7])),
+        t.Vec4(float(p[i + 8]), float(p[i + 9]), float(p[i + 10]), float(p[i + 11])), t.Vec4(0.0, 0.0, 0.0, 1.0)))
+}
+
+fn sueltas(ms: []t.Mat4[float]) []f32 = {
+    let nada: []f32 = []
+    fold(ms, nada, (r, m) => r + [f32(m.c0.x), f32(m.c1.x), f32(m.c2.x), f32(m.c3.x), f32(m.c0.y), f32(m.c1.y), f32(m.c2.y), f32(m.c3.y), f32(m.c0.z), f32(m.c1.z), f32(m.c2.z), f32(m.c3.z)])
+}
+
+// Las de todos los huesos en una pose, para cambiarlas a mano. Cuánto mueve cada una a sus vértices; su
+// articulación está en transform_point(ms[h], p.centros[h])
+fn todas(p: Poses, pose: []f32) []t.Mat4[float] = range(len(p.padres)) |> map(h => if len(pose) == 0 { guardada(p, 0, h) } else { matriz_en(p, pose, h) })
+
+fn articulacion(p: Poses, ms: []t.Mat4[float], h: int) t.Vec3[float] = m4.transform_point(ms[h], p.centros[h])
+
+// Una rama girada alrededor de un punto
+fn girada(ms: []t.Mat4[float], r: Rama, punto: t.Vec3[float], giro: t.Quat[float]) []t.Mat4[float] = {
+    let m = m4.mul(m4.from_m3(q.to_m3(giro), punto), m4.translation(-punto))
+    range(len(ms)) |> map(h => if h >= r.desde and h < r.hasta { m4.mul(m, ms[h]) } else { ms[h] })
+}
+
 // La de un hueso en una pose; lo mismo que hace shaders/huesos.glsl
-fn matriz_en(p: Poses, pose: []f32, hueso: int) t.Mat4[float] = {
+fn matriz_en(p: Poses, pose: []f32, hueso: int) t.Mat4[float] = if len(pose) > de_animacion { de_filas(pose, hueso) } else {
     let x = int(float(pose[0]) + 0.5)
     let y = int(float(pose[1]) + 0.5)
     let k = float(pose[2])

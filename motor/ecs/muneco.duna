@@ -1,0 +1,188 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../avmath/m3.duna"
+use "../avmath/m4.duna"
+use "../graphics/recursos.duna"
+use "../graphics/esqueleto.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+use "../fisica/rayo.duna"
+use "ecs.duna"
+use "ik.duna"
+use lists
+
+// Alguien que se desploma: deja su animación y cae como un muñeco. Desde un sistema:
+//   update muneco.Caidas
+//   muneco.Caidas = muneco.Caidas with [id: empujon]       empujon: con qué velocidad sale, m/s
+// O desde una escena, o para siempre: el que entra al sistema "muneco" se cae: {"x": 0, "y": 1, "z": -3}
+// Ya no camina ni choca con nadie. Para que se levante, se lo quita y se pone otro (instancias.duna).
+// Es liviano a propósito: cada articulación es un punto, unido a los demás por varillas. Choca con lo
+// quieto de la escena, pero no empuja. Al cargar una partida vuelve a caer
+
+// largo: cuánto mide; menor: hasta cuánto se puede acortar
+type Varilla { a: int, b: int, menor: float, largo: float }
+
+// En el mundo. matrices: las del comienzo; radio: el de cada punto. hijo: el que dice hacia dónde
+// apunta cada hueso, y otro, el que dice cómo está girado, o -1
+type Muneco { puntos: []t.Vec3[float], antes: []t.Vec3[float], varillas: []Varilla, inicio: []t.Vec3[float], matrices: []t.Mat4[float], hijo: []int, otro: []int, quieto: float }
+
+arena Munecos {
+    data Caidas: [int: t.Vec3[float]] = [:]
+    data Todos: [int: Muneco] = [:]
+}
+
+const sistema: string = "muneco"
+const radio: float = 0.06
+const paso_s: float = 1.0 / 60.0
+private const vueltas: int = 8
+
+fn armar(p: esqueleto.Poses, pose: []f32, tr: ecs.Transform, vel: t.Vec3[float]) Muneco = {
+    let n = len(p.padres)
+    let lugar = m4.model(tr.pos, q.to_m3(tr.rot), tr.escala)
+    let ms = esqueleto.todas(p, pose) |> map(m => m4.mul(lugar, m))
+    let todas_: []t.Mat4[float] = ms
+    let cs = range(n) |> map(h => m4.transform_point(todas_[h], p.centros[h]))
+    let centros: []t.Vec3[float] = cs
+    // las puntas (manos, pies, cabeza) llevan un punto más, siguiendo la línea del hueso del que cuelgan
+    let ultimas = range(n) |> filter(h => not lists.has(p.padres, h))
+    let puntas: []int = ultimas
+    let extra = puntas |> map(h => {
+        let a = p.padres[h]
+        let d = if a < 0 { v3.J * 0.2 } else { centros[h] - centros[a] }
+        centros[h] + v3.normalize_or_zero(d) * min(max(v3.length(d) * 0.5, 0.08), 0.25)
+    })
+    let ps = centros + extra
+    let padre = p.padres + puntas
+    let suyos = range(n) |> map(h => primero(padre, h, -1))
+    let hijo: []int = suyos
+    let otros = range(n) |> map(h => primero(padre, h, hijo[h]))
+    let nada: []Varilla = []
+    let vs = fold(range(len(ps)), nada, (r, i) => {
+        let a = padre[i]
+        if a < 0 { r } else {
+            let l = v3.length(ps[i] - ps[a])
+            let b = padre[a]
+            // el codo y la rodilla se doblan, pero no del todo
+            let dobla = if b < 0 { nada } else {
+                let recto = v3.length(ps[a] - ps[b]) + l
+                [Varilla(i, b, if tronco(padre, a) or tronco(padre, b) { v3.length(ps[i] - ps[b]) * 0.85 } else { recto * 0.45 }, recto)]
+            }
+            // los que salen del mismo hueso (hombros, caderas) no se juntan ni se separan
+            let hermanos = range(i) |> filter(j => padre[j] == a) |> map(j => Varilla(i, j, v3.length(ps[i] - ps[j]) * 0.95, v3.length(ps[i] - ps[j]) * 1.05))
+            r + [Varilla(i, a, l, l)] + dobla + hermanos
+        }
+    })
+    Muneco(ps, ps |> map(x => x - vel * paso_s), vs, ps, ms, hijo, otros, 0.0)
+}
+
+private fn primero(padre: []int, h: int, salvo: int) int = fold(range(len(padre)), -1, (r, i) => if r < 0 and padre[i] == h and i != salvo { i } else { r })
+
+private fn tronco(padre: []int, h: int) bool = (padre |> filter(a => a == h) |> count) > 1
+
+// Un sesentavo de segundo
+fn avanzar(m: Muneco, is: []paso.Item, gravedad: t.Vec3[float]) Muneco = {
+    let n = len(m.puntos)
+    let libres = range(n) |> map(i => m.puntos[i] + (m.puntos[i] - m.antes[i]) * 0.99 + gravedad * (paso_s * paso_s))
+    let nv = len(m.varillas)
+    let unidos = fold(range(nv * vueltas), libres, (ps, k) => {
+        let v = m.varillas[k % nv]
+        let d = ps[v.b] - ps[v.a]
+        let l = v3.length(d)
+        let quiere = min(max(l, v.menor), v.largo)
+        if l < 0.000001 or quiere == l { ps } else {
+            let c = d * ((l - quiere) / l * 0.5)
+            ps with [v.a: ps[v.a] + c, v.b: ps[v.b] - c]
+        }
+    })
+    // desde donde estaba hasta donde va, sin pasar a través de nada
+    let nadie: []int = []
+    let pares: [](t.Vec3[float], t.Vec3[float]) = range(n) |> map(i => {
+        let (a, b) = (m.puntos[i], unidos[i])
+        let baja = rayo.lanzar(is, a + v3.J * radio, b - a, v3.length(b - a) + radio, nadie)
+        let suelo = if baja.id < 0 { rayo.lanzar(is, b + v3.J * (radio * 4.0), -v3.J, radio * 5.0, nadie) } else { baja }
+        if suelo.id < 0 { (b, a) } else {
+            // afuera de la superficie, y con roce
+            let hondo = radio - v3.dot(b - suelo.punto, suelo.normal)
+            let c = b + suelo.normal * max(hondo, 0.0)
+            let v = c - a
+            let roza = v - suelo.normal * v3.dot(v, suelo.normal)
+            (c, c - roza * 0.6)
+        }
+    })
+    let ps = pares |> map(x => x.0)
+    let nuevos: []t.Vec3[float] = ps
+    let mueve = fold(range(n), 0.0, (r, i) => max(r, v3.length(nuevos[i] - m.puntos[i])))
+    m with { puntos: nuevos, antes: pares |> map(x => x.1), quieto: if mueve < 0.004 { m.quieto + paso_s } else { 0.0 } }
+}
+
+private fn base(u: t.Vec3[float], v: t.Vec3[float]) t.Mat3[float] = {
+    let x = v3.normalize_or_zero(u)
+    let z = v3.normalize_or_zero(v3.cross(x, v))
+    t.Mat3(x, v3.cross(z, x), z)
+}
+
+// Cómo va cada hueso, visto desde el objeto
+fn pose(m: Muneco, tr: ecs.Transform) []f32 = {
+    let al_objeto = m4.inversa(m4.model(tr.pos, q.to_m3(tr.rot), tr.escala))
+    esqueleto.sueltas(range(len(m.matrices)) |> map(h => {
+        let c = m.hijo[h]
+        let d = m.otro[h]
+        let (a0, a1) = (m.inicio[h], m.puntos[h])
+        let (u0, u1) = if c < 0 { (v3.J, v3.J) } else { (m.inicio[c] - a0, m.puntos[c] - a1) }
+        let (w0, w1) = if d < 0 { (v3.ZERO, v3.ZERO) } else { (m.inicio[d] - a0, m.puntos[d] - a1) }
+        let g = if v3.length(v3.cross(u0, w0)) > 0.01 * v3.length(u0) * v3.length(w0) and d >= 0 and v3.length(v3.cross(u1, w1)) > 0.0001 {
+            m3.mul(base(u1, w1), m3.transpose(base(u0, w0)))
+        } else { q.to_m3(ik.entre(u0, u1)) }
+        m4.mul(al_objeto, m4.mul(m4.from_m3(g, a1), m4.mul(m4.translation(-a0), m.matrices[h])))
+    }))
+}
+
+// unsafe para cortar el ciclo: saca de la física y de los sistemas a quien cae
+unsafe process caer
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Transforms, ecs.Visibles, ecs.Poses, recursos.Animaciones, fisica.Gravedad
+    update Caidas, Todos, ecs.Sueltas, ecs.Miembros, fisica.Cuerpos, fisica.Colisionadores
+= {
+    let ts = ecs.Transforms
+    let del_sistema = ecs.miembros(ecs.Miembros, sistema)
+    let caidas = fold(keys(del_sistema) |> filter(id => not contains(Todos, id) and contains(ts, id)), Caidas, (m, id) => {
+        let v = del_sistema[id] else ecs.sin_valores
+        m with [id: t.Vec3(ecs.valor(v, "x"), ecs.valor(v, "y"), ecs.valor(v, "z"))]
+    })
+    if len(caidas) > 0 {
+        let nuevos = keys(caidas) |> filter(id => contains(ts, id) and not contains(Todos, id))
+        Todos = fold(nuevos, Todos, (m, id) => match recursos.Animaciones[(ecs.Visibles[id] else ecs.Visible("", "", "")).malla] {
+            ok(p) => m with [id: armar(p, ecs.pose(ecs.Poses, ecs.Sueltas, id), ts[id] else ecs.sin_transform, caidas[id] else v3.ZERO)]
+            error(_) => m
+        })
+        fisica.Cuerpos = fold(nuevos, fisica.Cuerpos, (m, id) => remove(m, id))
+        fisica.Colisionadores = fold(nuevos, fisica.Colisionadores, (m, id) => remove(m, id))
+        let sale = fold(de_vivos, ecs.Miembros, (ms, s) => if not contains(ms, s) { ms } else { ms with [s: fold(nuevos, ecs.miembros(ms, s), (m, id) => remove(m, id))] })
+        // queda anotado: una partida lo guarda caído
+        ecs.Miembros = sale with [sistema: fold(nuevos, ecs.miembros(sale, sistema), (m, id) => if contains(m, id) { m } else { m with [id: ecs.numeros(["x": 0.0, "y": 0.0, "z": 0.0])] })]
+        if len(Caidas) > 0 { Caidas = [:] }
+    }
+    if len(Todos) > 0 {
+        let idos = keys(Todos) |> filter(id => not contains(ts, id))
+        if len(idos) > 0 { ecs.Sueltas = fold(idos, ecs.Sueltas, (m, id) => remove(m, id)) }
+        let vacios: [int: Muneco] = [:]
+        let quedan = keys(Todos) |> filter(id => contains(ts, id))
+        let is = paso.items(ts, fisica.Cuerpos, fisica.Colisionadores) |> filter(i => not paso.movible(i))
+        let n = min(int(ecs.Cuadro.dt / paso_s + 0.5), 3)
+        let gravedad = fisica.Gravedad
+        let antes = Todos
+        Todos = fold(quedan, vacios, (m, id) => match antes[id] {
+            error(_) => m
+            // ya no se mueve: no cuesta nada
+            ok(x) => m with [id: if x.quieto > 0.5 { x } else { fold(range(n), x, (y, _k) => avanzar(y, is, gravedad)) }]
+        })
+        ecs.Sueltas = fold(quedan, ecs.Sueltas, (m, id) => match Todos[id] {
+            ok(x) => if x.quieto > 0.5 and contains(m, id) { m } else { m with [id: pose(x, ts[id] else ecs.sin_transform)] }
+            error(_) => m
+        })
+    }
+}
+
+// Lo que deja de hacer
+private const de_vivos: []string = ["personaje", "pasea", "ronda", "persigue", "habla", "usable", "mirada", "pies"]

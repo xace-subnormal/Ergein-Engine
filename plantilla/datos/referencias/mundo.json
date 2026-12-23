@@ -1,0 +1,10 @@
+{
+  "camara": "camara",
+  "entorno": {"hora":16.5,"niebla":0.03,"cerca":45},
+  "partes": {"figuras":{"escena":"figuras","pos":[0,0,14]},"lago":{"escena":"lago","pos":[0,0,60]},"taller":{"escena":"taller","pos":[45,0,14]}},
+  "refs": {
+    "camara": {"base":"camara_sigue","pos":[0,2,1]},
+    "jugador": {"base":"jugador","pos":[0,0.05,4]},
+    "puente": {"base":"bloque","pos":[0,-0.5,41],"escala":[4,1,30]}
+  }
+}

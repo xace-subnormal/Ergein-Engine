@@ -29,6 +29,9 @@ arena Instancias {
     // El id de la próxima. Los de lo que se quitó no se vuelven a usar
     data Proximo: int = 0
     data Origenes: [int: datos.Origen] = [:]
+    // Lo que está lejos, y desde cuántos metros; 0: no se duerme nada. Ver lejos.duna
+    data Dormidos: datos.Instancia = datos.vacia
+    data Cerca: float = 0.0
 }
 
 type Cambio { i: datos.Instancia, proximo: int, fallas: []string }
@@ -63,7 +66,7 @@ fn aplicar(i: datos.Instancia, proximo: int, ps: []Pedido, bases: [string: datos
 unsafe process atender
     on     changed(Frame)
     read   objetos.Bases, ecs.CamaraActiva, recursos.Modelos, recursos.Mallas
-    update Pedidos, Proximo, Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos, fisica.Arboles
+    update Pedidos, Proximo, Dormidos, Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos, fisica.Arboles
 = {
     if len(Pedidos) > 0 and ecs.CamaraActiva >= 0 {
         let c = aplicar(datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, Origenes),
@@ -80,6 +83,10 @@ unsafe process atender
         fisica.Cuerpos = c.i.cuerpos
         Origenes = c.i.origenes
         Proximo = c.proximo
+        // también se puede quitar lo que duerme
+        if len(Dormidos.transforms) > 0 {
+            Dormidos = fold(Pedidos, Dormidos, (d, p) => match p { Quitar(id) => if contains(d.transforms, id) { datos.quitar(d, id) } else { d }, else => d })
+        }
         Pedidos = []
         if len(c.fallas) > 0 { print(join(unique(c.fallas), "\n")) }
     }

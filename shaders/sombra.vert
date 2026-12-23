@@ -11,7 +11,7 @@ uniform sampler2D texture1;
 #incluir huesos.glsl
 #endif
 uniform mat4 desde_luz;
-uniform vec4 casilla;       // qué parte de la textura le toca: escala y corrimiento; z: el alcance, o 0 si es el sol
+uniform vec4 casilla;       // qué parte de la textura le toca: escala y corrimiento; z: el alcance, o 0 si es el sol; w: 1 si es toda, vista desde la cámara
 uniform vec2 repetir;
 out vec2 coord;
 out float distancia;
@@ -25,7 +25,8 @@ void main() {
     q = desde_luz * mat4(m0, m1, m2, m3) * q;
     coord = uv * repetir;
     distancia = casilla.z > 0.0 ? q.w / casilla.z : q.z * 0.5 + 0.5;
-    adentro = vec3(q.xy, casilla.z > 0.0 ? q.w : 0.0);
-    float k = casilla.z > 0.0 ? 0.5 : 1.0;
+    bool una = casilla.z > 0.0 && casilla.w < 0.5;
+    adentro = vec3(q.xy, una ? q.w : 0.0);
+    float k = una ? 0.5 : 1.0;
     gl_Position = vec4(q.xy * k + casilla.xy * q.w, q.zw);
 }

@@ -31,22 +31,33 @@ fn escena(ts: [int: ecs.Transform], vs: [int: ecs.Visible], poses: [int: []f32],
 
 process dibujar
     on changed(Frame)
-    read  Frame, Time, ecs.Transforms, ecs.Visibles, ecs.Oculta, ecs.Poses, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, recursos.Lugares, recursos.Animaciones, pintar.Capas, opciones.Puestas, particulas.Vivas
+    read  Frame, Time, ecs.Transforms, ecs.Visibles, ecs.Oculta, ecs.Poses, ecs.Sueltas, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno, recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, recursos.Lugares, recursos.Animaciones, pintar.Capas, opciones.Puestas, particulas.Vivas, recursos.Texturas
     write Drawing, Passes, render.Trazos
-    update render.Sombras, render.Con
+    update render.Sombras, render.Con, render.Fino
 = {
     // mientras se carga el nivel no hay desde dónde mirar
     if ecs.CamaraActiva < 0 { Drawing = Canvas(ecs.Entorno.fondo, pintar.trazos(pintar.Capas, recursos.Ubicacion)) } else {
-    let vista = try escena(ecs.Transforms, if ecs.Oculta < 0 { ecs.Visibles } else { remove(ecs.Visibles, ecs.Oculta) }, ecs.Poses, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno)
+    // las que calculó la CPU van en lugar de las de la animación
+    let poses = fold(keys(ecs.Sueltas), ecs.Poses, (m, id) => m with [id: ecs.pose(ecs.Poses, ecs.Sueltas, id)])
+    let vista = try escena(ecs.Transforms, if ecs.Oculta < 0 { ecs.Visibles } else { remove(ecs.Visibles, ecs.Oculta) }, poses, ecs.Camaras, ecs.CamaraActiva, ecs.Luces, ecs.Entorno)
     let clima = vista.clima
     let e = vista with { clima: clima with { exposicion: clima.exposicion * opciones.valor(opciones.Puestas, "brillo") } }
     let r = render.Contexto(recursos.Materiales, recursos.Shaders, recursos.Ubicacion, recursos.Modelos, recursos.Medidas, recursos.Lugares, recursos.Animaciones)
     let nada: []Pass = []
     // con otros recursos, las texturas de sombra pueden ser otras: se dibujan de nuevo
-    let c = render.cuadro(e, ecs.Entorno.aspecto, Time, r, if render.Con == recursos.Ubicacion { render.Sombras } else { nada })
-    // las partículas van al final de la escena, que es la última pasada
+    let iguales = render.Con == recursos.Ubicacion
+    // lo del cuadro anterior no sirve si cambió la cámara que mira, o los destinos
+    let destino = recursos.Texturas[recursos.escena] else Texture(1, 1, [i32(0)], false)
+    // hasta que calidad.ajustar arme los destinos, sin efectos
+    let detalle = if destino.smooth { 0 } else { int(opciones.valor(opciones.Puestas, "efectos_imagen")) }
+    let antes = render.Fino
+    let sin: []f32 = []
+    let f = render.Fino(detalle, antes.n + 1, if iguales and antes.detalle == detalle { antes.previa } else { sin }, destino.width, destino.height)
+    let c = render.cuadro_con(e, ecs.Entorno.aspecto, Time, r, if iguales { render.Sombras } else { nada }, f)
+    render.Fino = f with { previa: if detalle > 0 { render.camara(e.camara, ecs.Entorno.aspecto) } else { sin } }
+    // las partículas van al final de la escena
     let ps = particulas.trazos(particulas.Vivas, e.camara, ecs.Entorno.aspecto, e.clima, recursos.Ubicacion)
-    let u = len(c.pases) - 1
+    let u = c.escena
     Passes = if u < 0 or len(ps) == 0 { c.pases } else { c.pases with [u: c.pases[u] with { draws: c.pases[u].draws + ps }] }
     Drawing = c.lienzo with { draws: c.lienzo.draws + pintar.trazos(pintar.Capas, recursos.Ubicacion) }
     render.Trazos = fold(c.pases, len(c.lienzo.draws) + len(ps), (n, p) => n + len(p.draws))

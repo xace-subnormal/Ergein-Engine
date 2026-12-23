@@ -28,7 +28,7 @@ const ninguno: Destino = Destino("", "")
 arena Escenas {
     data Pedida: Destino = ninguno
     data Actual: string = ""
-    data Celda: datos.Celda = datos.Celda([:], "", ecs.Ambiente())     // la actual, como en su archivo
+    data Celda: datos.Celda = datos.Celda([:], "", ecs.Ambiente())     // la actual, como en sus archivos
 }
 
 const carpeta: string = "datos/referencias"
@@ -37,6 +37,50 @@ const carpeta: string = "datos/referencias"
 fn titulo(escena: string) string = {
     let s = replace(escena, "_", " ")
     if len(s) == 0 { s } else { upper(s[0]) + s[1:] }
+}
+
+// ------------------------------------------------ una escena hecha de varias
+
+// En qué valor de cada sistema va el nombre de otra referencia
+private const nombran: [string: string] = ["pegado": "a", "junta": "a", "mirada": "a", "ronda": "por", "pasea": "zona"]
+
+// Un mundo grande se puede repartir en varios archivos, uno por zona. El principal dice dónde va cada uno:
+//   "partes": {"bosque": {"escena": "bosque", "pos": [120, 0, 0]}}
+// Cada parte es una escena que también se puede abrir sola. De ella no vienen su cámara, su jugador ni su
+// entorno, y lo que era "arbol" acá se llama "bosque/arbol". El visor muestra solo el archivo que edita
+fn con_parte(c: datos.Celda, p: celdas.Trozo, suya: datos.Celda, bases: [string: datos.Base]) datos.Celda = {
+    let entran = keys(suya.refs) |> filter(k => k != suya.camara and not lists.any((bases[(suya.refs[k] else datos.Referencia()).base] else datos.Base()).partes, x => datos.es_de(x, "jugador")))
+    c with { refs: fold(entran, c.refs, (m, k) => {
+        let r = suya.refs[k] else datos.Referencia()
+        let cambios = fold(keys(nombran), r.cambios, (cs, s) => {
+            let campo = nombran[s] else ""
+            let dice = match valores_de(datos.propia(r, bases), s) { ok(v) => ecs.texto(v, campo), error(_) => "" }
+            if dice == "" { cs } else {
+                let otro = split(dice, ",") |> map(x => trim(x)) |> map(x => if contains(suya.refs, x) { "{p.nombre}/{x}" } else { x }) |> join(", ")
+                cs with [s: ecs.encima(cs[s] else ecs.sin_valores, ecs.Valores([:], [campo: otro]))]
+            }
+        })
+        m with ["{p.nombre}/{k}": r with { lugar: r.lugar with { pos: r.lugar.pos + p.pos }, cambios: cambios }]
+    }) }
+}
+
+private const aspecto: float = 960.0 / 540.0
+
+// textos: los archivos leídos
+private fn leer_escena(textos: [string: string], nombre: string) !string = {
+    let texto = textos[nombre] else ""
+    if texto == "" { error("su archivo no está en {carpeta}, o está vacío") } else { texto }
+}
+
+// Con lo de sus partes
+private fn entera(c: datos.Celda, texto: string, textos: [string: string], bases: [string: datos.Base]) !datos.Celda = {
+    let ps = try celdas.trozos(texto)
+    let leidas: [](celdas.Trozo, datos.Celda) = ps |> map(p => {
+        let suyo = match leer_escena(textos, p.escena) { ok(x) => x, error(e) => error("parte {p.nombre}: {e}") }
+        if len(celdas.trozos(suyo) else []) > 0 { error("parte {p.nombre}: {p.escena} ya tiene sus propias partes") }
+        (p, try celdas.leer(suyo, aspecto))
+    })
+    fold(leidas, c, (m, x) => con_parte(m, x.0, x.1, bases))
 }
 
 // ------------------------------------------------ las puertas de una escena
@@ -177,12 +221,18 @@ fn llegar(c: datos.Celda, bases: [string: datos.Base], llegada: string) !datos.C
 private fn vuelta(c: datos.Celda, bases: [string: datos.Base]) float =
     datos.vuelta((c.refs[jugador_de(c, bases)] else datos.en("", ecs.sin_transform)).lugar.rot)
 
-private fn abrir(texto: string, bases: [string: datos.Base], escenas: []string, hablas: []string, llegada: string) !datos.Celda = if texto == "" { error("su archivo no está en {carpeta}, o está vacío") } else {
-    let c = try celdas.leer(texto, 960.0 / 540.0)
+// sola: como está en su archivo, sin sus partes
+type Abierta { celda: datos.Celda, sola: datos.Celda, cerca: float }
+
+private fn abrir(escena: string, textos: [string: string], bases: [string: datos.Base], escenas: []string, hablas: []string, llegada: string) !Abierta = {
+    let texto = try leer_escena(textos, escena)
+    let sola = try celdas.leer(texto, aspecto)
+    let cerca = try celdas.cerca(texto)
+    let c = try entera(sola, texto, textos, bases)
     let es = datos.errores_celda(c, bases)
     let ps = if len(es) > 0 { es } else { errores(c, bases, escenas, hablas) }
     let mal = match llegar(c, bases, llegada) { ok(_) => ps, error(e) => ps + [e] }
-    if len(mal) > 0 { error(join(mal, "\n")) } else { c }
+    if len(mal) > 0 { error(join(mal, "\n")) } else { Abierta(c, sola, cerca) }
 }
 
 // unsafe para cortar el ciclo, como instancias.atender: corre primero en el cuadro, cuando nada está a
@@ -191,11 +241,12 @@ private fn abrir(texto: string, bases: [string: datos.Base], escenas: []string, 
 unsafe process cargar
 on     changed(Frame)
 read   dialogos.Leidos, dialogos.Todos, recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Materiales, recursos.Modelos, recursos.Animaciones, jugador.Mira
-update Pedida, Actual, Celda, partida.Pedido, partida.Datos, partida.Recuerdos, partida.Suyo, instancias.Proximo, instancias.Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
-write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, recursos.LuzHorneada, recursos.Lugares, fisica.Toques, fisica.Impulsos, fisica.Arboles
+update Pedida, Actual, Celda, partida.Pedido, partida.Datos, partida.Recuerdos, partida.Suyo, instancias.Dormidos, instancias.Proximo, instancias.Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, instancias.Cerca, recursos.LuzHorneada, recursos.Lugares, fisica.Toques, fisica.Impulsos, fisica.Arboles
 = {
     if (Pedida.escena != "" or partida.Pedido != partida.Nada) and recursos.Listo and objetos.Leidos and dialogos.Leidos {
-        let ahora = datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, instancias.Origenes)
+        let vivos = datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, instancias.Origenes)
+        let ahora = if len(instancias.Dormidos.transforms) == 0 { vivos } else { datos.juntar(vivos, instancias.Dormidos) }
         let yo = partida.jugador_de(ahora)
         // lo que se lleva el jugador, y las escenas con esta como queda
         let suyo = match instancias.Origenes[yo] { ok(o) => partida.estado(ahora, yo, o, objetos.Bases), error(_) => partida.Suyo }
@@ -252,12 +303,15 @@ write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, re
             }
             let hay = (list_dir(program_path(carpeta)) else []) |> filter(f => ends_with(f, ".json")) |> map(f => path.stem(f))
             let texto = read_file(program_path("{carpeta}/{va.escena}.json")) else ""
-            match abrir(texto, objetos.Bases, hay, keys(dialogos.Todos), va.llegada) {
+            let partes = (celdas.trozos(texto) else []) |> map(p => p.escena)
+            let textos: [string: string] = fold(partes, [va.escena: texto], (m, k) => m with [k: read_file(program_path("{carpeta}/{k}.json")) else ""])
+            match abrir(va.escena, textos, objetos.Bases, hay, keys(dialogos.Todos), va.llegada) {
                 error(e) => {
                     if Actual == "" { error("escena {va.escena}: {e}") }
                     print("no se puede ir a {va.escena}: {e}")
                 }
-                ok(celda) => {
+                ok(abierta) => {
+                    let celda = abierta.celda
                     let r = lleva.recuerdos[va.escena] else partida.nuevo
                     let puesta = llegar(celda, objetos.Bases, va.llegada) else celda
                     // los ids siguen de largo: lo que un sistema recuerde de la otra escena no se
@@ -265,7 +319,9 @@ write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, re
                     let desde = fold(keys(ecs.Transforms), instancias.Proximo, (m, id) => max(m, id + 1))
                     let i = partida.armar(puesta, objetos.Bases, desde, r, lleva.jugador)
                     instancias.Proximo = fold(keys(i.transforms), desde, (m, id) => max(m, id + 1))
-                        instancias.Origenes = i.origenes
+                    instancias.Origenes = i.origenes
+                    instancias.Dormidos = datos.vacia
+                    instancias.Cerca = abierta.cerca
                     instancias.Pedidos = []
                     partida.Datos = lleva.datos
                     partida.Recuerdos = lleva.recuerdos
@@ -282,7 +338,7 @@ write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, re
                     // sin luz horneada, o si es de cuando la escena era otra, queda la de tiempo real
                     let archivo = program_path(horneado.ruta(va.escena))
                     let guardada = if file_exists(archivo) { horneado.leer(read_bytes(archivo) else []) else horneado.nada } else { horneado.nada }
-                    let firma = estaticos.firma(celda, estaticos.piezas(celda, objetos.Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales), estaticos.lamparas(celda, objetos.Bases))
+                    let firma = estaticos.firma(abierta.sola, estaticos.piezas(abierta.sola, objetos.Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales), estaticos.lamparas(abierta.sola, objetos.Bases))
                     let luz = if guardada.firma == firma { guardada } else { horneado.nada }
                     if len(guardada.px) > 0 and len(luz.px) == 0 { print("la luz horneada de {va.escena} quedó vieja: hay que hornear de nuevo en el visor") }
                     recursos.LuzHorneada = horneado.textura(luz)

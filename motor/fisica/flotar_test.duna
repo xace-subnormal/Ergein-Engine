@@ -1,0 +1,33 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "fisica.duna"
+use "flotar.duna"
+use "paso.duna"
+
+const g: t.Vec3[float] = t.Vec3(0.0, -9.8, 0.0)
+const lago: flotar.Agua = flotar.Agua(t.Vec3(0.0, -5.0, 0.0), t.Vec3(20.0, 5.0, 20.0), 2.0, 2.0, v3.ZERO)
+const tabla: fisica.Colisionador = fisica.solido(fisica.Caja(t.Vec3(1.0, 0.2, 0.5)))
+
+fn segundos(a: flotar.Agua, i: paso.Item, s: float) paso.Item = fold(range(int(s * 60.0)), i, (x, _k) =>
+    paso.avanzar([x with { cuerpo: flotar.flotar(a, x.tr, x.cuerpo, tabla, a.empuje, false, g, 1.0 / 60.0) }], [], g, 0.0, 1.0 / 60.0).items[0])
+
+test "lo que cae al agua sale a flote y se queda quieto, a medio hundir" {
+    let i = segundos(lago, paso.item(1, ecs.en(v3.J * 2.0), fisica.cuerpo(5.0), [tabla]), 15.0)
+    assert(abs(i.tr.pos.y) < 0.03 and v3.length(i.cuerpo.vel) < 0.05)
+}
+
+test "inclinado, se endereza" {
+    let i = segundos(lago, paso.item(1, ecs.sin_transform with { rot: q.axis_angle(v3.K, 0.7) }, fisica.cuerpo(5.0), [tabla]), 15.0)
+    assert(q.rotate(i.tr.rot, v3.J).y > 0.999)
+}
+
+test "la corriente se lo lleva, y con poco empuje se hunde" {
+    let i = segundos(lago with { corre: v3.I }, paso.item(1, ecs.sin_transform, fisica.cuerpo(5.0), [tabla]), 5.0)
+    assert(i.tr.pos.x > 3.0 and i.cuerpo.vel.x < 1.01)
+    assert(segundos(lago with { empuje: 0.5 }, paso.item(1, ecs.sin_transform, fisica.cuerpo(5.0), [tabla]), 2.0).tr.pos.y < -1.0)
+    // afuera del agua no pasa nada
+    let c = fisica.cuerpo(1.0)
+    assert(flotar.flotar(lago, ecs.en(v3.I * 30.0), c, tabla, 2.0, false, g, 0.1) == c)
+}

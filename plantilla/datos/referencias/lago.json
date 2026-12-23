@@ -1,0 +1,19 @@
+{
+  "camara": "camara",
+  "entorno": {"hora":8.2,"niebla":0.025},
+  "refs": {
+    "agua_caja": {"base":"cubo_rojo","pos":[1.5,1,3],"escala":[0.7,0.7,0.7]},
+    "agua_tabla": {"base":"cubo_verde","pos":[-1.5,1.5,4],"escala":[1.8,0.25,0.8]},
+    "arco_a": {"base":"bloque","pos":[-2,0.2,9],"escala":[0.8,6,0.8]},
+    "arco_b": {"base":"bloque","pos":[2,0.2,9],"escala":[0.8,6,0.8]},
+    "arco_c": {"base":"bloque","pos":[0,3.5,9],"escala":[6,0.8,1.0]},
+    "camara": {"base":"camara_sigue","pos":[0,2,-6]},
+    "cubo": {"base":"cubo_azul","pos":[2.6,0.4,-0.8],"escala":[0.8,0.8,0.8]},
+    "fondo": {"base":"bloque","pos":[0,-3.5,8],"escala":[30,1,16]},
+    "jugador": {"base":"jugador","pos":[0,0.05,-3]},
+    "lago": {"base":"lago","pos":[0,-1.7,8],"escala":[30,3,16]},
+    "losa": {"base":"losa","pos":[0,-0.5,-3],"escala":[8,1,6]},
+    "pared": {"base":"bloque","pos":[3.6,1.5,-1.5],"escala":[0.3,3,3]},
+    "rampa": {"base":"bloque","pos":[-6,-1.6,3],"giro":[24,0,0],"escala":[4,0.5,9]}
+  }
+}

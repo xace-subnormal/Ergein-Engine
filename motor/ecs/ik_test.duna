@@ -1,0 +1,61 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../avmath/m4.duna"
+use "../graphics/esqueleto.duna"
+use "../fisica/fisica.duna"
+use "../fisica/paso.duna"
+use "ecs.duna"
+use "ik.duna"
+use "muneco.duna"
+
+fn nodo(padre: int, p: t.Vec3[float]) esqueleto.Nodo = esqueleto.Nodo(padre, p, q.I, v3.ONE, false, m4.I)
+
+// cadera a 1 m, con dos piernas de 0.5 + 0.5, corridas a los lados
+fn figura() !esqueleto.Poses = {
+    let ns = [nodo(-1, v3.J), nodo(0, v3.I * 0.1), nodo(1, v3.J * -0.5), nodo(2, v3.J * -0.5), nodo(0, v3.I * -0.1), nodo(4, v3.J * -0.5), nodo(5, v3.J * -0.5)]
+    let ps = [v3.J, t.Vec3(0.1, 1.0, 0.0), t.Vec3(0.1, 0.5, 0.0), t.Vec3(0.1, 0.0, 0.0), t.Vec3(-0.1, 1.0, 0.0), t.Vec3(-0.1, 0.5, 0.0), t.Vec3(-0.1, 0.0, 0.0)]
+    let hs = range(7) |> map(i => esqueleto.Hueso(i, m4.translation(-ps[i])))
+    esqueleto.hornear(esqueleto.Esqueleto(ns, range(7), hs, [:], ["cadera", "muslo", "pierna", "pie", "muslo2", "pierna2", "pie2"]))
+}
+
+const cadena: []string = ["muslo", "pierna", "pie"]
+
+fn largo(p: esqueleto.Poses, ms: []t.Mat4[float], a: int, b: int) float = v3.length(esqueleto.articulacion(p, ms, a) - esqueleto.articulacion(p, ms, b))
+
+test "la punta llega adonde se pide, y nada se estira" {
+    let p = try figura()
+    let ms = esqueleto.todas(p, [])
+    let meta = t.Vec3(-0.2, 0.4, 0.3)
+    let r = try ik.alcanzar(p, ms, cadena, meta)
+    assert(v3.length(esqueleto.articulacion(p, r, 3) - meta) < 0.01)
+    assert(abs(largo(p, r, 1, 2) - 0.5) < 0.001 and abs(largo(p, r, 2, 3) - 0.5) < 0.001)
+    // la otra pierna sigue igual, y la rodilla se dobla hacia adelante
+    assert(r[5] == ms[5] and esqueleto.articulacion(p, r, 2).z > 0.1)
+    // si está lejos, se estira hacia ahí
+    let lejos = try ik.alcanzar(p, ms, cadena, t.Vec3(-0.1, 1.0, 9.0))
+    let pie = esqueleto.articulacion(p, lejos, 3)
+    assert(pie.z > 0.98 and abs(pie.y - 1.0) < 0.05)
+}
+
+test "una pose suelta se lee igual que se escribió" {
+    let p = try figura()
+    let ms = try ik.alcanzar(p, esqueleto.todas(p, []), cadena, t.Vec3(-0.2, 0.4, 0.3))
+    let s = esqueleto.sueltas(ms)
+    assert(len(s) == 7 * 12)
+    let pie = try esqueleto.lugar_en(p, s, "pie")
+    assert(v3.length(pie.0 - t.Vec3(-0.2, 0.4, 0.3)) < 0.01)
+}
+
+test "un muñeco cae al suelo, no lo pasa, y se queda quieto sin desarmarse" {
+    let p = try figura()
+    let suelo = [paso.item(9, ecs.en(v3.J * -0.5), fisica.cuerpo(0.0), [fisica.solido(fisica.Caja(t.Vec3(20.0, 0.5, 20.0)))])]
+    let tr = ecs.en(v3.J * 1.0)
+    let m0 = muneco.armar(p, [], tr, v3.I * 2.0)
+    // recién armado está como estaba
+    assert(v3.length((try esqueleto.lugar_en(p, muneco.pose(m0, tr), "pie")).0 - t.Vec3(-0.1, 0.0, 0.0)) < 0.01)
+    let m = fold(range(480), m0, (x, _k) => muneco.avanzar(x, suelo, t.Vec3(0.0, -9.8, 0.0)))
+    assert(len(m.puntos |> filter(a => a.y < 0.0) |> map(a => a.y)) == 0 and m.puntos[0].y < 0.6)
+    assert(m.quieto > 0.3)
+    assert(abs(v3.length(m.puntos[1] - m.puntos[2]) - 0.5) < 0.06 and abs(v3.length(m.puntos[2] - m.puntos[3]) - 0.5) < 0.06)
+}

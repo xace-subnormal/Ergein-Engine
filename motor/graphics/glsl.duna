@@ -43,11 +43,20 @@ fn definir (vertex: string, fragment: string) recursos.ShaderDef = {
 }
 
 // Un shader que puede mover mallas con huesos lo hace entre #ifdef HUESOS y #endif: de ahí
-// salen dos, uno con esa parte y otro sin ella
+// salen tres: sin esa parte, con ella, y con SUELTOS, para una pose que no es de una animación
 private const de_huesos: string = "rango_huesos"
 
 fn tiene_huesos(d: recursos.ShaderDef) bool = lists.any(d.uniformes, u => u.nombre == de_huesos)
 
-fn quieto(d: recursos.ShaderDef) recursos.ShaderDef = d with { uniformes: d.uniformes |> filter(u => u.nombre != de_huesos) }
+private const de_sueltos: string = "Sueltos"
 
-fn con_huesos(d: recursos.ShaderDef) recursos.ShaderDef = d with { vertex: "#define HUESOS\n" + d.vertex }
+fn quieto(d: recursos.ShaderDef) recursos.ShaderDef = d with { uniformes: d.uniformes |> filter(u => u.nombre != de_huesos and u.nombre != de_sueltos) }
+
+fn con_huesos(d: recursos.ShaderDef) recursos.ShaderDef = variante("#define HUESOS\n", d, d.uniformes |> filter(u => u.nombre != de_sueltos))
+
+// Con las matrices en un bloque en vez de la textura. El bloque va último: así puede llevar solo los
+// huesos que haya
+fn con_sueltos(d: recursos.ShaderDef) recursos.ShaderDef = variante("#define HUESOS\n#define SUELTOS\n", d,
+    (d.uniformes |> filter(u => u.nombre != de_huesos and u.nombre != de_sueltos)) + [recursos.Uniform(de_sueltos, 4)])
+
+private fn variante(define: string, d: recursos.ShaderDef, us: []recursos.Uniform) recursos.ShaderDef = recursos.ShaderDef(define + d.vertex, d.fragment, us)

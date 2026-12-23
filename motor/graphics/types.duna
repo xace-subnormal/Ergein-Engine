@@ -12,6 +12,7 @@ type Objeto {
     referencia: string      // con qué nombre buscar su luz horneada, o ""
     // en qué cuadro de sus animaciones va, en cuál iba antes, cuánto hay de la de ahora (de 0 a
     // 1), y un 0; vacía: la malla como está
+    // o, si son más de 4 números, tres filas por hueso; ver esqueleto.sueltas
     pose: []f32
 }
 

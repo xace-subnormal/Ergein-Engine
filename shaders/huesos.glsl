@@ -3,6 +3,15 @@
 // 16 bits cada uno
 layout(location = 5) in vec4 hueso;
 layout(location = 6) in vec4 peso;
+#ifdef SUELTOS
+// Las de uno solo, calculadas en la CPU: 3 filas por hueso. Ver motor/ecs/ik.duna y muneco.duna
+layout(std140) uniform Sueltos { vec4 filas[768]; };
+
+mat3x4 fila_de(float h) { int i = int(h) * 3; return mat3x4(filas[i], filas[i + 1], filas[i + 2]); }
+mat3x4 mover(sampler2D poses, vec4 cual) {
+    return fila_de(hueso.x) * peso.x + fila_de(hueso.y) * peso.y + fila_de(hueso.z) * peso.z + fila_de(hueso.w) * peso.w;
+}
+#else
 uniform vec4 rango_huesos;      // el mayor número de los giros y de los lugares; z: cuántos huesos
 
 vec2 par(sampler2D poses, int i) {
@@ -62,3 +71,4 @@ mat3x4 mover(sampler2D poses, vec4 cual) {
     }
     return m + (nueva - suya) * (float(capa % 128) / 127.0);
 }
+#endif

@@ -14,6 +14,7 @@ uniform float rugosidad;
 uniform float metal;
 uniform float relieve;
 uniform float oclusion;
+uniform float opaco;       // 1 si no es transparente: entonces la opacidad dice cuánto refleja
 uniform sampler2D texture0;
 uniform sampler2D texture1;
 uniform sampler2D texture2;
@@ -153,6 +154,7 @@ void main() {
     vec3 tinte = lineal(base.rgb) * lineal(c);
     vec3 propia = lineal(texture(texture1, coord).rgb) * lineal(emision);
     vec3 total;
+    float refleja = 0.0;
     if (parejo > 0.5) {
         total = tinte + propia;
     } else {
@@ -197,12 +199,13 @@ void main() {
         vec3 arriba = ambiente.rgb;
         vec3 mate = mix(suelo.rgb, arriba, nn.y * 0.5 + 0.5);
         vec3 rf = reflect(-v, nn);
-        float filo = mix(0.08, 0.7, r);
-        vec3 espejo = mix(suelo.rgb, arriba + fondo.rgb * 0.5, smoothstep(-filo, filo, rf.y));
+        vec3 espejo = reflejo_cielo(rf, r);
         vec4 k = r * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
         float a004 = min(k.x * k.x, exp2(-9.28 * nv)) * k.x + k.y;
         vec2 ab = vec2(-1.04, 1.04) * a004 + k.zw;
-        total += (m.difuso * mate + (m.f0 * ab.x + ab.y) * espejo) * mix(1.0, orm.r, oclusion) * fija.x + propia;
+        vec3 fr = m.f0 * ab.x + ab.y;
+        refleja = max(fr.r, max(fr.g, fr.b)) * (1.0 - smoothstep(0.25, 0.55, r));
+        total += (m.difuso * mate + fr * espejo) * mix(1.0, orm.r, oclusion) * fija.x + propia;
     }
-    salida = vec4(codificar(con_niebla(total, p)) + ruido(gl_FragCoord.xy) / 255.0, base.a);
+    salida = vec4(codificar(con_niebla(total, p)) + ruido(gl_FragCoord.xy) / 255.0, opaco > 0.5 ? 1.0 - refleja : base.a);
 }

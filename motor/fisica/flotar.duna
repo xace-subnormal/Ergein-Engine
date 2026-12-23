@@ -1,0 +1,80 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "fisica.duna"
+use lists
+
+// Las cosas flotan en lo que está en el sistema "agua": la caja de 1 m de su objeto con su escala, sin
+// inclinar. Lo que se ve es aparte: un material de recursos.agua
+//   "lago": {"aspecto": {"malla": "cubo", "material": "agua"}, "sistemas": {"agua": {}}}
+// empuje: con 1 queda justo a ras, con 2 flota con la mitad afuera, y con menos de 1 se hunde
+// frena: cuánto cuesta moverse adentro. x, z: la corriente, en metros por segundo
+// Es sencillo: todo flota igual, pese lo que pese; una cosa puede tener otro empuje con el suyo:
+//   "ancla": {..., "sistemas": {"fisica": {}, "flota": {"empuje": 0.3}}}
+
+const sistema: string = "agua"
+
+type Agua { centro: t.Vec3[float], medio: t.Vec3[float], empuje: float, frena: float, corre: t.Vec3[float] }
+
+fn de(tr: ecs.Transform, v: ecs.Valores) Agua = Agua(tr.pos, tr.escala * 0.5, ecs.valor(v, "empuje"), ecs.valor(v, "frena"), t.Vec3(ecs.valor(v, "x"), 0.0, ecs.valor(v, "z")))
+
+private fn mide(f: fisica.Forma) t.Vec3[float] = match f { Caja(m) => m, Esfera(r) => v3.ONE * r, Capsula(r, h) => t.Vec3(r, r + h, r), Malla(_, _, _) => v3.ZERO }
+
+private fn signo(k: int, bit: int) float = if band(k, bit) == 0 { -1.0 } else { 1.0 }
+
+// Qué parte de un punto que ocupa alto metros está bajo el agua
+private fn hundido(a: Agua, p: t.Vec3[float], alto: float) float =
+    if abs(p.x - a.centro.x) > a.medio.x or abs(p.z - a.centro.z) > a.medio.z or p.y < a.centro.y - a.medio.y - alto { 0.0 }
+    else { min(max((a.centro.y + a.medio.y - p.y) / max(alto, 0.01) * 0.5 + 0.5, 0.0), 1.0) }
+
+// La velocidad de algo después de dt segundos en esa agua. derecho: no se da vuelta, como un personaje
+fn flotar(a: Agua, tr: ecs.Transform, c: fisica.Cuerpo, forma: fisica.Colisionador, empuje: float, derecho: bool, gravedad: t.Vec3[float], dt: float) fisica.Cuerpo = {
+    let f = fisica.escalado(forma, tr.escala)
+    let m = mide(f.forma) * 0.5
+    let g = q.mul(tr.rot, f.giro)
+    let centro = q.rotate(tr.rot, f.centro)
+    // el alto que ocupa cada octavo, según cómo está inclinado
+    let e = (t.Vec3(q.rotate(g, v3.I).y * m.x, q.rotate(g, v3.J).y * m.y, q.rotate(g, v3.K).y * m.z))
+    let alto = abs(e.x) + abs(e.y) + abs(e.z)
+    // cada octavo empuja por su cuenta: por eso se endereza
+    let r = fold(range(8), (0.0, v3.ZERO), (s, k) => {
+        let p = centro + q.rotate(g, t.Vec3(m.x * signo(k, 1), m.y * signo(k, 2), m.z * signo(k, 4)))
+        let h = hundido(a, tr.pos + p, alto) / 8.0
+        (s.0 + h, s.1 + v3.cross(p - centro, -gravedad * (h * empuje)))
+    })
+    if r.0 <= 0.0 { c } else {
+        let queda = exp(-a.frena * r.0 * dt)
+        let vel = a.corre + (c.vel - gravedad * (empuje * r.0 * dt) - a.corre) * queda
+        let gira = if derecho or c.sin_giro { c.giro } else { (c.giro + r.1 * (dt / max(v3.length2(m) * 4.0 / 3.0, 0.0001))) * queda }
+        c with { vel: vel, giro: gira }
+    }
+}
+
+// unsafe para cortar el ciclo: usa los lugares del cuadro anterior
+unsafe process empujar
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Miembros, ecs.Transforms, fisica.Colisionadores, fisica.Gravedad
+    update fisica.Cuerpos
+= {
+    let aguas = ecs.miembros(ecs.Miembros, sistema)
+    if len(aguas) > 0 and ecs.Cuadro.dt > 0.0 {
+        let ts = ecs.Transforms
+        let cols = fisica.Colisionadores
+        let (gravedad, dt) = (fisica.Gravedad, min(ecs.Cuadro.dt, 0.1))
+        let as_ = keys(aguas) |> filter(id => contains(ts, id)) |> map(id => de(ts[id] else ecs.sin_transform, aguas[id] else ecs.sin_valores))
+        let suyos = ecs.miembros(ecs.Miembros, "flota")
+        let ps = ecs.miembros(ecs.Miembros, "personaje")
+        let nada: []fisica.Colisionador = []
+        fisica.Cuerpos = fold(keys(fisica.Cuerpos), fisica.Cuerpos, (cs, id) => {
+            let c = cs[id] else fisica.cuerpo(0.0)
+            let formas = (cols[id] else nada) |> filter(f => not f.sensor)
+            let solidas: []fisica.Colisionador = formas
+            if c.masa <= 0.0 or c.sin_peso or len(solidas) == 0 { cs } else {
+                let tr = ts[id] else ecs.sin_transform
+                let nuevo = fold(as_, c, (x, a) => flotar(a, tr, x, solidas[0], if contains(suyos, id) { ecs.valor(suyos[id] else ecs.sin_valores, "empuje") } else { a.empuje }, contains(ps, id), gravedad, dt))
+                if nuevo == c { cs } else { cs with [id: nuevo] }
+            }
+        })
+    }
+}

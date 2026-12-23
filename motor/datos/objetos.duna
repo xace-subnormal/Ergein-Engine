@@ -77,6 +77,16 @@ const del_motor: [string: ecs.Valores] = [
     // hueso, va en ese hueso de su modelo, a x, y, z metros de él y girado gx, gy, gz grados: una
     // espada en la mano. Ver motor/ecs/pegar.duna
     "pegado": ecs.Valores(["x": 0.0, "y": 0.0, "z": 0.0, "gx": 0.0, "gy": 0.0, "gz": 0.0], ["a": "", "hueso": ""]),
+    // mira con la cabeza, el hueso de su modelo, al que diga a, o al jugador; ver motor/ecs/ik.duna
+    "mirada": ecs.Valores(["alcance": 6.0, "hasta": 70.0], ["hueso": "", "a": ""]),
+    // apoya cada pie donde está el suelo: "Muslo.L, Pierna.L, Pie.L"
+    "pies": ecs.Valores(["hasta": 0.35], ["izquierda": "", "derecha": ""]),
+    // se desploma, saliendo con esa velocidad; ver motor/ecs/muneco.duna
+    "muneco": ecs.numeros(["x": 0.0, "y": 0.0, "z": 0.0]),
+    // agua en la que las cosas flotan, y el empuje de una cosa que no flota como las demás; ver
+    // motor/fisica/flotar.duna
+    "agua": ecs.numeros(["empuje": 1.7, "frena": 2.0, "x": 0.0, "z": 0.0]),
+    "flota": ecs.numeros(["empuje": 1.7]),
     // unido a otro, el que diga a, o al mundo si no dice ninguno. clase: bola, bisagra, resorte o cuerda.
     // x, y, z: por dónde, en metros desde su origen; ex, ey, ez: el eje de la bisagra; desde y hasta:
     // los grados que gira, 0 y 0 si da toda la vuelta; gira y torque: un motor, en grados por segundo

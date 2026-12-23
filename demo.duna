@@ -11,6 +11,7 @@ use "motor/ecs/dibujo.duna"
 use "motor/fisica/fisica.duna"
 use "motor/datos/objetos.duna"
 use "motor/datos/instancias.duna"
+use "motor/datos/lejos.duna"
 use "motor/datos/escenas.duna"
 use "motor/datos/partida.duna"
 use "juego/nivel.duna"
@@ -19,9 +20,12 @@ use "motor/ecs/jugador.duna"
 use "motor/fisica/personaje.duna"
 use "motor/fisica/paso.duna"
 use "motor/fisica/juntas.duna"
+use "motor/fisica/flotar.duna"
 use "motor/ecs/camara.duna"
 use "motor/ecs/animar.duna"
 use "motor/ecs/pegar.duna"
+use "motor/ecs/ik.duna"
+use "motor/ecs/muneco.duna"
 use "motor/ecs/usar.duna"
 use "motor/ecs/puertas.duna"
 use "motor/ecs/recoger.duna"
@@ -56,6 +60,9 @@ init {
     load camara.Seguir
     load animar.Animar
     load pegar.Pegar
+    load ik.Ik
+    load lejos.Lejos
+    load muneco.Munecos
     load usar.Usar
     load puertas.Puertas
     load letrero.Letrero
@@ -87,12 +94,17 @@ init {
     start partida.archivar on error continue
     start partida.teclas
     start instancias.atender
+    start lejos.medidas
+    start lejos.dormir
     start jugador.controlar
     start personaje.caminar
     start juntas.unir
+    start flotar.empujar
     start paso.simular
     start camara.seguir
     start animar.mover
+    start ik.acomodar
+    start muneco.caer
     start pegar.llevar
     start usar.mirar
     start puertas.cruzar

@@ -34,8 +34,8 @@ test "un trazo por modo: las que suman van al final" {
 }
 
 test "la calidad elige las medidas, y una rara no rompe nada" {
-    let ds = calidad.destinos(0.0, 9.0)
+    let ds = calidad.destinos(0.0, 9.0, 0.0)
     assert((try ds[recursos.escena]).width == 640 and (try ds[recursos.texturas_sombra[2]]).width == 2048)
     // lo de siempre es lo que ya está
-    assert((try calidad.destinos(2.0, 2.0)[recursos.escena]) == (try recursos.texturas_del_motor[recursos.escena]))
+    assert((try calidad.destinos(2.0, 2.0, 0.0)[recursos.escena]) == (try recursos.texturas_del_motor[recursos.escena]))
 }

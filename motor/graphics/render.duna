@@ -12,7 +12,8 @@ use lists
 use path
 
 // Un cuadro se dibuja en tres tiempos: las sombras, solo si algo cambió; la escena, en la
-// textura motor/escena; y de ahí a la pantalla, con shaders/final.frag. Las copias de una
+// textura motor/escena; y de ahí a la pantalla, con shaders/final.frag. Con efectos hay dos más: la
+// profundidad antes de la escena, y después shaders/compuesta.frag. Las copias de una
 // misma malla con el mismo material van en un solo trazo
 
 // Lo que el render necesita saber de los recursos cargados
@@ -30,10 +31,18 @@ type Contexto {
 arena Memoria {
     data Sombras: []Pass = []
     data Con: recursos.Index = recursos.Index([:], [:], [:])
+    data Fino: Fino = basico
     data Trazos: int = 0                // los del último cuadro
 }
 
-type Cuadro { pases: []Pass, lienzo: Canvas, sombras: []Pass }
+// detalle: cuál de calidad.nombres_efectos. n: qué cuadro es; previa: la cámara del anterior, o vacía
+// ancho y alto: los de la textura de la escena
+type Fino { detalle: int, n: int, previa: []f32, ancho: int, alto: int }
+
+const basico: Fino = Fino(0, 0, [], 1, 1)
+
+// escena: cuál de los pases la dibuja, o -1
+type Cuadro { pases: []Pass, lienzo: Canvas, sombras: []Pass, escena: int }
 
 private fn a_f32(xs: []float) []f32 = xs |> map(x => f32(x))
 
@@ -44,7 +53,7 @@ fn camara(c: g.Camara, aspecto: float) []f32 = m4.to_f32(m4.mul(
     m4.view(c.pos, c.rot.c0, c.rot.c1, c.rot.c2)
 ))
 
-private fn valor(u: recursos.Uniform, motor: [string: []f32], mat: recursos.Material) []f32 = {
+private fn valor(u: recursos.Uniform, motor: [string: []f32], mat: recursos.Material) []f32 = if u.nombre == "opaco" { [f32(if mat.mezcla { 0.0 } else { 1.0 })] } else {
     motor[u.nombre] else a_f32(mat.valores[u.nombre] else [])
 }
 
@@ -67,7 +76,7 @@ private fn matriz(o: g.Objeto) []f32 = m4.to_f32(m4.model(o.pos, o.rot, o.escala
 private const por_copia: []int = [4, 4, 4, 4, 4]
 
 private fn copia(o: g.Objeto, r: Contexto) []f32 = {
-    if len(o.pose) > 0 { matriz(o) + o.pose } else {
+    if len(o.pose) > esqueleto.de_animacion { matriz(o) + [f32(0.0), f32(0.0), f32(0.0), f32(0.0)] } else if len(o.pose) > 0 { matriz(o) + o.pose } else {
         let l = r.lugares[o.referencia] else t.Vec4(0.0, 0.0, 0.0, 0.0)
         matriz(o) + [f32(l.x), f32(l.y), f32(l.z), f32(l.w)]
     }
@@ -78,7 +87,7 @@ private fn trazo(os: []g.Objeto, shader: string, nivel: int, motor: [string: []f
     let mat = try r.materiales[os[0].material]
     // con pose, la malla y el shader que mueven los huesos, y la textura de las poses al final
     let se_anima = len(os[0].pose) > 0
-    let extra = if se_anima { recursos.viva } else { "" }
+    let extra = if len(os[0].pose) > esqueleto.de_animacion { recursos.suelta } else if se_anima { recursos.viva } else { "" }
     // la pieza "zorro/0" es del modelo "zorro"
     let modelo = if se_anima { path.dir(os[0].malla) } else { "" }
     let sin_rango: []float = []
@@ -89,7 +98,7 @@ private fn trazo(os: []g.Objeto, shader: string, nivel: int, motor: [string: []f
     let malla = try r.ubicacion.mallas[if se_anima { recursos.malla_viva(os[0].malla, nivel) } else { os[0].malla }]
     let vacio: []f32 = []
     let ultima = if se_anima { [modelo + recursos.viva] } else { [recursos.luz_horneada] }
-    let nombres = if lists.any(def.uniformes, u => u.nombre == "Luces") { mat.texturas + recursos.texturas_sombra + ultima }
+    let nombres = if mat.shader != recursos.de_agua and lists.any(def.uniformes, u => u.nombre == "Luces") { mat.texturas + recursos.texturas_sombra + ultima }
         else if se_anima { mat.texturas[:1] + ultima } else { mat.texturas }
     let texturas = nombres |> map(n => textura(r.ubicacion.texturas, n))
     let mezcla = if mat.mezcla { 1 } else { 0 }
@@ -102,14 +111,18 @@ private fn trazo(os: []g.Objeto, shader: string, nivel: int, motor: [string: []f
         })
     } else {
         [Draw(shader: cual, mesh: malla, textures: texturas, blend: mezcla,
-            values: def.uniformes |> fold(vacio, (acc, u) => acc + (if u.nombre == "rango_huesos" { rango } else { valor(u, motor, mat) })),
+            values: def.uniformes |> fold(vacio, (acc, u) => acc + (if u.nombre == "rango_huesos" { rango } else if u.nombre == "Sueltos" { os[0].pose } else { valor(u, motor, mat) })),
             instances: fold(os, vacio, (acc, o) => acc + copia(o, r)), per_instance: por_copia)]
     }
 }
 
 private fn agrupados(os: []g.Objeto, shader: string, nivel: int, motor: [string: []f32], r: Contexto) []Draw = {
     let nada: []Draw = []
-    fold(values(group_by(os, o => (o.malla, o.material, len(o.pose)))), nada, (ds, grupo) => ds + (trazo(grupo, shader, nivel, motor, r) else nada))
+    // los que llevan su propia pose van de a uno
+    let juntos = os |> filter(o => len(o.pose) <= esqueleto.de_animacion)
+    let solos = os |> filter(o => len(o.pose) > esqueleto.de_animacion)
+    let primeros = fold(values(group_by(juntos, o => (o.malla, o.material, len(o.pose)))), nada, (ds, grupo) => ds + (trazo(grupo, shader, nivel, motor, r) else nada))
+    fold(solos, primeros, (ds, o) => ds + (trazo([o], shader, nivel, motor, r) else nada))
 }
 
 // ------------------------------------------------ qué se dibuja
@@ -147,7 +160,9 @@ private fn uniformes_del_motor(e: g.Escena, aspecto: float, tiempo: float, cajas
         "lente": [f32(o.kx), f32(o.ky), f32(0.0), f32(0.0)],
         "mirada": m4.to_f32(m4.from_m3(m, v3.ZERO)),
         "exposicion": [f32(e.clima.exposicion)],
-        "adaptar": [f32(e.clima.adaptar)]
+        "adaptar": [f32(e.clima.adaptar)],
+        "fino": [f32(0.0), f32(0.0), f32(0.0), f32(0.0)],
+        "por_cuadros": [f32(0.0)]
     ]
 }
 
@@ -224,17 +239,60 @@ private fn plano(shader: string, texturas: []int, motor: [string: []f32], r: Con
 }
 
 // antes: las sombras que ya están dibujadas con estos mismos recursos
-fn cuadro(e: g.Escena, aspecto: float, tiempo: float, r: Contexto, antes: []Pass) Cuadro = {
+fn cuadro(e: g.Escena, aspecto: float, tiempo: float, r: Contexto, antes: []Pass) Cuadro = cuadro_con(e, aspecto, tiempo, r, antes, basico)
+
+fn cuadro_con(e: g.Escena, aspecto: float, tiempo: float, r: Contexto, antes: []Pass, f: Fino) Cuadro = {
     // recién al subirse los recursos hay dónde dibujar
-    if contains(r.ubicacion.texturas, recursos.escena) { completo(e, aspecto, tiempo, r, antes) } else { Cuadro([], Canvas(e.fondo, []), []) }
+    if contains(r.ubicacion.texturas, recursos.escena) { completo(e, aspecto, tiempo, r, antes, f) } else { Cuadro([], Canvas(e.fondo, []), [], -1) }
 }
 
-private fn completo(e: g.Escena, aspecto: float, tiempo: float, r: Contexto, antes: []Pass) Cuadro = {
+// La fracción n en base b, dada vuelta: reparte parejo
+private fn repartida(n: int, b: int) float = fold(range(5), (0.0, 1.0 / float(b), n), (s, _k) => (s.0 + float(s.2 % b) * s.1, s.1 / float(b), s.2 / b)).0
+
+// La cámara corrida menos de un píxel, distinta en cada cuadro: al mezclarlos se ven bordes suaves
+private fn corrida(c: g.Camara, aspecto: float, n: int, ancho: int, alto: int) []f32 = {
+    let k = n % 8 + 1
+    let x = (repartida(k, 2) - 0.5) * 2.0 / float(max(ancho, 1))
+    let y = (repartida(k, 3) - 0.5) * 2.0 / float(max(alto, 1))
+    m4.to_f32(m4.mul(m4.translation(t.Vec3(x, y, 0.0)), m4.mul(m4.perspective(c.fov_y, aspecto, 0.05, 1000.0), m4.view(c.pos, c.rot.c0, c.rot.c1, c.rot.c2))))
+}
+
+// Hasta dónde mide la profundidad; el mismo que en fino.glsl
+private const alcance: float = 300.0
+
+private fn profundidad(e: g.Escena, cs: []Cosa, camara_: []f32, o: luces.Ojo, r: Contexto) Pass = {
+    let vistas = cs |> filter(c => {
+        let m = material_de(c, r)
+        m.shader == recursos.superficie and not m.mezcla and luces.se_ve(o, c.centro, c.radio)
+    })
+    let cero = f32(0.0)
+    let motor = ["desde_luz": camara_, "casilla": [cero, cero, f32(alcance), f32(1.0)]]
+    let nada: []Draw = []
+    Pass(textura(r.ubicacion.texturas, recursos.profundidad), i32(0xffffff), fold(range(3), nada, (ds, n) =>
+        ds + agrupados(vistas |> filter(c => nivel_de(e, c) == n) |> map(c => c.o), "sombra", n, motor, r))
+            |> map(d => d with { textures: d.textures[:min(len(d.textures), 2)] }))
+}
+
+private fn completo(e: g.Escena, aspecto: float, tiempo: float, r_: Contexto, antes: []Pass, f: Fino) Cuadro = {
+    // la compuesta de este cuadro, y la del anterior
+    let ts = r_.ubicacion.texturas
+    let con = f.detalle > 0
+    let sale = textura(ts, recursos.compuestas[f.n % 2])
+    let vieja = textura(ts, recursos.compuestas[(f.n + 1) % 2])
+    let r = r_ with { ubicacion: r_.ubicacion with { texturas: ts with [recursos.anterior: vieja] } }
+
     let o = luces.ojo(e.camara, aspecto)
     let cs = cosas(e, r)
     let cajas = luces.cajas_sol(e)
     let ls = luces.a_la_vista(o, e.luces)
-    let motor = uniformes_del_motor(e, aspecto, tiempo, cajas, ls)
+    let derecha = camara(e.camara, aspecto)
+    let hay = len(f.previa) > 0
+    let motor = uniformes_del_motor(e, aspecto, tiempo, cajas, ls) with [
+        "fino": [f32(float(f.detalle)), f32(float(f.n % 64)), f32(if con and hay { 1.0 } else { 0.0 }), f32(0.0)],
+        "previa": if hay { f.previa } else { derecha },
+        "camara": if con { corrida(e.camara, aspecto, f.n, f.ancho, f.alto) } else { derecha },
+        "por_cuadros": [f32(if con { 1.0 } else { 0.0 })]
+    ]
     let ss = sombras(e, cs, cajas, ls, r)
     let nuevas = ss |> filter(s => not lists.has(antes, s))
     let escena = textura(r.ubicacion.texturas, recursos.escena)
@@ -243,8 +301,15 @@ private fn completo(e: g.Escena, aspecto: float, tiempo: float, r: Contexto, ant
     let ds = de_escena(e, cs, aspecto, motor, r)
     let opacos = ds |> filter(d => d.blend == 0)
     let otros = ds |> filter(d => d.blend != 0)
+    // el agua también la necesita, para saber qué tan honda es
+    let nada: []Pass = []
+    let hondo = if con or lists.any(cs, c => material_de(c, r).shader == recursos.de_agua and luces.se_ve(o, c.centro, c.radio)) { [profundidad(e, cs, motor["camara"] else derecha, o, r)] } else { nada }
+    let compuesta = if con {
+        [Pass(sale, i32(0), plano("compuesta", [escena, textura(ts, recursos.profundidad), vieja, textura(ts, recursos.texturas_sombra[0]), textura(ts, recursos.texturas_sombra[1])], motor, r))]
+    } else { nada }
+    let primeros = nuevas + hondo
     Cuadro(
-        nuevas + [Pass(escena, i32(0), opacos + plano("cielo", [], motor, r) + otros)],
-        Canvas(i32(0), plano("final", [escena], motor, r) + agrupados(gizmo, "", 0, motor, r)),
-        ss)
+        primeros + [Pass(escena, i32(0), opacos + plano("cielo", [], motor, r) + otros)] + compuesta,
+        Canvas(i32(0), plano("final", [if con { sale } else { escena }], motor, r) + agrupados(gizmo, "", 0, motor with ["camara": derecha], r)),
+        ss, len(primeros))
 }

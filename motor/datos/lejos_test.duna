@@ -1,0 +1,64 @@
+use "../avmath/v3.duna"
+use "../avmath/types.duna" as t
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "datos.duna"
+use "celdas.duna"
+use "escenas.duna"
+use "lejos.duna"
+
+const bases: [string: datos.Base] = [
+    "ojo": datos.Base([datos.sistema("camara", ["fov": 60.0])]),
+    "yo": datos.Base([datos.sistema("jugador", [:])]),
+    "marca": datos.Base([]),
+    "roca": datos.Base([datos.Dibujo("cubo", "gris")]),
+    "bola": datos.Base([datos.Dibujo("cubo", "gris"), datos.Solido(fisica.solido(fisica.Esfera(0.5))), datos.sistema("fisica", ["masa": 1.0])]),
+    "farol": datos.Base([datos.Dibujo("cubo", "gris"), datos.sistema_con("pegado", [:], ["a": ""])]),
+    "guarda": datos.Base([datos.Dibujo("cubo", "gris"), datos.sistema_con("ronda", [:], ["por": ""])]),
+]
+const radios: [string: float] = ["cubo": 1.0]
+
+fn en(base: string, x: float) datos.Referencia = datos.en(base, ecs.en(v3.I * x))
+fn pegado(x: float, a: string) datos.Referencia = datos.Referencia("farol", ecs.en(v3.I * x), ["pegado": ecs.Valores([:], ["a": a])])
+
+fn ojo_en(i: datos.Instancia, x: float) datos.Instancia = i with { transforms: i.transforms with [5: ecs.en(v3.I * x)] }
+
+// por orden de nombre: 0 bola, 1 cerca, 2 farol, 3 lejos, 4 marca, 5 ojo, 6 piso
+fn mundo() datos.Instancia = datos.armar(datos.Celda(["ojo": en("ojo", 0.0), "cerca": en("roca", 5.0), "lejos": en("roca", 90.0), "bola": en("bola", 56.5), "marca": en("marca", 500.0),
+    "farol": pegado(5.0, "lejos"), "piso": datos.en("roca", ecs.en(v3.I * 90.0) with { escala: v3.ONE * 60.0 })], "ojo", ecs.Ambiente()), bases, 0)
+
+test "lo lejano se duerme con lo que lleva pegado, y lo grande cuenta desde su borde" {
+    let r = lejos.repartir(mundo(), datos.vacia, radios, 50.0)
+    // la que cae se duerme antes que lo quieto; una marca no cuesta nada
+    assert(r.cambio and keys(r.lejos.transforms) == [0, 2, 3] and keys(r.cerca.transforms) == [1, 4, 5, 6])
+    assert(len(r.lejos.cuerpos) == 1 and len(r.cerca.cuerpos) == 0 and len(ecs.miembros(r.cerca.miembros, "pegado")) == 0)
+    assert(not lejos.repartir(r.cerca, r.lejos, radios, 50.0).cambio)
+}
+
+test "al acercarse vuelve igual, y en el borde no parpadea" {
+    let r = lejos.repartir(mundo(), datos.vacia, radios, 50.0)
+    let borde = lejos.repartir(ojo_en(r.cerca, 4.0), r.lejos, radios, 50.0)
+    assert(not borde.cambio)
+    let v = lejos.repartir(ojo_en(r.cerca, 60.0), r.lejos, radios, 50.0)
+    assert(len(v.lejos.transforms) == 0 and v.cerca.cuerpos == mundo().cuerpos and v.cerca.visibles == mundo().visibles)
+    // sin distancia no se duerme nadie
+    assert(len(lejos.repartir(r.cerca, r.lejos, radios, 0.0).lejos.transforms) == 0)
+}
+
+test "una escena trae a otra con otros nombres, corrida, y sin su jugador ni su cámara" {
+    let suya = datos.Celda(["ojo": en("ojo", 0.0), "yo": en("yo", 1.0), "roca": en("roca", 2.0), "farol": pegado(3.0, "roca"),
+        "g": datos.Referencia("guarda", ecs.en(v3.ZERO), ["ronda": ecs.Valores([:], ["por": "roca, farol"])])], "ojo", ecs.Ambiente())
+    let c = escenas.con_parte(datos.Celda(["ojo": en("ojo", 0.0), "roca": en("roca", 0.0)], "ojo", ecs.Ambiente()), celdas.Trozo("sur", "x", v3.K * 100.0), suya, bases)
+    assert(keys(c.refs) == ["ojo", "roca", "sur/farol", "sur/g", "sur/roca"])
+    let f = try c.refs["sur/farol"]
+    assert(f.lugar.pos == t.Vec3(3.0, 0.0, 100.0) and ecs.texto(try f.cambios["pegado"], "a") == "sur/roca")
+    assert(ecs.texto(try (try c.refs["sur/g"]).cambios["ronda"], "por") == "sur/roca, sur/farol")
+    assert(len(datos.errores_celda(c, bases)) == 0)
+}
+
+test "partes y cerca se leen, y se avisa lo que está mal" {
+    let ps = try celdas.trozos(`{"partes": {"b": {"escena": "bosque", "pos": [1, 2, 3]}, "c": {"escena": "cueva"}}}`)
+    assert(ps == [celdas.Trozo("b", "bosque", t.Vec3(1.0, 2.0, 3.0)), celdas.Trozo("c", "cueva", v3.ZERO)])
+    assert(match celdas.trozos(`{"partes": {"b": {"pos": [1, 2, 3]}}}`) { ok(_) => false, error(_) => true })
+    assert((try celdas.cerca(`{"entorno": {"cerca": 80}}`)) == 80.0 and (try celdas.cerca(`{"entorno": {}}`)) == 0.0)
+}

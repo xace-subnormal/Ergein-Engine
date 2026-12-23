@@ -1,0 +1,5 @@
+{
+  "aspecto": {"modelo": "figura", "animaciones": {"quieto": "Quieto", "camina": "Camina", "corre": "Corre", "ataca": "Golpea"}, "capas": {"ataca": "Torso"}, "eventos": {"ataca": {"golpe": 0.35}}},
+  "choque": {"forma": "capsula", "radio": 0.3, "alto": 1.8, "centro": [0, 0.9, 0]},
+  "sistemas": {"fisica": {"masa": 70}, "personaje": {"pasos": "paso"}, "mirada": {"hueso": "Cabeza"}, "pies": {"izquierda": "Muslo.L, Pierna.L, Pie.L", "derecha": "Muslo.R, Pierna.R, Pie.R"}}
+}

@@ -1,0 +1,129 @@
+use "../avmath/v3.duna"
+use "../avmath/types.duna" as t
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "../graphics/recursos.duna"
+use "datos.duna"
+use "instancias.duna"
+use lists
+
+// Mundos grandes: lo que está a más de tantos metros de la cámara se duerme. No se dibuja, no se
+// simula, y ningún sistema lo ve; al acercarse sigue como estaba. En la escena:
+//   "entorno": {"cerca": 80, "niebla": 0.03}        la niebla tapa el borde
+// Lo quieto llega un poco más lejos que lo que se mueve, para que nada se quede sin piso. Lo pegado y lo
+// unido a otro se duerme con él. Una partida guarda también lo dormido.
+// Para armar el mundo en varios archivos: "partes", en escenas.duna
+
+const cada: float = 0.25
+private const mas_quieto: float = 1.2       // hasta dónde llega lo que no se mueve
+private const de_mas: float = 1.1           // se duerme un poco más lejos de donde se despierta
+
+arena Lejos {
+    data Falta: float = 0.0
+    data Radios: [string: float] = [:]
+}
+
+// Estos nunca
+private const despiertos: []string = ["jugador", "musica", "zona", "muneco"]
+
+// De quién depende cada uno que va pegado o unido a otro
+fn padres(i: datos.Instancia) [int: int] = {
+    let nada: [int: int] = [:]
+    let atados = fold(["pegado", "junta"], nada, (m, s) => {
+        let suyos = ecs.miembros(i.miembros, s)
+        if len(suyos) == 0 { m } else {
+            let sin: [string: int] = [:]
+            let ids = fold(keys(i.origenes), sin, (r, id) => r with [(i.origenes[id] else datos.Origen()).nombre: id])
+            fold(keys(suyos), m, (r, id) => match ids[ecs.texto(suyos[id] else ecs.sin_valores, "a")] { ok(a) => r with [id: a], error(_) => r })
+        }
+    })
+    atados
+}
+
+private fn raiz(ps: [int: int], id: int) int = fold(range(16), id, (x, _k) => ps[x] else x)
+
+// Cuánto falta para tenerlo encima, desde ojo
+private fn distancia(i: datos.Instancia, radios: [string: float], id: int, ojo: t.Vec3[float]) float = {
+    let tr = i.transforms[id] else ecs.sin_transform
+    let visto = match i.visibles[id] { ok(v) => radios[v.malla] else 1.0, error(_) => 0.5 }
+    let nada: []fisica.Colisionador = []
+    let radio = fold(i.colisionadores[id] else nada, visto, (r, c) => max(r, v3.length(c.centro) + match c.forma {
+        Caja(m) => v3.length(m)
+        Esfera(x) => x
+        Capsula(x, h) => x + h
+        Malla(_, _, _) => 0.0
+    }))
+    v3.length(tr.pos - ojo) - radio * max(max(abs(tr.escala.x), abs(tr.escala.y)), abs(tr.escala.z))
+}
+
+private fn radio_de(l: recursos.Limites) float = max(v3.length(l.lo), v3.length(l.hi))
+
+// Hasta dónde llega cada malla y cada modelo desde su origen
+fn medir(medidas: [string: recursos.Limites], modelos: [string: []recursos.Pieza]) [string: float] = {
+    let mallas: [string: float] = fold(keys(medidas), [:], (m, k) => m with [k: radio_de(medidas[k] else recursos.Limites(v3.ZERO, v3.ZERO))])
+    fold(keys(modelos), mallas, (m, k) => match recursos.limites_de(modelos[k] else [], medidas) { ok(l) => m with [k: radio_de(l)], error(_) => m })
+}
+
+// Quiénes de i están más lejos (o más cerca) que eso. todos: también los del otro lado
+private fn elegir(i: datos.Instancia, todos: datos.Instancia, radios: [string: float], ojo: t.Vec3[float], cerca: float, afuera: bool) []int = {
+    let ps = padres(todos)
+    keys(i.transforms) |> filter(id => {
+        let r = raiz(ps, id)
+        let d = distancia(todos, radios, r, ojo)
+        let tope = if contains(todos.cuerpos, r) { cerca } else { cerca * mas_quieto }
+        if afuera { d > tope * de_mas } else { d < tope }
+    })
+}
+
+// Lo que no se ve ni choca no cuesta, y puede hacer falta: un punto de una ronda, una llegada
+private fn puede(i: datos.Instancia, id: int) bool =
+    id != i.camara and (contains(i.visibles, id) or contains(i.colisionadores, id) or contains(i.luces, id))
+        and not lists.any(despiertos, s => contains(ecs.miembros(i.miembros, s), id))
+
+type Reparto { cerca: datos.Instancia, lejos: datos.Instancia, cambio: bool }
+
+fn repartir(aca: datos.Instancia, alla: datos.Instancia, radios: [string: float], cerca: float) Reparto = {
+    let ojo = (aca.transforms[aca.camara] else ecs.sin_transform).pos
+    let todos = if len(alla.transforms) == 0 { aca } else { datos.juntar(aca, alla) }
+    let vuelven = if cerca <= 0.0 { keys(alla.transforms) } else if len(alla.transforms) == 0 { [] } else { elegir(alla, todos, radios, ojo, cerca, false) }
+    let van = if cerca <= 0.0 { [] } else { elegir(aca, todos, radios, ojo, cerca, true) |> filter(id => puede(aca, id)) }
+    if len(van) == 0 and len(vuelven) == 0 { Reparto(aca, alla, false) } else {
+        let quedan = datos.solo(aca, keys(aca.transforms) |> filter(id => not lists.has(van, id)))
+        let duermen = datos.solo(alla, keys(alla.transforms) |> filter(id => not lists.has(vuelven, id)))
+        Reparto(datos.juntar(quedan, datos.solo(alla, vuelven)), datos.juntar(duermen, datos.solo(aca, van)), true)
+    }
+}
+
+process medidas
+    on     changed(recursos.Medidas), changed(recursos.Modelos)
+    read   recursos.Medidas, recursos.Modelos
+    write  Radios
+= medir(recursos.Medidas, recursos.Modelos)
+
+// unsafe para cortar el ciclo, como instancias.atender: corre antes que los sistemas. Los orígenes no se
+// mueven: quien busca a otro por su nombre lo encuentra igual, aunque sin lugar
+unsafe process dormir
+    on     changed(Frame)
+    read   Radios, ecs.CamaraActiva, ecs.Cuadro, instancias.Cerca, instancias.Origenes
+    update Falta, instancias.Dormidos, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+= {
+    if ecs.CamaraActiva >= 0 and (instancias.Cerca > 0.0 or len(instancias.Dormidos.transforms) > 0) {
+        Falta = Falta - ecs.Cuadro.dt
+        if Falta <= 0.0 {
+            Falta = cada
+            let r = repartir(datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, instancias.Origenes),
+                instancias.Dormidos, Radios, instancias.Cerca)
+            if r.cambio {
+                instancias.Dormidos = r.lejos
+                ecs.Transforms = r.cerca.transforms
+                ecs.Visibles = r.cerca.visibles
+                ecs.Animados = r.cerca.animados
+                ecs.Camaras = r.cerca.camaras
+                ecs.Luces = r.cerca.luces
+                ecs.Miembros = r.cerca.miembros
+                fisica.Colisionadores = r.cerca.colisionadores
+                fisica.Cuerpos = r.cerca.cuerpos
+            }
+        }
+    }
+}

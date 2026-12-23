@@ -53,6 +53,17 @@ Todo menos el menú, F3, F5 y F9 se cambia en Opciones > Controles; la pantalla 
 principio de `visor.duna`. Con `i` se cambian los valores de los sistemas, la luz y los materiales. La escena
 `taller` (`dunac run demo.duna -- taller`) muestra bisagras, una cadena, un motor y algo pegado a otra cosa.
 
+Otras escenas de muestra, que se abren igual:
+
+- `lago`: agua en la que las cosas flotan (`motor/fisica/flotar.duna`) y un piso que refleja.
+- `figuras`: alguien que sigue con la mirada, otro que apoya los pies en un escalón (`motor/ecs/ik.duna`) y otro que
+  se desploma (`motor/ecs/muneco.duna`).
+- `mundo`: las tres anteriores en una sola. Se arma con `"partes"` (`motor/datos/escenas.duna`), y con `"cerca"` lo que
+  queda lejos se duerme (`motor/datos/lejos.duna`). El visor muestra solo lo del archivo que edita, no sus partes.
+
+Los reflejos, los rincones oscuros, los rayos de sol en la niebla y el suavizado entre cuadros están en Opciones >
+Imagen > Efectos de imagen: Bajos los apaga, Medios deja los rincones y el suavizado, y Altos los pone todos.
+
 ## Distribuir
 
 ```sh

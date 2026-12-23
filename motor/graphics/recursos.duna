@@ -24,6 +24,14 @@ fn liso(color: t.Vec3[float], rugosidad: float, metal: float) Material = Materia
     "repetir": [1.0, 1.0],
 ], [blanco, blanco, plano, blanco], false)
 
+// Agua, para la cara de arriba de un cubo o un plano. turbia: cuánto tapa cada metro de hondo; olas: 1 es
+// una brisa; espuma: la de la orilla, de 0 a 1. Para que las cosas floten: motor/fisica/flotar.duna
+fn agua(color: t.Vec3[float], turbia: float, olas: float, espuma: float) Material = Material(de_agua, [
+    "color": [color.x, color.y, color.z, 1.0], "turbia": [turbia], "olas": [olas], "espuma": [espuma],
+], [profundidad, anterior], true)
+
+const de_agua: string = "agua"
+
 // Un modelo es una lista de piezas, cada una con su malla y su material
 type Pieza {malla: string, material: string}
 
@@ -37,6 +45,10 @@ const lado_sombra: int = 2048
 
 const escena: string = "motor/escena"
 const texturas_sombra: []string = ["motor/sombra_cerca", "motor/sombra_lejos", "motor/sombra_focos"]
+// Con efectos: a qué distancia está cada cosa, y el resultado de este cuadro y del anterior, que se turnan
+const profundidad: string = "motor/profundidad"
+const compuestas: []string = ["motor/compuesta_a", "motor/compuesta_b"]
+const anterior: string = "motor/anterior"       // la compuesta que toque; ver render.duna
 const luz_horneada: string = "motor/horneada"
 const plano: string = "motor/plano"             // el relieve de lo que no tiene
 
@@ -53,11 +65,15 @@ const texturas_del_motor: [string: Texture] = [
     texturas_sombra[0]: Texture(lado_sombra, lado_sombra, vacia, false),
     texturas_sombra[1]: Texture(lado_sombra, lado_sombra, vacia, false),
     texturas_sombra[2]: Texture(lado_sombra, lado_sombra, vacia, false),
+    profundidad: Texture(1, 1, vacia, false),
+    compuestas[0]: Texture(1, 1, vacia, true),
+    compuestas[1]: Texture(1, 1, vacia, true),
+    anterior: Texture(1, 1, [i32(0)], false),
     falta: Texture(2, 2, [i32(0xff00ff), i32(0), i32(0), i32(0xff00ff)], false),
 ]
 
 // Los uniformes que pone el motor; los demás los trae el material
-const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar", "rango_huesos", "pantalla", "alumbra", "con_textura"]
+const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar", "rango_huesos", "pantalla", "alumbra", "con_textura", "fino", "previa", "por_cuadros", "opaco", "Sueltos"]
 
 // Los shaders que el render conoce: el de todo lo que recibe luz, y el de lo que nada tapa
 const superficie: string = "superficie"
@@ -65,6 +81,7 @@ const encima: string = "encima"
 // La malla o el shader con este agregado al nombre es el que mueven los huesos; en un
 // modelo, la textura con sus poses
 const viva: string = "+huesos"
+const suelta: string = "+sueltos"             // el shader para una pose de la CPU
 
 // La malla que se anima, con ese nivel de detalle; ver simplificar.duna
 fn malla_viva(malla: string, nivel: int) string = malla + viva + (if nivel == 0 { "" } else { str(nivel) })

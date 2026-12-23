@@ -63,7 +63,7 @@ fn en_hueso(tr: ecs.Transform, v: ecs.Visible, pose: []f32, hueso: string, anima
 
 process llevar
     on     changed(ecs.Cuadro)
-    read   ecs.Cuadro, ecs.Miembros, ecs.Visibles, ecs.Poses, instancias.Origenes, recursos.Animaciones
+    read   ecs.Cuadro, ecs.Miembros, ecs.Visibles, ecs.Poses, ecs.Sueltas, instancias.Origenes, recursos.Animaciones
     update Pegados, ecs.Transforms, instancias.Pedidos
 = {
     let de_ella = de_escena(ecs.miembros(ecs.Miembros, "pegado"), instancias.Origenes)
@@ -73,16 +73,16 @@ process llevar
         let ids = keys(ps) |> filter(id => contains(ts, id))
         // cada uno después de aquel con el que va
         let orden = sort_by(ids, id => hondura(ps, id, 0))
-        let sin_pose: []f32 = []
         let vs = ecs.Visibles
         let poses = ecs.Poses
+        let sueltas = ecs.Sueltas
         let as_ = recursos.Animaciones
         ecs.Transforms = fold(orden, ts, (r, id) => {
             let p = ps[id] else Pegado(-1, "", ecs.sin_transform)
             match r[p.a] {
                 error(_) => r
                 ok(tr) => {
-                    let base = if p.hueso == "" { tr } else { en_hueso(tr, vs[p.a] else ecs.Visible("", "", ""), poses[p.a] else sin_pose, p.hueso, as_) else tr }
+                    let base = if p.hueso == "" { tr } else { en_hueso(tr, vs[p.a] else ecs.Visible("", "", ""), ecs.pose(poses, sueltas, p.a), p.hueso, as_) else tr }
                     r with [id: sobre(base, p.en)]
                 }
             }

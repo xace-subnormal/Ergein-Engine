@@ -249,6 +249,23 @@ fn quitar(i: Instancia, id: int) Instancia = i with {
     miembros: fold(keys(i.miembros), i.miembros, (ms, s) => ms with [s: remove(ecs.miembros(ms, s), id)])
 }
 
+private fn unir[T](a: [int: T], b: [int: T]) [int: T] = fold(keys(b), a, (m, id) => match b[id] { ok(x) => m with [id: x], error(_) => m })
+
+// Lo de las dos; la cámara, la de a
+fn juntar(a: Instancia, b: Instancia) Instancia = Instancia(unir(a.transforms, b.transforms), unir(a.visibles, b.visibles), unir(a.animados, b.animados), unir(a.camaras, b.camaras),
+    unir(a.luces, b.luces), unir(a.colisionadores, b.colisionadores), unir(a.cuerpos, b.cuerpos),
+    fold(keys(b.miembros), a.miembros, (ms, s) => ms with [s: unir(ecs.miembros(ms, s), ecs.miembros(b.miembros, s))]), a.camara, unir(a.origenes, b.origenes))
+
+private fn de_esos[T](a: [int: T], ids: []int) [int: T] = {
+    let nada: [int: T] = [:]
+    fold(ids, nada, (m, id) => match a[id] { ok(x) => m with [id: x], error(_) => m })
+}
+
+// Solo esas entidades
+fn solo(i: Instancia, ids: []int) Instancia = Instancia(de_esos(i.transforms, ids), de_esos(i.visibles, ids), de_esos(i.animados, ids), de_esos(i.camaras, ids),
+    de_esos(i.luces, ids), de_esos(i.colisionadores, ids), de_esos(i.cuerpos, ids),
+    fold(keys(i.miembros), i.miembros, (ms, s) => ms with [s: de_esos(ecs.miembros(i.miembros, s), ids)]), i.camara, de_esos(i.origenes, ids))
+
 fn instanciar(c: Celda, bases: [string: Base]) !Instancia = {
     let es = errores_celda(c, bases)
     if len(es) > 0 { error(join(es, "\n")) } else { armar(c, bases, 0) }

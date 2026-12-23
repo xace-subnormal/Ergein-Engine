@@ -15,6 +15,7 @@ const del_motor: [string: float] = [
     "completa": 0.0,            // pantalla completa (ventana.duna)
     "resolucion": 2.0,          // cuál de calidad.resoluciones
     "sombras": 2.0,             // cuál de calidad.lados
+    "efectos_imagen": 1.0,      // cuál de calidad.nombres_efectos
     "volumen": 1.0,             // de todo; los otros dos van encima
     "musica": 0.7,
     "efectos": 1.0,

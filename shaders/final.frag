@@ -2,6 +2,7 @@
 in vec2 coord;
 uniform float exposicion;
 uniform float adaptar;
+uniform float por_cuadros;  // 1 si los bordes ya vienen suaves de compuesta.frag
 uniform sampler2D texture0;
 out vec4 salida;
 #incluir comun.glsl
@@ -29,6 +30,17 @@ vec3 suave() {
     return k < lo || k > hi ? c1 : c2;
 }
 
+// Le devuelve el filo que pierde al mezclar cuadros
+vec3 nitida() {
+    vec2 t = 1.0 / vec2(textureSize(texture0, 0));
+    vec3 m = textureLod(texture0, coord, 0.0).rgb;
+    vec3 a = textureLod(texture0, coord + vec2(t.x, 0.0), 0.0).rgb;
+    vec3 b = textureLod(texture0, coord - vec2(t.x, 0.0), 0.0).rgb;
+    vec3 c = textureLod(texture0, coord + vec2(0.0, t.y), 0.0).rgb;
+    vec3 d = textureLod(texture0, coord - vec2(0.0, t.y), 0.0).rgb;
+    return clamp(m + (m - (a + b + c + d) * 0.25) * 0.35, min(m, min(min(a, b), min(c, d))), max(m, max(max(a, b), max(c, d))));
+}
+
 // La GPU ya hizo versiones chicas de la escena: cada una es un desenfoque más ancho, gratis
 vec3 borrosa(float nivel) {
     vec2 t = exp2(nivel) / vec2(textureSize(texture0, 0));
@@ -41,7 +53,7 @@ vec3 borrosa(float nivel) {
 vec3 pelicula(vec3 x) { return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 
 void main() {
-    vec3 c = decodificar(suave());
+    vec3 c = decodificar(por_cuadros > 0.5 ? nitida() : suave());
     vec3 halo = borrosa(2.0) * 0.3 + borrosa(3.0) * 0.3 + borrosa(4.0) * 0.2 + borrosa(5.0) * 0.2;
     c = mix(c, halo, 0.07);
     // el nivel más chico es el promedio de todo: cuánta luz entra al ojo

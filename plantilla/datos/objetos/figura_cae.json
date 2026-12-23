@@ -1,0 +1,4 @@
+{
+  "aspecto": {"modelo": "figura", "animaciones": {"quieto": "Quieto", "camina": "Camina", "corre": "Corre", "ataca": "Golpea"}, "capas": {"ataca": "Torso"}, "eventos": {"ataca": {"golpe": 0.35}}},
+  "sistemas": {"muneco": {}}
+}
