@@ -1,5 +1,7 @@
 # Ergein Engine
 
+[English](README.en.md) · **Español**
+
 ![Un personaje camina por un muelle al atardecer, hacia una plaza con una fogata](imagenes/muestra.gif)
 
 Un motor chico para juegos 3D, escrito en [Duna](https://github.com/xace-subnormal/duna-lang). Los objetos son
@@ -68,7 +70,7 @@ Otras escenas de ejemplo, que se abren igual:
 - `lago`: agua en la que las cosas flotan (`motor/fisica/flotar.duna`) y un piso que refleja.
 - `figuras`: alguien que sigue con la mirada, otro que apoya los pies en un escalón (`motor/ecs/ik.duna`) y otro que
   se desploma (`motor/ecs/muneco.duna`).
-- `mundo`: las tres anteriores en una sola. Se arma con `"partes"` (`motor/datos/escenas.duna`), y con `"cerca"` lo que
+- `mundo`: `taller`, `lago` y `figuras` en una sola. Se arma con `"partes"` (`motor/datos/escenas.duna`), y con `"cerca"` lo que
   queda lejos se duerme (`motor/datos/lejos.duna`). El visor muestra solo lo del archivo que edita, no sus partes.
 
 Los reflejos, los rincones oscuros, los rayos de sol en la niebla y el suavizado entre cuadros están en Opciones >
