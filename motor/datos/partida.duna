@@ -1,0 +1,265 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "datos.duna"
+use "celdas.duna"
+use json
+use lists
+
+// Lo que recuerda una partida. Las escenas lo hacen solas: al volver a una está como se la dejó.
+// Para guardarla en un archivo de partidas/, o volver a ella:
+//   update partida.Pedido
+//   partida.Pedido = partida.Guardar("1")      partida.Cargar("1")      partida.Nueva("inicio")
+//
+// De cada objeto se recuerda si se movió, si se quitó o se puso jugando, su aspecto, y en qué
+// sistemas del juego está y con qué valores. Lo demás sale de los archivos, así que se pueden
+// seguir editando. Lo que cambie de estado (un cofre abierto) conviene tenerlo en un valor:
+//   ecs.Miembros = ecs.con_valor(ecs.Miembros, "cofre", id, "abierto", 1.0)
+// El jugador se lleva sus valores de una escena a otra. Lo que no es de ningún objeto (monedas,
+// misiones) va en Datos, y también se guarda:
+//   partida.Datos = ecs.encima(partida.Datos, ecs.numeros(["monedas": 5.0]))
+// Lo que un sistema tenga en su propia arena no se guarda
+
+type Pedido { Nada, Guardar(nombre: string), Cargar(nombre: string), Nueva(escena: string) }
+
+// En qué se diferencia algo de lo que dicen los archivos
+// movido: si valen lugar, vel y gira. visto: vacío si se ve igual, o su malla y su material (sin
+// malla, no se ve). fuera: los sistemas de los que salió
+type Estado {
+    movido: bool
+    lugar: ecs.Transform
+    vel: t.Vec3[float]
+    gira: t.Vec3[float]
+    visto: []string
+    cambios: [string: ecs.Valores]
+    fuera: []string
+}
+
+const igual: Estado = Estado(false, ecs.sin_transform, v3.ZERO, v3.ZERO, [], [:], [])
+
+// Algo que se puso jugando
+type Puesta { base: string, cambios: [string: ecs.Valores], estado: Estado }
+
+// Una escena como se la dejó. hora: -1 si es la del archivo
+type Recuerdo { quitadas: []string, estados: [string: Estado], puestas: []Puesta, hora: float }
+
+const nuevo: Recuerdo = Recuerdo([], [:], [], -1.0)
+
+// vuelta y baja: hacia dónde mira el jugador
+type Guardada { escena: string, jugador: Estado, vuelta: float, baja: float, datos: ecs.Valores, recuerdos: [string: Recuerdo] }
+
+type Archivo { nombre: string, texto: string }
+
+arena Partida {
+    data Pedido: Pedido = Nada
+    data Datos: ecs.Valores = ecs.sin_valores
+    data Recuerdos: [string: Recuerdo] = [:]
+    data Suyo: Estado = igual               // lo que el jugador lleva consigo
+    data PorEscribir: Archivo = Archivo("", "")
+    data Aviso: string = ""                 // lo último que pasó, para mostrarlo
+}
+
+const carpeta: string = "partidas"
+
+fn ruta(nombre: string) !string =
+    if nombre == "" or contains(nombre, "/") or contains(nombre, "\\") or starts_with(nombre, ".") { error("{nombre} no sirve como nombre de una partida") }
+    else { program_path("{carpeta}/{nombre}.json") }
+
+// ------------------------------------------------ recordar
+
+private const cerca: float = 0.05           // moverse menos que esto es solo acomodarse
+private const casi: float = 0.9997          // coseno de la mitad de unos 3 grados
+
+private fn se_movio(a: ecs.Transform, b: ecs.Transform) bool =
+    v3.length(a.pos - b.pos) > cerca or v3.length(a.escala - b.escala) > 0.0001
+        or abs(a.rot.w * b.rot.w + v3.dot(a.rot.v, b.rot.v)) < casi
+
+// Los valores de ahora que no son los de antes
+private fn distintos(antes: ecs.Valores, ahora: ecs.Valores) ecs.Valores = ecs.Valores(
+    fold(keys(ahora.de) |> filter(k => not contains(antes.de, k) or (antes.de[k] else 0.0) != (ahora.de[k] else 0.0)), [:], (m, k) => m with [k: ahora.de[k] else 0.0]),
+    fold(keys(ahora.textos) |> filter(k => not contains(antes.textos, k) or (antes.textos[k] else "") != (ahora.textos[k] else "")), [:], (m, k) => m with [k: ahora.textos[k] else ""]))
+
+private const invisible: ecs.Visible = ecs.Visible("", "", "")
+
+fn estado(i: datos.Instancia, id: int, o: datos.Origen, bases: [string: datos.Base]) Estado = {
+    let b = datos.agregar(datos.vacia, id, o.nombre, o.que.lugar, datos.propia(o.que, bases))
+    let tr = i.transforms[id] else o.que.lugar
+    let cuerpo = i.cuerpos[id] else fisica.cuerpo(0.0)
+    let v0 = b.visibles[id] else invisible
+    let v = i.visibles[id] else invisible
+    let sistemas = keys(i.miembros) |> filter(s => contains(ecs.miembros(i.miembros, s), id))
+    let cambian = sistemas |> filter(s => {
+        let antes = ecs.miembros(b.miembros, s)
+        not contains(antes, id) or distintos(antes[id] else ecs.sin_valores, ecs.miembros(i.miembros, s)[id] else ecs.sin_valores) != ecs.sin_valores
+    })
+    Estado(se_movio(o.que.lugar, tr), tr, cuerpo.vel, cuerpo.giro,
+        if v.malla == v0.malla and v.material == v0.material { [] } else { [v.malla, v.material] },
+        fold(cambian, datos.sin_cambios, (m, s) =>
+            m with [s: distintos(ecs.miembros(b.miembros, s)[id] else ecs.sin_valores, ecs.miembros(i.miembros, s)[id] else ecs.sin_valores)]),
+        keys(b.miembros) |> filter(s => not lists.has(sistemas, s)))
+}
+
+fn jugador_de(i: datos.Instancia) int = {
+    let ids = keys(ecs.miembros(i.miembros, "jugador"))
+    if len(ids) == 0 { -1 } else { ids[0] }
+}
+
+fn recordar(i: datos.Instancia, c: datos.Celda, bases: [string: datos.Base], hora: float) Recuerdo = {
+    let yo = jugador_de(i)
+    let estan = keys(i.origenes) |> filter(id => contains(i.transforms, id))
+    let nombres = estan |> map(id => (i.origenes[id] else datos.Origen()).nombre)
+    // el jugador va aparte, y la cámara lo sigue
+    let otros = estan |> filter(id => id != yo and id != i.camara)
+    let nada: [string: Estado] = [:]
+    let sin: []Puesta = []
+    let vacio = fold(otros, Recuerdo([], nada, sin, if c.entorno.hora >= 0.0 and hora != c.entorno.hora { hora } else { -1.0 }), (r, id) => {
+        let o = i.origenes[id] else datos.Origen()
+        let e = estado(i, id, o, bases)
+        if o.nombre == "" { r with { puestas: r.puestas + [Puesta(o.que.base, o.que.cambios, e with { movido: true })] } }
+        else if not e.movido and len(e.visto) == 0 and len(e.cambios) == 0 and len(e.fuera) == 0 { r }
+        else { r with { estados: r.estados with [o.nombre: e] } }
+    })
+    vacio with { quitadas: keys(c.refs) |> filter(k => not lists.has(nombres, k) and k != c.camara
+        and not lists.any((bases[(c.refs[k] else datos.Referencia()).base] else datos.Base()).partes, p => datos.es_de(p, "jugador"))) }
+}
+
+// ------------------------------------------------ volver a como estaba
+
+fn aplicar(i: datos.Instancia, id: int, e: Estado) datos.Instancia = {
+    let puesto = if not e.movido { i } else {
+        i with {
+            transforms: i.transforms with [id: e.lugar]
+            cuerpos: match i.cuerpos[id] { ok(c) => i.cuerpos with [id: c with { vel: e.vel, giro: e.gira }], error(_) => i.cuerpos }
+        }
+    }
+    let referencia = (i.visibles[id] else invisible).referencia
+    let visto = if len(e.visto) != 2 { puesto.visibles } else if e.visto[0] == "" { remove(puesto.visibles, id) }
+        else { puesto.visibles with [id: ecs.Visible(e.visto[0], e.visto[1], referencia)] }
+    let con = fold(keys(e.cambios), puesto.miembros, (ms, s) => {
+        let suyos = ecs.miembros(ms, s)
+        ms with [s: suyos with [id: ecs.encima(suyos[id] else ecs.sin_valores, e.cambios[s] else ecs.sin_valores)]]
+    })
+    puesto with { visibles: visto, miembros: fold(e.fuera, con, (ms, s) => ms with [s: remove(ecs.miembros(ms, s), id)]) }
+}
+
+// La escena como se la dejó, con ids desde desde. suyo: lo que trae el jugador
+fn armar(c: datos.Celda, bases: [string: datos.Base], desde: int, r: Recuerdo, suyo: Estado) datos.Instancia = {
+    let quedan = c with { refs: fold(r.quitadas, c.refs, (m, k) => remove(m, k)) }
+    let ids = datos.entidades(quedan, desde)
+    let conocidas = fold(keys(r.estados) |> filter(k => contains(ids, k)), datos.armar(quedan, bases, desde), (i, k) =>
+        aplicar(i, ids[k] else -1, r.estados[k] else igual))
+    let ps = r.puestas |> filter(p => contains(bases, p.base))
+    let primera = desde + len(quedan.refs)
+    let i = fold(range(len(ps)), conocidas, (i, k) => {
+        let que = datos.Referencia(ps[k].base, ps[k].estado.lugar, ps[k].cambios)
+        aplicar(datos.poner_ref(i, primera + k, "", que, bases), primera + k, ps[k].estado)
+    })
+    let yo = jugador_de(i)
+    if yo < 0 { i } else { aplicar(i, yo, suyo) }
+}
+
+// ------------------------------------------------ el archivo
+
+private const version: int = 1
+
+private fn vec(v: t.Vec3[float]) json.Json = json.numbers([v.x, v.y, v.z])
+
+private fn textos(xs: []string) json.Json = json.Arr(xs |> map(x => json.Str(x)))
+
+private fn de_estado(e: Estado) json.Json = {
+    let nada: [string: json.Json] = [:]
+    let a = if not e.movido { nada } else {
+        ["pos": vec(e.lugar.pos), "rot": json.numbers([e.lugar.rot.w, e.lugar.rot.v.x, e.lugar.rot.v.y, e.lugar.rot.v.z]), "escala": vec(e.lugar.escala), "vel": vec(e.vel), "gira": vec(e.gira)]
+    }
+    let b = if len(e.visto) == 0 { a } else { a with ["visto": textos(e.visto)] }
+    let c = if len(e.cambios) == 0 { b } else { b with ["sistemas": celdas.de_cambios(e.cambios)] }
+    json.Obj(if len(e.fuera) == 0 { c } else { c with ["fuera": textos(e.fuera)] })
+}
+
+private fn de_recuerdo(r: Recuerdo) json.Json = {
+    let es: [string: json.Json] = fold(keys(r.estados), [:], (m, k) => m with [k: de_estado(r.estados[k] else igual)])
+    let ps = r.puestas |> map(p => json.Obj(["base": json.Str(p.base), "cambios": celdas.de_cambios(p.cambios), "estado": de_estado(p.estado)]))
+    json.Obj(["quitadas": textos(r.quitadas), "estados": json.Obj(es), "puestas": json.Arr(ps), "hora": json.Num(r.hora)])
+}
+
+fn escribir(g: Guardada) string = {
+    let rs: [string: json.Json] = fold(keys(g.recuerdos), [:], (m, k) => m with [k: de_recuerdo(g.recuerdos[k] else nuevo)])
+    json.format(json.Obj(["version": json.Int(version), "escena": json.Str(g.escena), "jugador": de_estado(g.jugador),
+        "mira": json.numbers([g.vuelta, g.baja]), "datos": celdas.de_valores(g.datos), "escenas": json.Obj(rs)])) + "\n"
+}
+
+private fn leer_textos(j: json.Json, clave: string) ![]string = if not json.has(j, clave) { [] } else {
+    json.items(try json.get(j, clave)) |> map(x => try json.as_str(x))
+}
+
+private fn numeros(j: json.Json, clave: string, cuantos: int) ![]float = {
+    let xs = json.items(try json.get(j, clave)) |> map(x => try json.as_num(x))
+    if len(xs) != cuantos { error("{clave} lleva {cuantos} números") } else { xs }
+}
+
+private fn leer_estado(j: json.Json) !Estado = {
+    let e = igual with { visto: try leer_textos(j, "visto"), cambios: try celdas.cambios(j), fuera: try leer_textos(j, "fuera") }
+    if not json.has(j, "pos") { e } else {
+        let r = try numeros(j, "rot", 4)
+        e with {
+            movido: true
+            lugar: ecs.Transform(try celdas.vec(j, "pos"), q.normalize(t.Quat(w: r[0], v: t.Vec3(r[1], r[2], r[3]))), try celdas.vec(j, "escala"))
+            vel: try celdas.vec(j, "vel")
+            gira: try celdas.vec(j, "gira")
+        }
+    }
+}
+
+private fn leer_puesta(j: json.Json) !Puesta = {
+    let con = json.Obj(["sistemas": try json.get(j, "cambios")])
+    Puesta(try json.get_str(j, "base"), try celdas.cambios(con), try leer_estado(try json.get(j, "estado")))
+}
+
+private fn leer_recuerdo(j: json.Json) !Recuerdo = {
+    let js = try json.get(j, "estados")
+    let ks = json.keys(js)
+    let es: []Estado = ks |> map(k => try leer_estado(try json.get(js, k)))
+    let ps: []Puesta = json.items(try json.get(j, "puestas")) |> map(p => try leer_puesta(p))
+    Recuerdo(try leer_textos(j, "quitadas"), fold(range(len(ks)), [:], (m, i) => m with [ks[i]: es[i]]), ps, try json.get_num(j, "hora"))
+}
+
+fn leer(texto: string) !Guardada = {
+    let j = try json.parse(texto)
+    let v = try json.get_int(j, "version")
+    if v != version { error("es de otra versión del motor ({v})") } else {
+        let js = try json.get(j, "escenas")
+        let ks = json.keys(js)
+        let rs: []Recuerdo = ks |> map(k => try leer_recuerdo(try json.get(js, k)))
+        let mira = try numeros(j, "mira", 2)
+        Guardada(try json.get_str(j, "escena"), try leer_estado(try json.get(j, "jugador")), mira[0], mira[1],
+            try celdas.valores("datos", try json.get(j, "datos")), fold(range(len(ks)), [:], (m, i) => m with [ks[i]: rs[i]]))
+    }
+}
+
+// Va aparte para que un disco lleno no corte el juego
+process archivar
+    on     each(PorEscribir)
+    read   PorEscribir
+    write  Aviso
+= {
+    make_dir(program_path(carpeta))
+    match ruta(PorEscribir.nombre) {
+        ok(r) => {
+            write_file(r, PorEscribir.texto)
+            Aviso = "Partida guardada"
+        }
+        error(e) => { Aviso = "No se guardó: {e}" }
+    }
+}
+
+// f5 guarda y f9 vuelve a eso. Un juego con sus propios menús no lo arranca
+process teclas
+    on     each(Key)
+    read   Key
+    write  Pedido
+= {
+    if Key == "f5" { Pedido = Guardar("rapida") }
+    if Key == "f9" { Pedido = Cargar("rapida") }
+}

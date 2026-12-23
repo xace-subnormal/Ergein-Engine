@@ -7,6 +7,7 @@ use "motor/fisica/fisica.duna"
 use "motor/datos/objetos.duna"
 use "motor/datos/instancias.duna"
 use "motor/datos/escenas.duna"
+use "motor/datos/partida.duna"
 use "juego/nivel.duna"
 use "motor/ecs/reloj.duna"
 use "motor/ecs/jugador.duna"
@@ -33,6 +34,7 @@ init {
     load objetos.Objetos
     load instancias.Instancias
     load escenas.Escenas
+    load partida.Partida
     load personaje.Personajes
     load jugador.Jugador
     load camara.Seguir
@@ -50,6 +52,8 @@ init {
     start nivel.preparar
     start objetos.vigilar
     start escenas.cargar
+    start partida.archivar on error continue
+    start partida.teclas
     start instancias.atender
     start jugador.controlar
     start personaje.caminar
@@ -59,6 +63,7 @@ init {
     start usar.mirar
     start puertas.cruzar
     start puertas.abrir
+    start letrero.anotar
     start letrero.mostrar
     start reloj.avanzar
     start dibujo.dibujar

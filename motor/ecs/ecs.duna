@@ -67,6 +67,13 @@ fn valor(v: Valores, nombre: string) float = v.de[nombre] else 0.0
 
 fn texto(v: Valores, nombre: string) string = v.textos[nombre] else ""
 
+// Con ese valor cambiado en una entidad, que entra al sistema si no estaba
+fn con_valor(ms: [string: [int: Valores]], sistema: string, id: int, nombre: string, x: float) [string: [int: Valores]] = {
+    let suyos = miembros(ms, sistema)
+    let v = suyos[id] else sin_valores
+    ms with [sistema: suyos with [id: v with { de: v.de with [nombre: x] }]]
+}
+
 fn cada[C](cs: [int: C], f: fn(C) C) [int: C] = {
     fold(keys(cs), cs, (acc, id) => match acc[id] {
         ok(c) => acc with [id: f(c)]

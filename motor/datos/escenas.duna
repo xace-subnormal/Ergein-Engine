@@ -8,6 +8,8 @@ use "celdas.duna"
 use "objetos.duna"
 use "estaticos.duna"
 use "instancias.duna"
+use "partida.duna"
+use "../ecs/jugador.duna"
 use lists
 use path
 
@@ -15,8 +17,7 @@ use path
 //   update escenas.Pedida
 //   escenas.Pedida = escenas.Destino("cueva", "entrada")
 // El jugador de la escena nueva aparece donde está esa referencia, y mirando hacia donde mira
-// ella. Con llegada "", donde lo puso la escena. Lo que había en la anterior desaparece: al
-// volver, está como en el archivo
+// ella. Con llegada "", donde lo puso la escena. Al volver a una, está como se la dejó: ver partida.duna
 
 type Destino { escena: string, llegada: string }
 
@@ -25,7 +26,7 @@ const ninguno: Destino = Destino("", "")
 arena Escenas {
     data Pedida: Destino = ninguno
     data Actual: string = ""
-    data Vuelta: float = 0.0        // hacia dónde mira el jugador al entrar, en radianes
+    data Celda: datos.Celda = datos.Celda([:], "", ecs.Ambiente())     // la actual, como en su archivo
 }
 
 const carpeta: string = "datos/referencias"
@@ -84,61 +85,119 @@ private fn abrir(texto: string, bases: [string: datos.Base], escenas: []string, 
     let c = try celdas.leer(texto, 960.0 / 540.0)
     let es = datos.errores_celda(c, bases)
     let ps = if len(es) > 0 { es } else { errores_puertas(c, bases, escenas) }
-    if len(ps) > 0 { error(join(ps, "\n")) } else { try llegar(c, bases, llegada) }
+    let mal = match llegar(c, bases, llegada) { ok(_) => ps, error(e) => ps + [e] }
+    if len(mal) > 0 { error(join(mal, "\n")) } else { c }
 }
 
-// unsafe para cortar el ciclo, como instancias.atender: corre primero en el cuadro. Una escena que no
-// se puede abrir corta el programa si es la primera; si no, se avisa y se sigue en la que estaba
+// unsafe para cortar el ciclo, como instancias.atender: corre primero en el cuadro, cuando nada está a
+// medio cambiar. Una escena que no se puede abrir corta el programa si es la primera; si no, se
+// avisa y se sigue en la que estaba
 unsafe process cargar
 on     changed(Frame)
-read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Materiales, recursos.Modelos, recursos.Animaciones
-update Pedida, Actual, instancias.Proximo, ecs.Transforms
-write  Vuelta, instancias.Pedidos, recursos.LuzHorneada, recursos.Lugares, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos, fisica.Toques, fisica.Impulsos
+read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Materiales, recursos.Modelos, recursos.Animaciones, jugador.Mira
+update Pedida, Actual, Celda, partida.Pedido, partida.Datos, partida.Recuerdos, partida.Suyo, instancias.Proximo, instancias.Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, recursos.LuzHorneada, recursos.Lugares, fisica.Toques, fisica.Impulsos
 = {
-    if Pedida.escena != "" and recursos.Listo and objetos.Leidos {
-        let va = Pedida
+    if (Pedida.escena != "" or partida.Pedido != partida.Nada) and recursos.Listo and objetos.Leidos {
+        let ahora = datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, instancias.Origenes)
+        let yo = partida.jugador_de(ahora)
+        // lo que se lleva el jugador, y las escenas con esta como queda
+        let suyo = match instancias.Origenes[yo] { ok(o) => partida.estado(ahora, yo, o, objetos.Bases), error(_) => partida.Suyo }
+        let recuerdos = if Actual == "" { partida.Recuerdos } else { partida.Recuerdos with [Actual: partida.recordar(ahora, Celda, objetos.Bases, ecs.Entorno.hora)] }
+
+        // adónde se va, y con qué se llega
+        var va = Pedida
+        var lleva = partida.Guardada("", suyo with { movido: false }, 0.0, 0.25, partida.Datos, recuerdos)
+        var retoma = false
+        let pedido = partida.Pedido
         Pedida = ninguno
-        if Actual == "" {
-            let es = objetos.Errores + datos.errores_bases(objetos.Bases, keys(recursos.Mallas), keys(recursos.Materiales), keys(recursos.Modelos))
-                + datos.errores_animaciones(objetos.Bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).clips)]))
-            if len(es) > 0 { error(join(es, "\n")) }
-        }
-        let hay = (list_dir(program_path(carpeta)) else []) |> filter(f => ends_with(f, ".json")) |> map(f => path.stem(f))
-        let texto = read_file(program_path("{carpeta}/{va.escena}.json")) else ""
-        match abrir(texto, objetos.Bases, hay, va.llegada) {
-            error(e) => {
-                if Actual == "" { error("escena {va.escena}: {e}") }
-                print("no se puede ir a {va.escena}: {e}")
+        partida.Pedido = partida.Nada
+        match pedido {
+            Nada => {}
+            Guardar(nombre) => {
+                if Actual != "" {
+                    partida.PorEscribir = partida.Archivo(nombre, partida.escribir(partida.Guardada(Actual, suyo with { movido: yo >= 0 }, jugador.Mira.vuelta, jugador.Mira.baja, partida.Datos, recuerdos)))
+                }
             }
-            ok(celda) => {
-                // los ids siguen de largo: lo que un sistema recuerde de la otra escena no se
-                // confunde con lo de esta
-                let desde = fold(keys(ecs.Transforms), instancias.Proximo, (m, id) => max(m, id + 1))
-                let i = datos.armar(celda, objetos.Bases, desde)
-                instancias.Proximo = desde + len(celda.refs)
-                instancias.Pedidos = []
-                Actual = va.escena
-                Vuelta = vuelta(celda, objetos.Bases)
-                ecs.Transforms = i.transforms
-                ecs.Visibles = i.visibles
-                ecs.Animados = i.animados
-                ecs.Camaras = i.camaras
-                ecs.Miembros = i.miembros
-                // sin luz horneada, o si es de cuando la escena era otra, queda la de tiempo real
-                let archivo = program_path(horneado.ruta(va.escena))
-                let guardada = if file_exists(archivo) { horneado.leer(read_bytes(archivo) else []) else horneado.nada } else { horneado.nada }
-                let firma = estaticos.firma(celda, estaticos.piezas(celda, objetos.Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales), estaticos.lamparas(celda, objetos.Bases))
-                let luz = if guardada.firma == firma { guardada } else { horneado.nada }
-                if len(guardada.px) > 0 and len(luz.px) == 0 { print("la luz horneada de {va.escena} quedó vieja: hay que hornear de nuevo en el visor") }
-                recursos.LuzHorneada = horneado.textura(luz)
-                recursos.Lugares = luz.lugares
-                ecs.Luces = estaticos.con_canales(i.luces, datos.entidades(celda, desde), luz.canales)
-                ecs.CamaraActiva = i.camara
-                ecs.Entorno = celda.entorno
-                fisica.Colisionadores = i.colisionadores
-                fisica.Cuerpos = i.cuerpos
-                fisica.Toques = [:]
-                fisica.Impulsos = []
+            Cargar(nombre) => {
+                va = ninguno
+                match partida.ruta(nombre) {
+                    error(e) => { partida.Aviso = e }
+                    ok(r) => {
+                        if not file_exists(r) { partida.Aviso = "No hay partida guardada" } else {
+                            match partida.leer(read_file(r) else "") {
+                                ok(g) => {
+                                    lleva = g
+                                    va = Destino(g.escena, "")
+                                    retoma = true
+                                }
+                                error(e) => {
+                                    partida.Aviso = "No se pudo leer la partida"
+                                    print("partida {nombre}: {e}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Nueva(escena) => {
+                va = Destino(escena, "")
+                lleva = partida.Guardada("", partida.igual, 0.0, 0.25, ecs.sin_valores, [:])
+            }
+        }
+
+        if va.escena != "" {
+            if Actual == "" {
+                let es = objetos.Errores + datos.errores_bases(objetos.Bases, keys(recursos.Mallas), keys(recursos.Materiales), keys(recursos.Modelos))
+                    + datos.errores_animaciones(objetos.Bases, fold(keys(recursos.Animaciones), [:], (m, k) => m with [k: keys((recursos.Animaciones[k] else esqueleto.Poses()).clips)]))
+                if len(es) > 0 { error(join(es, "\n")) }
+            }
+            let hay = (list_dir(program_path(carpeta)) else []) |> filter(f => ends_with(f, ".json")) |> map(f => path.stem(f))
+            let texto = read_file(program_path("{carpeta}/{va.escena}.json")) else ""
+            match abrir(texto, objetos.Bases, hay, va.llegada) {
+                error(e) => {
+                    if Actual == "" { error("escena {va.escena}: {e}") }
+                    print("no se puede ir a {va.escena}: {e}")
+                }
+                ok(celda) => {
+                    let r = lleva.recuerdos[va.escena] else partida.nuevo
+                    let puesta = llegar(celda, objetos.Bases, va.llegada) else celda
+                    // los ids siguen de largo: lo que un sistema recuerde de la otra escena no se
+                    // confunde con lo de esta
+                    let desde = fold(keys(ecs.Transforms), instancias.Proximo, (m, id) => max(m, id + 1))
+                    let i = partida.armar(puesta, objetos.Bases, desde, r, lleva.jugador)
+                    instancias.Proximo = fold(keys(i.transforms), desde, (m, id) => max(m, id + 1))
+                        instancias.Origenes = i.origenes
+                    instancias.Pedidos = []
+                    partida.Datos = lleva.datos
+                    partida.Recuerdos = lleva.recuerdos
+                    partida.Suyo = lleva.jugador
+                    if retoma { partida.Aviso = "Partida cargada" }
+                    Actual = va.escena
+                    Celda = celda
+                    jugador.Entra = if retoma { jugador.Mirada(lleva.vuelta, lleva.baja) } else { jugador.Mirada(vuelta(puesta, objetos.Bases), 0.25) }
+                    ecs.Transforms = i.transforms
+                    ecs.Visibles = i.visibles
+                    ecs.Animados = i.animados
+                    ecs.Camaras = i.camaras
+                    ecs.Miembros = i.miembros
+                    // sin luz horneada, o si es de cuando la escena era otra, queda la de tiempo real
+                    let archivo = program_path(horneado.ruta(va.escena))
+                    let guardada = if file_exists(archivo) { horneado.leer(read_bytes(archivo) else []) else horneado.nada } else { horneado.nada }
+                    let firma = estaticos.firma(celda, estaticos.piezas(celda, objetos.Bases, recursos.Modelos, recursos.Mallas, recursos.Materiales), estaticos.lamparas(celda, objetos.Bases))
+                    let luz = if guardada.firma == firma { guardada } else { horneado.nada }
+                    if len(guardada.px) > 0 and len(luz.px) == 0 { print("la luz horneada de {va.escena} quedó vieja: hay que hornear de nuevo en el visor") }
+                    recursos.LuzHorneada = horneado.textura(luz)
+                    recursos.Lugares = luz.lugares
+                    let ids: [string: int] = fold(keys(i.origenes), [:], (m, id) => m with [(i.origenes[id] else datos.Origen()).nombre: id])
+                    ecs.Luces = estaticos.con_canales(i.luces, ids, luz.canales)
+                    ecs.CamaraActiva = i.camara
+                    ecs.Entorno = if r.hora >= 0.0 { ecs.a_la_hora(celda.entorno, r.hora) } else { celda.entorno }
+                    fisica.Colisionadores = i.colisionadores
+                    fisica.Cuerpos = i.cuerpos
+                    fisica.Toques = [:]
+                    fisica.Impulsos = []
+                }
             }
         }
     }

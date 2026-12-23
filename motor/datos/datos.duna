@@ -56,6 +56,9 @@ fn propia(r: Referencia, bases: [string: Base]) Base = {
 // camara es el nombre de la que mira
 type Celda { refs: [string: Referencia], camara: string, entorno: ecs.Ambiente }
 
+// De dónde salió una entidad. nombre: el de su referencia, o "" si se puso jugando
+type Origen { nombre: string, que: Referencia }
+
 // Lo que va a los datos de ecs.Mundo y fisica.Fisica
 type Instancia {
     transforms: [int: ecs.Transform]
@@ -67,6 +70,7 @@ type Instancia {
     cuerpos: [int: fisica.Cuerpo]
     miembros: [string: [int: ecs.Valores]]
     camara: int
+    origenes: [int: Origen]
 }
 
 // ------------------------------------------------ validar
@@ -197,14 +201,19 @@ private fn poner(i: Instancia, id: int, referencia: string, p: Parte) Instancia 
     }
 }
 
-const vacia: Instancia = Instancia([:], [:], [:], [:], [:], [:], [:], [:], -1)
+const vacia: Instancia = Instancia([:], [:], [:], [:], [:], [:], [:], [:], -1, [:])
 
 // Una entidad más. referencia: su nombre en la escena, o "" si se puso jugando
 fn agregar(i: Instancia, id: int, referencia: string, lugar: ecs.Transform, b: Base) Instancia =
     fold(b.partes, i with { transforms: i.transforms with [id: lugar] }, (acc, p) => poner(acc, id, referencia, p))
 
+// Lo mismo con una referencia, y queda anotado de dónde salió
+fn poner_ref(i: Instancia, id: int, nombre: string, r: Referencia, bases: [string: Base]) Instancia =
+    agregar(i with { origenes: i.origenes with [id: Origen(nombre, r)] }, id, nombre, r.lugar, propia(r, bases))
+
 fn quitar(i: Instancia, id: int) Instancia = i with {
     transforms: remove(i.transforms, id),
+    origenes: remove(i.origenes, id),
     visibles: remove(i.visibles, id),
     animados: remove(i.animados, id),
     camaras: remove(i.camaras, id),
@@ -223,7 +232,6 @@ fn instanciar(c: Celda, bases: [string: Base]) !Instancia = {
 fn armar(c: Celda, bases: [string: Base], desde: int) Instancia = {
     let ids = entidades(c, desde)
     fold(keys(c.refs), vacia with { camara: ids[c.camara] else -1 }, (acc, k) => {
-        let r = c.refs[k] else Referencia()
-        agregar(acc, ids[k] else -1, k, r.lugar, propia(r, bases))
+        poner_ref(acc, ids[k] else -1, k, c.refs[k] else Referencia(), bases)
     })
 }

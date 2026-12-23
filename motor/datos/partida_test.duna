@@ -1,0 +1,108 @@
+use "../avmath/types.duna" as t
+use "../avmath/v3.duna"
+use "../avmath/q.duna"
+use "../ecs/ecs.duna"
+use "../fisica/fisica.duna"
+use "../graphics/types.duna" as g
+use "datos.duna"
+use "instancias.duna"
+use "partida.duna"
+
+fn cofre() datos.Base = datos.Base([datos.Dibujo("cubo", "rojo"), datos.Solido(fisica.solido(fisica.Esfera(0.5))),
+    datos.sistema("fisica", ["masa": 1.0]), datos.sistema("cofre", ["abierto": 0.0, "oro": 5.0]), datos.sistema("brilla", [:])])
+
+fn bases() [string: datos.Base] = [
+    "ojo": datos.Base([datos.sistema("camara", [:])]),
+    "yo": datos.Base([datos.sistema("jugador", [:]), datos.sistema("vida", ["queda": 10.0])]),
+    "cofre": cofre(),
+]
+
+fn celda() datos.Celda = {
+    let refs = ["a": datos.en("cofre", ecs.sin_transform), "b": datos.en("cofre", ecs.en(v3.I)), "c": datos.en("cofre", ecs.en(v3.K)),
+        "ojo": datos.en("ojo", ecs.sin_transform), "yo": datos.en("yo", ecs.sin_transform)]
+    datos.Celda(refs, "ojo", ecs.Ambiente(v3.J, i32(0), 1.0, g.despejado, 8.0, 10.0))
+}
+
+// a = 0, b = 1, c = 2, ojo = 3, yo = 4
+fn recien() datos.Instancia = partida.armar(celda(), bases(), 0, partida.nuevo, partida.igual)
+
+fn movida(i: datos.Instancia, id: int, p: t.Vec3[float]) datos.Instancia =
+    i with { transforms: i.transforms with [id: ecs.en(p) with { rot: q.axis_angle(v3.J, 1.0) }], cuerpos: i.cuerpos with [id: fisica.cuerpo(1.0) with { vel: v3.K, giro: v3.J }] }
+
+// Se abrió a, se corrió b, se quitó c y se puso otro cofre
+fn jugada() datos.Instancia = {
+    let i = movida(recien(), 1, v3.I * 9.0)
+    let abierta = i with { miembros: ecs.con_valor(i.miembros, "cofre", 0, "abierto", 1.0), visibles: i.visibles with [0: ecs.Visible("tapa", "verde", "a")] }
+    let puesta = datos.Referencia("cofre", ecs.en(v3.J * 3.0), ["cofre": ecs.numeros(["oro": 7.0])])
+    instancias.aplicar(abierta, 5, [instancias.Quitar(2), instancias.Poner(puesta, v3.ZERO)], bases()).i
+}
+
+fn valor(i: datos.Instancia, sistema: string, id: int, nombre: string) float = ecs.valor(ecs.miembros(i.miembros, sistema)[id] else ecs.sin_valores, nombre)
+
+test "si no pasó nada no hay nada que recordar" {
+    assert(partida.recordar(recien(), celda(), bases(), 8.0) == partida.nuevo)
+    // acomodarse un poco no cuenta
+    let i = recien()
+    assert(partida.recordar(i with { transforms: i.transforms with [0: ecs.en(v3.J * 0.01)] }, celda(), bases(), 8.0) == partida.nuevo)
+}
+
+test "se recuerda solo lo que cambió" {
+    let r = partida.recordar(jugada(), celda(), bases(), 9.5)
+    assert(r.quitadas == ["c"] and keys(r.estados) == ["a", "b"] and len(r.puestas) == 1 and r.hora == 9.5)
+    let a = try r.estados["a"]
+    assert(not a.movido and a.visto == ["tapa", "verde"] and a.cambios == ["cofre": ecs.numeros(["abierto": 1.0])] and a.fuera == [])
+    assert((try r.estados["b"]).movido)
+}
+
+fn como_se_dejo(i: datos.Instancia) bool = {
+    // a = 20, b = 21, ojo = 22, yo = 23, y el que se puso
+    let b = i.transforms[21] else ecs.sin_transform
+    keys(i.transforms) == [20, 21, 22, 23, 24] and i.camara == 22
+        and valor(i, "cofre", 20, "abierto") == 1.0 and valor(i, "cofre", 20, "oro") == 5.0 and valor(i, "cofre", 24, "oro") == 7.0
+        and (i.visibles[20] else ecs.Visible()).malla == "tapa"
+        and b.pos == v3.I * 9.0 and abs(datos.vuelta(b.rot) - 1.0) < 0.000001 and (i.cuerpos[21] else fisica.cuerpo(0.0)).vel == v3.K
+        and (i.transforms[24] else ecs.sin_transform).pos == v3.J * 3.0
+}
+
+test "al volver, la escena está como se la dejó, y recordarla otra vez da lo mismo" {
+    let r = partida.recordar(jugada(), celda(), bases(), 9.5)
+    let i = partida.armar(celda(), bases(), 20, r, partida.igual)
+    assert(como_se_dejo(i))
+    assert(partida.recordar(i, celda(), bases(), 9.5) == r)
+}
+
+test "salir de un sistema y dejar de verse también se recuerdan" {
+    let i = recien()
+    let brillan = ecs.miembros(i.miembros, "brilla")
+    let otra = i with { miembros: i.miembros with ["brilla": remove(brillan, 0)], visibles: remove(i.visibles, 0) }
+    let v = partida.armar(celda(), bases(), 0, partida.recordar(otra, celda(), bases(), 8.0), partida.igual)
+    assert(keys(ecs.miembros(v.miembros, "brilla")) == [1, 2] and keys(v.visibles) == [1, 2])
+}
+
+test "el jugador lleva sus valores, y no su lugar" {
+    let i = movida(recien(), 4, v3.I * 5.0)
+    let herido = i with { miembros: ecs.con_valor(i.miembros, "vida", 4, "queda", 3.0) }
+    // no es parte de lo que recuerda la escena
+    assert(partida.recordar(herido, celda(), bases(), 8.0) == partida.nuevo)
+    let e = partida.estado(herido, 4, try herido.origenes[4], bases())
+    let otra = partida.armar(celda(), bases(), 20, partida.nuevo, e with { movido: false })
+    assert(valor(otra, "vida", 24, "queda") == 3.0 and (otra.transforms[24] else ecs.en(v3.ONE)).pos == v3.ZERO)
+}
+
+test "guardar y leer da lo mismo" {
+    let i = jugada()
+    let yo = partida.estado(i, 4, try i.origenes[4], bases()) with { movido: true }
+    let g0 = partida.Guardada("inicio", yo, 1.25, -0.5, ecs.Valores(["monedas": 5.0], ["mision": "la \"cueva\""]), ["inicio": partida.recordar(i, celda(), bases(), 9.5), "otra": partida.nuevo])
+    let g1 = try partida.leer(partida.escribir(g0))
+    assert(g1.escena == g0.escena and g1.vuelta == 1.25 and g1.baja == -0.5 and g1.datos == g0.datos and keys(g1.recuerdos) == ["inicio", "otra"])
+    assert(como_se_dejo(partida.armar(celda(), bases(), 20, try g1.recuerdos["inicio"], g1.jugador)))
+}
+
+fn falla(texto: string) bool = match partida.leer(texto) { ok(_) => false, error(_) => true }
+
+test "una partida rota se rechaza, y un nombre no sale de su carpeta" {
+    assert(falla("") and falla("{{}}") and falla(`{"version": 99}`))
+    assert(falla(`{"version": 1, "escena": "a", "jugador": {"pos": [1, 2]}, "mira": [0, 0], "datos": {}, "escenas": {}}`))
+    let malos = ["", "../a", "a/b", ".a"] |> filter(n => match partida.ruta(n) { ok(_) => true, error(_) => false })
+    assert(malos == [])
+}

@@ -1,39 +1,61 @@
 use "ecs.duna"
 use "usar.duna"
+use "../datos/partida.duna"
 use graphics
 use sandstorm
 
-// Escribe abajo, en el medio, lo que se puede hacer con lo que se mira: "E  Abrir". Un juego con
-// su propia interfaz no arranca mostrar, y lee usar.Mirado
+// Escribe abajo, en el medio, lo que se puede hacer con lo que se mira: "E  Abrir"; y arriba, por un
+// momento, los avisos de la partida. Un juego con su propia interfaz no arranca mostrar, y lee
+// usar.Mirado y partida.Aviso
 
-arena Letrero { data Puesto: string = "" }
+type Puestos { abajo: string, arriba: string }
+
+arena Letrero {
+    data Puesto: Puestos = Puestos("", "")
+    data Nota: string = ""
+    data Queda: float = 0.0         // segundos que falta mostrar la nota
+}
 
 const ancho: int = 960
 const alto: int = 540
+private const dura: float = 2.0
 
 fn frase(ms: [string: [int: ecs.Valores]], mirado: int) string = match ecs.miembros(ms, "usable")[mirado] {
     ok(v) => upper(usar.tecla) + "  " + ecs.texto(v, "texto")
     error(_) => ""
 }
 
+process anotar
+    on     each(partida.Aviso)
+    read   partida.Aviso
+    write  Nota, Queda
+= {
+    Nota = partida.Aviso
+    Queda = dura
+}
+
 process mostrar
-    on     changed(usar.Mirado)
-    read   usar.Mirado, ecs.Miembros
-    update Puesto
+    on     changed(Frame)
+    read   Frame, usar.Mirado, ecs.Miembros, Nota
+    update Puesto, Queda
     write  Screen
 = {
-    let dice = frase(ecs.Miembros, usar.Mirado)
+    if Queda > 0.0 { Queda = max(Queda - min(Frame.dt, 0.1), 0.0) }
+    let dice = Puestos(frase(ecs.Miembros, usar.Mirado), if Queda > 0.0 { Nota } else { "" })
     if dice != Puesto {
         Puesto = dice
-        let largo = len(graphics.text(dice, 0, 0, 2, graphics.white).bits) / 7 * 12
+        let largo = len(graphics.text(dice.abajo, 0, 0, 2, graphics.white).bits) / 7 * 12
         let y0 = alto * 7 / 8
-        let x = graphics.text(dice, (ancho - largo) / 2, y0, 2, graphics.white)
+        let abajo = graphics.text(dice.abajo, (ancho - largo) / 2, y0, 2, graphics.white)
+        let arriba = graphics.text(dice.arriba, 12, 12, 2, graphics.white)
         Screen = range(ancho * alto) |> map(k => {
             let y = k / ancho
-            if y < y0 or y > y0 + 18 { sandstorm.transparent }
-            else if graphics.in_text(x, k % ancho, y) { graphics.white }
-            else if graphics.in_text(x, k % ancho - 2, y - 2) { graphics.black }
-            else { sandstorm.transparent }
+            if y > 30 and (y < y0 or y > y0 + 18) { sandstorm.transparent } else {
+                let x = if y <= 30 { arriba } else { abajo }
+                if graphics.in_text(x, k % ancho, y) { graphics.white }
+                else if graphics.in_text(x, k % ancho - 2, y - 2) { graphics.black }
+                else { sandstorm.transparent }
+            }
         })
     }
 }

@@ -102,7 +102,8 @@ fn valores(sistema: string, j: json.Json) !ecs.Valores = {
     }
 }
 
-private fn cambios(j: json.Json) ![string: ecs.Valores] = {
+// Los de cada sistema que haya en "sistemas"
+fn cambios(j: json.Json) ![string: ecs.Valores] = {
     let vacio: json.Json = json.Null
     let ss = json.get(j, "sistemas") else vacio
     let ks = json.keys(ss)
@@ -175,12 +176,12 @@ fn cambiar(texto: string, nombre: string, campo: string, v: t.Vec3[float]) !stri
 
 private fn trio(v: t.Vec3[float]) json.Json = json.numbers([v.x, v.y, v.z])
 
-private fn de_valores(v: ecs.Valores) json.Json = {
+fn de_valores(v: ecs.Valores) json.Json = {
     let fs: [string: json.Json] = fold(keys(v.de), [:], (m, k) => m with [k: json.Num(v.de[k] else 0.0)])
     json.Obj(fold(keys(v.textos), fs, (m, k) => m with [k: json.Str(v.textos[k] else "")]))
 }
 
-private fn de_cambios(c: [string: ecs.Valores]) json.Json = {
+fn de_cambios(c: [string: ecs.Valores]) json.Json = {
     let fs: [string: json.Json] = fold(keys(c), [:], (m, k) => m with [k: de_valores(c[k] else ecs.sin_valores)])
     json.Obj(fs)
 }

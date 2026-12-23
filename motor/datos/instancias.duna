@@ -26,6 +26,7 @@ arena Instancias {
     data Pedidos: []Pedido = []
     // El id de la próxima. Los de lo que se quitó no se vuelven a usar
     data Proximo: int = 0
+    data Origenes: [int: datos.Origen] = [:]
 }
 
 type Cambio { i: datos.Instancia, proximo: int, fallas: []string }
@@ -35,7 +36,7 @@ private fn uno(c: Cambio, p: Pedido, bases: [string: datos.Base]) Cambio = match
         error(_) => c with { fallas: c.fallas + ["no se puede poner {que.base}: no existe ese objeto"] }
         ok(b) => {
             let malos = datos.errores_cambios("al poner", que, b)
-            let i = datos.agregar(c.i, c.proximo, "", que.lugar, datos.propia(que, bases))
+            let i = datos.poner_ref(c.i, c.proximo, "", que, bases)
             let con_vel = match i.cuerpos[c.proximo] {
                 ok(cuerpo) => i with { cuerpos: i.cuerpos with [c.proximo: cuerpo with { vel: vel }] }
                 error(_) => i
@@ -60,10 +61,10 @@ fn aplicar(i: datos.Instancia, proximo: int, ps: []Pedido, bases: [string: datos
 unsafe process atender
     on     changed(Frame)
     read   objetos.Bases, ecs.CamaraActiva
-    update Pedidos, Proximo, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
+    update Pedidos, Proximo, Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
 = {
     if len(Pedidos) > 0 and ecs.CamaraActiva >= 0 {
-        let c = aplicar(datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva),
+        let c = aplicar(datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, Origenes),
             Proximo, Pedidos, objetos.Bases)
         ecs.Transforms = c.i.transforms
         ecs.Visibles = c.i.visibles
@@ -73,6 +74,7 @@ unsafe process atender
         ecs.Miembros = c.i.miembros
         fisica.Colisionadores = c.i.colisionadores
         fisica.Cuerpos = c.i.cuerpos
+        Origenes = c.i.origenes
         Proximo = c.proximo
         Pedidos = []
         if len(c.fallas) > 0 { print(join(unique(c.fallas), "\n")) }
