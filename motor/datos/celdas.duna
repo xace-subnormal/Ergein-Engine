@@ -14,6 +14,11 @@ use math
 // pos va en metros y giro en grados; giro y escala son opcionales. Si en esta algún valor es otro
 // que en su objeto, se agrega solo ese: "sistemas": {"luz": {"alcance": 12}}
 
+fn revisar_campos(donde: string, j: json.Json, validos: []string) !int = {
+    let raros = json.keys(j) |> filter(k => not lists.has(validos, k))
+    if len(raros) > 0 { error("{donde}: no existe {raros[0]}; puede llevar " + join(validos, ", ")) } else { 0 }
+}
+
 fn vec(j: json.Json, clave: string) !t.Vec3[float] = {
     let xs = json.items(try json.get(j, clave))
     if len(xs) != 3 { error("{clave} lleva 3 números, no {len(xs)}") } else {

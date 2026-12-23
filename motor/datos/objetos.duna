@@ -47,6 +47,8 @@ const del_motor: [string: ecs.Valores] = [
     "usable": ecs.Valores(["distancia": 2.5], ["texto": "Usar"]),
     // lleva a otra escena, al usarla o al cruzarla. Ver motor/ecs/puertas.duna
     "puerta": ecs.Valores([:], ["escena": "", "llegada": ""]),
+    // al usarlo empieza esa conversación, de datos/dialogos/. Ver motor/interfaz/charla.duna
+    "habla": ecs.Valores([:], ["dialogo": ""]),
 ]
 
 arena Objetos {
@@ -61,18 +63,13 @@ arena Objetos {
 
 // ------------------------------------------------ leer
 
-private fn revisar_campos(donde: string, j: json.Json, validos: []string) !int = {
-    let raros = json.keys(j) |> filter(k => not lists.has(validos, k))
-    if len(raros) > 0 { error("{donde}: no existe {raros[0]}; puede llevar " + join(validos, ", ")) } else { 0 }
-}
-
 private fn positivo(j: json.Json, clave: string) !float = {
     let x = try json.get_num(j, clave)
     if x <= 0.0 { error("choque: {clave} tiene que ser mayor que 0") } else { x }
 }
 
 private fn aspecto(j: json.Json) ![]datos.Parte = {
-    let _n = try revisar_campos("aspecto", j, ["modelo", "malla", "material", "animaciones"])
+    let _n = try celdas.revisar_campos("aspecto", j, ["modelo", "malla", "material", "animaciones"])
     if json.has(j, "modelo") {
         if json.has(j, "malla") or json.has(j, "material") { error("aspecto: lleva un modelo, o una malla con su material") }
         else {
@@ -97,7 +94,7 @@ private fn forma(j: json.Json) !fisica.Forma = {
         "capsula" => ["radio", "alto"]
         else => []
     }
-    let _n = try revisar_campos("choque", j, ["forma", "centro", "giro", "friccion", "sensor"] + suyos)
+    let _n = try celdas.revisar_campos("choque", j, ["forma", "centro", "giro", "friccion", "sensor"] + suyos)
     if cual == "caja" {
         let m = try celdas.vec(j, "medidas")
         if min(m.x, min(m.y, m.z)) <= 0.0 { error("choque: las medidas tienen que ser mayores que 0") } else { fisica.Caja(m / 2.0) }
@@ -155,7 +152,7 @@ fn leer(texto: string, conocidos: [string: ecs.Valores]) !datos.Base = leer_sobr
 // cada valor de un sistema
 fn leer_sobre(texto: string, conocidos: [string: ecs.Valores], antes: datos.Base) !datos.Base = {
     let j = try json.parse(texto)
-    let _n = try revisar_campos("objeto", j, ["aspecto", "choque", "sistemas"])
+    let _n = try celdas.revisar_campos("objeto", j, ["aspecto", "choque", "sistemas"])
     let ver: []datos.Parte = if json.has(j, "aspecto") { try aspecto(try json.get(j, "aspecto")) } else { antes.partes |> filter(p => es_aspecto(p)) }
     let choca: []datos.Parte = if json.has(j, "choque") { try choques(try json.get(j, "choque")) } else { antes.partes |> filter(p => es_solido(p)) }
     let vacio: json.Json = json.Null

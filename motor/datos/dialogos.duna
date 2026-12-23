@@ -1,0 +1,181 @@
+use "../ecs/ecs.duna"
+use "celdas.duna"
+use json
+use lists
+use path
+
+// Las conversaciones, una por archivo en datos/dialogos/, que se pueden cambiar mientras se juega.
+// Cada parte tiene un nombre, y se empieza por "inicio":
+//   "inicio": {
+//     "quien": "Guardia",
+//     "dice": "Son 5 monedas, y tienes {monedas}.",
+//     "respuestas": [
+//       {"texto": "Aquí tienes", "si": {"monedas": 5}, "suma": {"monedas": -5}, "va": "gracias"},
+//       {"texto": "Después vuelvo"}
+//     ]
+//   }
+// dice     lo que se lee; una lista son varias pantallas seguidas. {monedas} se cambia por ese dato
+//          de la partida (partida.Datos)
+// va       la parte que sigue. Sin ella, se termina. En una parte sin respuestas, va en la parte
+// si, sin  una respuesta solo aparece si se cumplen. si: de cada dato hay al menos tanto, o el
+//          texto es ese. sin: hay menos, o el texto es otro
+// suma, pone   cambian los datos de la partida: {"monedas": -5}, {"mision": "cueva"}
+// avisa    un texto para un sistema del juego; ver motor/interfaz/charla.duna
+// Una parte también puede llevar si o sin, y entonces si_no dice a cuál ir cuando no se cumplen.
+// Y suma, pone y avisa, que valen al llegar a ella
+
+type Condicion { si: ecs.Valores, sin: ecs.Valores }
+
+type Efecto { suma: [string: float], pone: ecs.Valores, avisa: string }
+
+type Respuesta { texto: string, cuando: Condicion, efecto: Efecto, va: string }
+
+type Parte { quien: string, dice: []string, cuando: Condicion, si_no: string, respuestas: []Respuesta, va: string, efecto: Efecto }
+
+type Dialogo { partes: [string: Parte] }
+
+arena Dialogos {
+    data Todos: [string: Dialogo] = [:]
+    data Textos: [string: string] = [:]
+    data Leidos: bool = false
+}
+
+const carpeta: string = "datos/dialogos"
+const primera: string = "inicio"
+
+// ------------------------------------------------ leer
+
+private fn valores_o(donde: string, j: json.Json, clave: string) !ecs.Valores =
+    if not json.has(j, clave) { ecs.sin_valores } else {
+        match celdas.valores(clave, try json.get(j, clave)) { ok(v) => v, error(e) => error(replace(e, "sistema ", "")) }
+    }
+
+private fn texto_o(j: json.Json, clave: string) !string = if json.has(j, clave) { json.get_str(j, clave) } else { "" }
+
+private fn condicion(j: json.Json) !Condicion = Condicion(try valores_o("", j, "si"), try valores_o("", j, "sin"))
+
+private fn efecto(j: json.Json) !Efecto = {
+    let suma = try valores_o("", j, "suma")
+    if len(suma.textos) > 0 { error("suma: {keys(suma.textos)[0]} tiene que ser un número; para un texto está pone") }
+    else { Efecto(suma.de, try valores_o("", j, "pone"), try texto_o(j, "avisa")) }
+}
+
+private fn respuesta(j: json.Json) !Respuesta = {
+    let _n = try celdas.revisar_campos("respuesta", j, ["texto", "si", "sin", "suma", "pone", "avisa", "va"])
+    Respuesta(try json.get_str(j, "texto"), try condicion(j), try efecto(j), try texto_o(j, "va"))
+}
+
+private fn parte(j: json.Json) !Parte = {
+    let _n = try celdas.revisar_campos("una parte", j, ["quien", "dice", "si", "sin", "si_no", "respuestas", "va", "suma", "pone", "avisa"])
+    let dice: []string = match try json.get(j, "dice") {
+        Str(s) => [s]
+        Arr(xs) => {
+            let ss: []string = xs |> map(x => try json.as_str(x))
+            ss
+        }
+        else => error("dice tiene que ser un texto, o una lista")
+    }
+    let nada: []Respuesta = []
+    let rs = if not json.has(j, "respuestas") { nada } else {
+        json.items(try json.get(j, "respuestas")) |> map(x => try respuesta(x))
+    }
+    if len(dice) == 0 { error("dice está vacío") } else {
+        Parte(try texto_o(j, "quien"), dice, try condicion(j), try texto_o(j, "si_no"), rs, try texto_o(j, "va"), try efecto(j))
+    }
+}
+
+private fn hay_condicion(c: Condicion) bool = c.si != ecs.sin_valores or c.sin != ecs.sin_valores
+
+fn errores(d: Dialogo) []string = {
+    let nada: []string = []
+    let falta = if contains(d.partes, primera) { nada } else { ["falta la parte {primera}, por donde se empieza"] }
+    fold(keys(d.partes), falta, (es, k) => {
+        let p = d.partes[k] else Parte()
+        let van = ([p.va, p.si_no] + (p.respuestas |> map(r => r.va))) |> filter(v => v != "" and not contains(d.partes, v))
+        es + (van |> map(v => "{k}: no existe la parte {v}"))
+            + (if hay_condicion(p.cuando) and p.si_no == "" { ["{k}: con si o sin hace falta si_no, que dice a cuál ir"] } else { nada })
+            + (if p.va != "" and len(p.respuestas) > 0 and not lists.any(p.respuestas, r => hay_condicion(r.cuando)) { ["{k}: con respuestas, va tiene que ir en cada una"] } else { nada })
+    })
+}
+
+fn leer(texto: string) !Dialogo = {
+    let j = try json.parse(texto)
+    let nada: json.Json = json.Null
+    let ks = json.keys(j)
+    let malas = ks |> map(k => match parte(json.get(j, k) else nada) { ok(_) => "", error(e) => "{k}: {e}" }) |> filter(e => e != "")
+    if len(malas) > 0 { error(join(malas, "\n")) } else {
+        let d = Dialogo(fold(ks, [:], (m, k) => m with [k: parte(json.get(j, k) else nada) else Parte()]))
+        let es = errores(d)
+        if len(es) > 0 { error(join(es, "\n")) } else { d }
+    }
+}
+
+// ------------------------------------------------ seguir la conversación
+
+private fn numero(v: ecs.Valores, k: string) float = v.de[k] else 0.0
+
+fn cumple(c: Condicion, v: ecs.Valores) bool =
+    not lists.any(keys(c.si.de), k => numero(v, k) < numero(c.si, k))
+        and not lists.any(keys(c.si.textos), k => ecs.texto(v, k) != ecs.texto(c.si, k))
+        and not lists.any(keys(c.sin.de), k => numero(v, k) >= numero(c.sin, k))
+        and not lists.any(keys(c.sin.textos), k => ecs.texto(v, k) == ecs.texto(c.sin, k))
+
+fn aplicar(e: Efecto, v: ecs.Valores) ecs.Valores =
+    ecs.encima(v with { de: fold(keys(e.suma), v.de, (m, k) => m with [k: numero(v, k) + (e.suma[k] else 0.0)]) }, e.pone)
+
+// La parte a la que se llega yendo a esa, o "" si se termina
+fn llegar(d: Dialogo, nombre: string, v: ecs.Valores) string =
+    // más vueltas que partes es un si_no que da vueltas en círculo
+    fold(range(len(d.partes) + 1), (nombre, false), (r, _k) => if r.1 { r } else {
+        match d.partes[r.0] {
+            error(_) => ("", true)
+            ok(p) => if cumple(p.cuando, v) { (r.0, true) } else { (p.si_no, false) }
+        }
+    }) |> solo_si_llego
+
+private fn solo_si_llego(r: (string, bool)) string = if r.1 { r.0 } else { "" }
+
+fn posibles(p: Parte, v: ecs.Valores) []Respuesta = p.respuestas |> filter(r => cumple(r.cuando, v))
+
+private fn escrito(x: float) string = if x == round(x) { str(int(x)) } else { fixed(x, 1) }
+
+// Con cada dato en lugar de su nombre entre llaves
+fn con_datos(s: string, v: ecs.Valores) string = {
+    let a = fold(keys(v.de), s, (r, k) => replace(r, "{{" + k + "}}", escrito(numero(v, k))))
+    let b = fold(keys(v.textos), a, (r, k) => replace(r, "{{" + k + "}}", ecs.texto(v, k)))
+    // el que todavía no existe vale 0
+    let ps = split(b, "{{")
+    fold(range(1, len(ps)), ps[0], (r, i) => {
+        let q = split(ps[i], "}}")
+        if len(q) < 2 or contains(q[0], " ") { r + "{{" + ps[i] } else { r + "0" + join(q[1:], "}}") }
+    })
+}
+
+// ------------------------------------------------ la carpeta
+
+type Tabla { todos: [string: Dialogo], errores: []string }
+
+// De uno que quedó mal sigue lo último que estaba bien, de antes
+fn juntar(textos: [string: string], antes: [string: Dialogo]) Tabla = {
+    let nada: [string: Dialogo] = [:]
+    fold(keys(textos), Tabla(nada, []), (t, k) => match leer(textos[k] else "") {
+        ok(d) => t with { todos: t.todos with [k: d] }
+        error(e) => Tabla(match antes[k] { ok(d) => t.todos with [k: d], error(_) => t.todos }, t.errores + ["diálogo {k}: {e}"])
+    })
+}
+
+process vigilar
+    on     start, tick(500ms)
+    update Textos, Todos, Leidos
+= {
+    let fs = (list_dir(program_path(carpeta)) else []) |> filter(f => ends_with(f, ".json"))
+    let pares = fs |> map(f => (path.stem(f), read_file(program_path(path.join(carpeta, f))) else ""))
+    let textos: [string: string] = fold(pares, [:], (m, p) => m with [p.0: p.1])
+    if textos != Textos or not Leidos {
+        let r = juntar(textos, Todos)
+        Todos = r.todos
+        Textos = textos
+        Leidos = true
+        if len(r.errores) > 0 { print(join(r.errores, "\n")) }
+    }
+}

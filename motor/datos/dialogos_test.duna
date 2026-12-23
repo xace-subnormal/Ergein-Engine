@@ -1,0 +1,55 @@
+use "../ecs/ecs.duna"
+use "dialogos.duna"
+
+const guardia: string = `{
+  "inicio": {"sin": {"pagado": 1}, "si_no": "pasa", "dice": ["Hola.", "Son 5, y tienes {monedas}."], "respuestas": [
+    {"texto": "Toma", "si": {"monedas": 5}, "suma": {"monedas": -5}, "pone": {"pagado": 1, "amigo": "guardia"}, "va": "gracias"},
+    {"texto": "No"}]},
+  "gracias": {"dice": "Gracias.", "avisa": "abre"},
+  "pasa": {"dice": "Pasa."}
+}`
+
+fn falla(texto: string) string = match dialogos.leer(texto) { ok(_) => "", error(e) => e }
+
+test "las respuestas aparecen si se cumplen, y cambian los datos" {
+    let d = try dialogos.leer(guardia)
+    let p = try d.partes["inicio"]
+    let pobre = ecs.numeros(["monedas": 4.0])
+    let rico = ecs.numeros(["monedas": 7.0])
+    assert(len(dialogos.posibles(p, pobre)) == 1 and len(dialogos.posibles(p, rico)) == 2 and len(dialogos.posibles(p, ecs.sin_valores)) == 1)
+    let v = dialogos.aplicar(p.respuestas[0].efecto, rico)
+    assert(v == ecs.Valores(["monedas": 2.0, "pagado": 1.0], ["amigo": "guardia"]))
+    // y ahora empieza por otra parte
+    assert(dialogos.llegar(d, "inicio", rico) == "inicio" and dialogos.llegar(d, "inicio", v) == "pasa")
+}
+
+test "las condiciones comparan números y textos" {
+    let c = dialogos.Condicion(ecs.Valores(["a": 2.0], ["b": "x"]), ecs.Valores(["c": 1.0], ["d": "y"]))
+    let bien = ecs.Valores(["a": 2.0], ["b": "x"])
+    assert(dialogos.cumple(c, bien) and not dialogos.cumple(c, ecs.sin_valores))
+    assert(not dialogos.cumple(c, ecs.encima(bien, ecs.numeros(["c": 1.0]))) and not dialogos.cumple(c, ecs.encima(bien, ecs.Valores([:], ["d": "y"]))))
+}
+
+test "los datos se leen en el texto" {
+    let v = ecs.Valores(["monedas": 5.0, "peso": 1.25], ["nombre": "Ana"])
+    let abre = "{{"
+    assert(dialogos.con_datos(abre + "nombre}}: " + abre + "monedas}}, " + abre + "peso}} y " + abre + "nada}}", v) == "Ana: 5, " + fixed(1.25, 1) + " y 0")
+    assert(dialogos.con_datos("sin llaves", v) == "sin llaves")
+}
+
+test "un si_no en círculo se termina" {
+    let d = try dialogos.leer(`{"inicio": {"si": {"a": 1}, "si_no": "b", "dice": "x"}, "b": {"si": {"a": 1}, "si_no": "inicio", "dice": "y"}}`)
+    assert(dialogos.llegar(d, "inicio", ecs.sin_valores) == "")
+}
+
+test "un diálogo mal escrito dice qué tiene" {
+    assert(falla(`{"hola": {"dice": "x"}}`) == "falta la parte inicio, por donde se empieza")
+    assert(falla(`{"inicio": {"dice": "x", "respuestas": [{"texto": "a", "va": "z"}]}}`) == "inicio: no existe la parte z")
+    assert(falla(`{"inicio": {"dice": "x", "si": {"a": 1}}}`) == "inicio: con si o sin hace falta si_no, que dice a cuál ir")
+    assert(contains(falla(`{"inicio": {"dise": "x"}}`), "no existe dise"))
+    assert(contains(falla(`{"inicio": {"dice": "x", "respuestas": [{"texto": "a", "suma": {"b": "c"}}]}}`), "b tiene que ser un número"))
+    // y de uno roto sigue el de antes
+    let antes = ["g": try dialogos.leer(guardia)]
+    let t = dialogos.juntar(["g": "roto", "h": "roto"], antes)
+    assert(keys(t.todos) == ["g"] and len(t.errores) == 2)
+}

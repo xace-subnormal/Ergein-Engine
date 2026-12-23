@@ -15,6 +15,7 @@ type Mirada { vuelta: float, baja: float }
 arena Jugador {
     data Mira: Mirada = Mirada(0.0, 0.25)
     data Quien: int = -1
+    data Quieto: bool = false       // mientras conversa: ni camina ni mira a otro lado
     data Entra: Mirada = Mirada(0.0, 0.25)      // hacia dónde mira al entrar a una escena
 }
 
@@ -36,7 +37,7 @@ fn intencion(m: Mirada, ks: []string, corre: float) personaje.Intencion = {
 
 process controlar
     on     changed(ecs.Cuadro)
-    read   ecs.Cuadro, Mouse, Keys, ecs.Miembros, Entra, opciones.Puestas
+    read   ecs.Cuadro, Mouse, Keys, ecs.Miembros, Entra, Quieto, opciones.Puestas
     update Mira, Quien, personaje.Quiere
 = {
     let ms = ecs.miembros(ecs.Miembros, "jugador")
@@ -50,8 +51,8 @@ process controlar
         }
         let k = 0.003 * ecs.valor(v, "sensibilidad") * opciones.valor(opciones.Puestas, "sensibilidad")
         let al_reves = if opciones.valor(opciones.Puestas, "invertir") != 0.0 { -1.0 } else { 1.0 }
-        let m = girar(Mira, Mouse.dx * k, Mouse.dy * k * al_reves)
+        let m = if Quieto { Mira } else { girar(Mira, Mouse.dx * k, Mouse.dy * k * al_reves) }
         if m != Mira { Mira = m }
-        personaje.Quiere = personaje.Quiere with [id: intencion(m, Keys, ecs.valor(v, "corre"))]
+        personaje.Quiere = personaje.Quiere with [id: if Quieto { personaje.nadie } else { intencion(m, Keys, ecs.valor(v, "corre")) }]
     }
 }

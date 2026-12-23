@@ -104,13 +104,13 @@ fn elegir(is: []paso.Item, ts: [int: ecs.Transform], us: [int: ecs.Valores], yo:
 // Usado puede cambiar cualquier cosa
 unsafe process mirar
     on     changed(Frame)
-    read   Keys, ecs.Pausa, ecs.Transforms, ecs.Miembros, fisica.Cuerpos, fisica.Colisionadores, jugador.Quien, jugador.Mira
+    read   Keys, ecs.Pausa, ecs.Transforms, ecs.Miembros, fisica.Cuerpos, fisica.Colisionadores, jugador.Quien, jugador.Quieto, jugador.Mira
     update Mirado, Apretada
     write  Usado
 = {
     let us = ecs.miembros(ecs.Miembros, "usable")
     let yo = jugador.Quien
-    let id = if ecs.Pausa or len(us) == 0 or not contains(ecs.Transforms, yo) { -1 } else {
+    let id = if ecs.Pausa or jugador.Quieto or len(us) == 0 or not contains(ecs.Transforms, yo) { -1 } else {
         let ojos = (ecs.Transforms[yo] else ecs.sin_transform).pos + v3.J * camara.alto_de(ecs.Miembros)
         elegir(paso.items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores), ecs.Transforms, us, yo, ojos, q.rotate(camara.mirando(jugador.Mira), v3.K))
     }

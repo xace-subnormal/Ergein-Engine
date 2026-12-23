@@ -1,0 +1,25 @@
+{
+  "inicio": {
+    "sin": {"ayudo": 1}, "si_no": "pasa",
+    "quien": "Guardia",
+    "dice": ["Buenas tardes.", "Junto monedas para arreglar el muro. ¿Me das 5? Tienes {monedas}."],
+    "respuestas": [
+      {"texto": "Aquí tienes", "si": {"monedas": 5}, "suma": {"monedas": -5}, "pone": {"ayudo": 1}, "va": "gracias"},
+      {"texto": "¿Me prestas 5 monedas?", "sin": {"monedas": 5}, "suma": {"monedas": 5}, "va": "presta"},
+      {"texto": "Después vuelvo"}
+    ]
+  },
+  "presta": {
+    "quien": "Guardia",
+    "dice": "Está bien, pero me las devuelves.",
+    "va": "inicio"
+  },
+  "gracias": {
+    "quien": "Guardia",
+    "dice": "Gracias. Va a quedar como nuevo."
+  },
+  "pasa": {
+    "quien": "Guardia",
+    "dice": "Gracias por la ayuda con el muro."
+  }
+}

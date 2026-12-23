@@ -21,6 +21,8 @@ use "motor/ecs/letrero.duna"
 use "motor/datos/opciones.duna"
 use "motor/interfaz/pintar.duna"
 use "motor/interfaz/menu.duna"
+use "motor/datos/dialogos.duna"
+use "motor/interfaz/charla.duna"
 
 init {
     window("Motor", 960, 540)
@@ -43,6 +45,8 @@ init {
     load opciones.Opciones
     load pintar.Pintar
     load menu.Menus
+    load dialogos.Dialogos
+    load charla.Charlas
     start cargar.cargar_shaders
     start cargar.cargar_basicos
     start cargar.vigilar
@@ -73,6 +77,11 @@ init {
     start menu.hacer
     start menu.detener
     start menu.mostrar
+    start dialogos.vigilar
+    start charla.hablar
+    start charla.seguir
+    start charla.mirarse
+    start charla.mostrar
     start reloj.marcar
     start reloj.avanzar
     start dibujo.dibujar

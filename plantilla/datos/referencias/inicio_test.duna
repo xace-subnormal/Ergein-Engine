@@ -9,6 +9,7 @@ use "../../juego/bases.duna"
 use "../materiales.duna"
 use "../../motor/datos/celdas.duna"
 use "../../motor/datos/escenas.duna"
+use "../../motor/datos/dialogos.duna"
 use path
 
 const archivo: string = "datos/referencias/inicio.json"
@@ -25,10 +26,13 @@ test "el contenido no tiene errores" {
     let todas = tabla(archivos)
     assert(todas.errores == [])
     assert(datos.errores_bases(todas.bases, ["cubo", "persona"], keys(materiales.todos), modelos) == [])
+    let charlas = (list_dir(dialogos.carpeta) else []) |> filter(f => ends_with(f, ".json")) |> map(f => (path.stem(f), try read_file(path.join(dialogos.carpeta, f))))
+    let hablas = dialogos.juntar(fold(charlas, [:], (m, x) => m with [x.0: x.1]), [:])
+    assert(hablas.errores == [])
     let celdas_ = (try list_dir("datos/referencias")) |> filter(f => ends_with(f, ".json"))
     let es = celdas_ |> map(f => {
         let c = try celdas.leer(try read_file("datos/referencias/{f}"), 1.0)
-        join(datos.errores_celda(c, todas.bases) + escenas.errores_puertas(c, todas.bases, celdas_ |> map(x => path.stem(x))), "\n")
+        join(datos.errores_celda(c, todas.bases) + escenas.errores_puertas(c, todas.bases, celdas_ |> map(x => path.stem(x))) + escenas.errores_habla(c, todas.bases, keys(hablas.todos)), "\n")
     }) |> filter(e => e != "")
     assert(es == [])
 }

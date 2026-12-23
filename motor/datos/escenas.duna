@@ -9,6 +9,7 @@ use "objetos.duna"
 use "estaticos.duna"
 use "instancias.duna"
 use "partida.duna"
+use "dialogos.duna"
 use "../ecs/jugador.duna"
 use lists
 use path
@@ -65,6 +66,23 @@ fn errores_puertas(c: datos.Celda, bases: [string: datos.Base], escenas: []strin
     })
 }
 
+// dialogos: los que hay
+fn errores_habla(c: datos.Celda, bases: [string: datos.Base], dialogos: []string) []string = {
+    let nada: []string = []
+    fold(keys(c.refs), nada, (es, k) => {
+        let b = datos.propia(c.refs[k] else datos.Referencia(), bases)
+        match valores_de(b, "habla") {
+            error(_) => es
+            ok(v) => {
+                let d = ecs.texto(v, "dialogo")
+                es + (if d == "" { ["referencia {k}: a habla le falta qué dialogo"] }
+                    else if not lists.has(dialogos, d) { ["referencia {k}: no existe el diálogo {d}, o tiene un error"] } else { nada })
+                    + (if lists.any(b.partes, p => datos.es_de(p, "usable")) { nada } else { ["referencia {k}: para hablar le falta el sistema usable"] })
+            }
+        }
+    })
+}
+
 // ------------------------------------------------ llegar
 
 private fn jugador_de(c: datos.Celda, bases: [string: datos.Base]) string =
@@ -87,10 +105,10 @@ fn llegar(c: datos.Celda, bases: [string: datos.Base], llegada: string) !datos.C
 private fn vuelta(c: datos.Celda, bases: [string: datos.Base]) float =
     datos.vuelta((c.refs[jugador_de(c, bases)] else datos.en("", ecs.sin_transform)).lugar.rot)
 
-private fn abrir(texto: string, bases: [string: datos.Base], escenas: []string, llegada: string) !datos.Celda = if texto == "" { error("su archivo no está en {carpeta}, o está vacío") } else {
+private fn abrir(texto: string, bases: [string: datos.Base], escenas: []string, hablas: []string, llegada: string) !datos.Celda = if texto == "" { error("su archivo no está en {carpeta}, o está vacío") } else {
     let c = try celdas.leer(texto, 960.0 / 540.0)
     let es = datos.errores_celda(c, bases)
-    let ps = if len(es) > 0 { es } else { errores_puertas(c, bases, escenas) }
+    let ps = if len(es) > 0 { es } else { errores_puertas(c, bases, escenas) + errores_habla(c, bases, hablas) }
     let mal = match llegar(c, bases, llegada) { ok(_) => ps, error(e) => ps + [e] }
     if len(mal) > 0 { error(join(mal, "\n")) } else { c }
 }
@@ -100,11 +118,11 @@ private fn abrir(texto: string, bases: [string: datos.Base], escenas: []string, 
 // avisa y se sigue en la que estaba
 unsafe process cargar
 on     changed(Frame)
-read   recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Materiales, recursos.Modelos, recursos.Animaciones, jugador.Mira
+read   dialogos.Leidos, dialogos.Todos, recursos.Listo, objetos.Leidos, objetos.Bases, objetos.Errores, recursos.Mallas, recursos.Materiales, recursos.Modelos, recursos.Animaciones, jugador.Mira
 update Pedida, Actual, Celda, partida.Pedido, partida.Datos, partida.Recuerdos, partida.Suyo, instancias.Proximo, instancias.Origenes, ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, ecs.CamaraActiva, ecs.Entorno, ecs.Miembros, fisica.Colisionadores, fisica.Cuerpos
 write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, recursos.LuzHorneada, recursos.Lugares, fisica.Toques, fisica.Impulsos
 = {
-    if (Pedida.escena != "" or partida.Pedido != partida.Nada) and recursos.Listo and objetos.Leidos {
+    if (Pedida.escena != "" or partida.Pedido != partida.Nada) and recursos.Listo and objetos.Leidos and dialogos.Leidos {
         let ahora = datos.Instancia(ecs.Transforms, ecs.Visibles, ecs.Animados, ecs.Camaras, ecs.Luces, fisica.Colisionadores, fisica.Cuerpos, ecs.Miembros, ecs.CamaraActiva, instancias.Origenes)
         let yo = partida.jugador_de(ahora)
         // lo que se lleva el jugador, y las escenas con esta como queda
@@ -161,7 +179,7 @@ write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, re
             }
             let hay = (list_dir(program_path(carpeta)) else []) |> filter(f => ends_with(f, ".json")) |> map(f => path.stem(f))
             let texto = read_file(program_path("{carpeta}/{va.escena}.json")) else ""
-            match abrir(texto, objetos.Bases, hay, va.llegada) {
+            match abrir(texto, objetos.Bases, hay, keys(dialogos.Todos), va.llegada) {
                 error(e) => {
                     if Actual == "" { error("escena {va.escena}: {e}") }
                     print("no se puede ir a {va.escena}: {e}")

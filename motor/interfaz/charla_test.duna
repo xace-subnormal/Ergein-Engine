@@ -1,0 +1,33 @@
+use "../ecs/ecs.duna"
+use "../datos/dialogos.duna"
+use "../datos/dialogos_test.duna" as ejemplo
+use "charla.duna"
+
+// Apretar una vez con todo ya escrito
+fn seguir(d: dialogos.Dialogo, p: charla.Paso) charla.Paso = charla.avanzar(d, p.va with { letras: 1000.0 }, p.datos)
+
+test "una conversación entera" {
+    let d = try dialogos.leer(ejemplo.guardia)
+    let a = charla.empezar(d, charla.Pedido("guardia", 7), ecs.numeros(["monedas": 5.0]))
+    assert(a.va.parte == "inicio" and a.va.pagina == 0 and a.va.con == 7)
+    // la primera vez termina de escribir, y recién después pasa
+    let b = charla.avanzar(d, a.va, a.datos)
+    assert(b.va.pagina == 0 and b.va.letras > 100.0)
+    let c = charla.avanzar(d, b.va, b.datos)
+    assert(c.va.pagina == 1 and c.va.letras == 0.0)
+    // hasta que no se escribe no hay respuestas
+    let p = try d.partes["inicio"]
+    assert(len(charla.respuestas(p, c.va, c.datos)) == 0 and len(charla.respuestas(p, c.va with { letras: 1000.0 }, c.datos)) == 2)
+    let e = seguir(d, c)
+    assert(e.va.parte == "gracias" and e.datos.de == ["monedas": 0.0, "pagado": 1.0] and e.avisos == ["abre"])
+    assert(seguir(d, e).va == charla.ninguna)
+    assert(charla.empezar(d, charla.Pedido("guardia", 7), e.datos).va.parte == "pasa")
+}
+
+test "una respuesta que no va a ningún lado termina" {
+    let d = try dialogos.leer(ejemplo.guardia)
+    let a = charla.empezar(d, charla.Pedido("guardia", -1), ecs.sin_valores)
+    // sin monedas, la única es No
+    let c = seguir(d, seguir(d, a))
+    assert(c.va == charla.ninguna and c.datos == ecs.sin_valores)
+}
