@@ -31,6 +31,12 @@ dunac test datos                     # las del contenido
 `juego/`, `datos/`, `modelos/`, `texturas/`, `letras/`, `sonidos/` y `musica/` son del juego y **este repo los
 ignora**: conviene guardarlos en otro.
 
+## Documentación
+
+- [Tu primer juego](docs/guia.md): una isla con cristales y una palanca, paso a paso.
+- [Referencia](docs/referencia.md): objetos, escenas, sistemas, materiales, diálogos, opciones y el visor.
+- [Programar sistemas](docs/programar.md): comportamiento propio, con recetas.
+
 ## Dónde va cada cosa
 
 | Carpeta | Qué hay |

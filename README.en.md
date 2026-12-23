@@ -44,6 +44,14 @@ dunac test datos                     # the content's tests
 `juego/`, `datos/`, `modelos/`, `texturas/`, `letras/`, `sonidos/` and `musica/` belong to your game and **this repo
 ignores them**: keep them in a repo of their own.
 
+## Documentation
+
+In Spanish for now; the code samples and the tables can be followed with a translator.
+
+- [Your first game](docs/guia.md): an island with crystals and a lever, step by step.
+- [Reference](docs/referencia.md): objects, scenes, systems, materials, dialogue, options and the editor.
+- [Writing systems](docs/programar.md): your own behavior, with recipes.
+
 ## Where things go
 
 | Folder | What is in it |
