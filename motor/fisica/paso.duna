@@ -273,12 +273,12 @@ fn cuerpos(cs: [int: fisica.Cuerpo], is: []Item) [int: fisica.Cuerpo] =
 is |> filter(i => contains(cs, i.id)) |> fold(cs, (m, i) => m with [i.id: i.cuerpo])
 
 process simular
-    on     changed(Frame)
-    read   Frame, fisica.Colisionadores, fisica.Gravedad
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, fisica.Colisionadores, fisica.Gravedad
     update ecs.Transforms, fisica.Cuerpos, fisica.Toques, fisica.Resto, fisica.Impulsos
 = {
     let is = items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores)
-    let a = avanzar(is, fisica.Impulsos, fisica.Gravedad, fisica.Resto, Frame.dt)
+    let a = avanzar(is, fisica.Impulsos, fisica.Gravedad, fisica.Resto, ecs.Cuadro.dt)
     fisica.Resto = a.resto
     // sin subpasos no se movió nada y los toques siguen siendo los de antes
     if a.subpasos > 0 {

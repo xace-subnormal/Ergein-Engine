@@ -1,0 +1,37 @@
+use "../ecs/ecs.duna"
+use "celdas.duna"
+use json
+
+// Lo que elige quien juega, y vale para todas sus partidas: queda en opciones.json. Un sistema lee
+// opciones.valor(opciones.Puestas, "brillo"). Un juego suma las suyas con su valor de siempre en
+// Puestas al empezar, y con un renglón en su menú (motor/interfaz/menu.duna)
+
+const del_motor: [string: float] = [
+    "sensibilidad": 1.0,        // del ratón
+    "invertir": 0.0,            // mover el ratón hacia arriba mira hacia abajo
+    "brillo": 1.0,
+]
+
+arena Opciones {
+    data Puestas: ecs.Valores = ecs.numeros(del_motor)
+    data Cambios: int = 0       // al subir, se guardan
+}
+
+const archivo: string = "opciones.json"
+
+fn valor(v: ecs.Valores, nombre: string) float = v.de[nombre] else (del_motor[nombre] else 0.0)
+
+fn leidas(texto: string, antes: ecs.Valores) ecs.Valores = match json.parse(texto) {
+    ok(j) => match celdas.valores("opciones", j) { ok(v) => ecs.encima(antes, v), error(_) => antes }
+    error(_) => antes
+}
+
+process leer
+    on     start
+    update Puestas
+= { Puestas = leidas(read_file(program_path(archivo)) else "", Puestas) }
+
+process guardar
+    on     changed(Cambios)
+    read   Puestas
+= { write_file(program_path(archivo), json.format(celdas.de_valores(Puestas)) + "\n") }

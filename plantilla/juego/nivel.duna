@@ -1,22 +1,28 @@
 use "../motor/graphics/recursos.duna"
+use "../motor/graphics/modelos.duna"
+use "../motor/interfaz/menu.duna"
 use "../motor/datos/objetos.duna"
 use "../motor/datos/escenas.duna"
 use "../datos/materiales.duna"
 use "sistemas.duna"
 use "bases.duna"
+use "menus.duna"
 
 // Une el contenido con el motor, que no conoce juego/ ni datos/
 
-// La primera escena. dunac run demo.duna -- cueva   abre datos/referencias/cueva.json
+// Sin nada más, el menú de inicio sobre la escena inicio.
+// dunac run demo.duna -- cueva   abre directo datos/referencias/cueva.json
 fn escena(args: []string) string = if len(args) > 0 { args[0] } else { "inicio" }
 
 process preparar
 on    start
 read  Args
-write recursos.Materiales, objetos.Conocidos, objetos.Descritos, escenas.Pedida
+write recursos.Materiales, objetos.Conocidos, objetos.Descritos, escenas.Pedida, menu.Todos, menu.Abiertos
 = {
     recursos.Materiales = materiales.todos
     objetos.Conocidos = sistemas.todos
     objetos.Descritos = bases.todos
+    menu.Todos = modelos.unir(menu.del_motor, menus.todos)
+    if len(Args) == 0 { menu.Abiertos = ["inicio"] }
     escenas.Pedida = escenas.Destino(escena(Args), "")
 }

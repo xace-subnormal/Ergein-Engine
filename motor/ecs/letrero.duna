@@ -1,27 +1,25 @@
 use "ecs.duna"
 use "usar.duna"
 use "../datos/partida.duna"
-use graphics
-use sandstorm
+use "../interfaz/pintar.duna"
 
 // Escribe abajo, en el medio, lo que se puede hacer con lo que se mira: "E  Abrir"; y arriba, por un
-// momento, los avisos de la partida. Un juego con su propia interfaz no arranca mostrar, y lee
+// momento, los avisos de la partida. Un juego que los muestra a su modo no arranca mostrar, y lee
 // usar.Mirado y partida.Aviso
 
-type Puestos { abajo: string, arriba: string }
+type Puestos { abajo: string, arriba: string, con: int }
 
 arena Letrero {
-    data Puesto: Puestos = Puestos("", "")
+    data Puesto: Puestos = Puestos("", "", 0)
     data Nota: string = ""
     data Queda: float = 0.0         // segundos que falta mostrar la nota
 }
 
-const ancho: int = 960
-const alto: int = 540
 private const dura: float = 2.0
+private const capa: string = "motor/notas"
 
 fn frase(ms: [string: [int: ecs.Valores]], mirado: int) string = match ecs.miembros(ms, "usable")[mirado] {
-    ok(v) => upper(usar.tecla) + "  " + ecs.texto(v, "texto")
+    ok(v) => ecs.texto(v, "texto")
     error(_) => ""
 }
 
@@ -36,26 +34,23 @@ process anotar
 
 process mostrar
     on     changed(Frame)
-    read   Frame, usar.Mirado, ecs.Miembros, Nota
-    update Puesto, Queda
-    write  Screen
+    read   Frame, usar.Mirado, ecs.Miembros, ecs.Pausa, pintar.Letras, Nota
+    update Puesto, Queda, pintar.Capas
 = {
     if Queda > 0.0 { Queda = max(Queda - min(Frame.dt, 0.1), 0.0) }
-    let dice = Puestos(frase(ecs.Miembros, usar.Mirado), if Queda > 0.0 { Nota } else { "" })
+    let dice = Puestos(if ecs.Pausa { "" } else { frase(ecs.Miembros, usar.Mirado) }, if Queda > 0.0 { Nota } else { "" }, len(pintar.Letras))
     if dice != Puesto {
         Puesto = dice
-        let largo = len(graphics.text(dice.abajo, 0, 0, 2, graphics.white).bits) / 7 * 12
-        let y0 = alto * 7 / 8
-        let abajo = graphics.text(dice.abajo, (ancho - largo) / 2, y0, 2, graphics.white)
-        let arriba = graphics.text(dice.arriba, 12, 12, 2, graphics.white)
-        Screen = range(ancho * alto) |> map(k => {
-            let y = k / ancho
-            if y > 30 and (y < y0 or y > y0 + 18) { sandstorm.transparent } else {
-                let x = if y <= 30 { arriba } else { abajo }
-                if graphics.in_text(x, k % ancho, y) { graphics.white }
-                else if graphics.in_text(x, k % ancho - 2, y - 2) { graphics.black }
-                else { sandstorm.transparent }
-            }
-        })
+        let l = pintar.letra(pintar.Letras)
+        let nada: []pintar.Pieza = []
+        let y = pintar.alto * 0.86
+        let w = pintar.medir(l, dice.abajo, 18.0)
+        let x = (pintar.ancho - w - 34.0) / 2.0
+        let abajo = if dice.abajo == "" { nada } else {
+            [pintar.panel(x, y - 2.0, 26.0, 26.0, pintar.Color(0.0, 0.0, 0.0, 0.6), 5.0)] + pintar.centrado(l, upper(usar.tecla), x + 13.0, y, 18.0, pintar.blanco, 0.0)
+                + pintar.con_borde(l, dice.abajo, x + 34.0, y, 18.0, pintar.blanco, 0.3)
+        }
+        let ps = abajo + (if dice.arriba == "" { nada } else { pintar.con_borde(l, dice.arriba, 20.0, 16.0, 18.0, pintar.blanco, 0.3) })
+        pintar.Capas = if len(ps) == 0 { remove(pintar.Capas, capa) } else { pintar.Capas with [capa: ps] }
     }
 }

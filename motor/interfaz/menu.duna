@@ -1,0 +1,298 @@
+use "../datos/partida.duna"
+use "../datos/opciones.duna"
+use "../datos/escenas.duna"
+use "../ecs/ecs.duna"
+use "../ecs/jugador.duna"
+use "pintar.duna"
+use lists
+
+// Los menús. Con uno abierto, el juego se detiene. esc abre el de pausa, o vuelve; se elige con las
+// flechas o w y s, y enter, o con el ratón; a y d cambian una opción.
+//
+// Un juego describe los suyos en juego/menus.duna. Con el nombre de uno del motor ("pausa",
+// "opciones", "salir"), lo reemplaza. Para abrir uno desde un sistema:
+//   update menu.Abiertos
+//   menu.Abiertos = menu.Abiertos + ["tienda"]
+// Lo que un menú no sabe hacer solo se pide con Avisar, y lo atiende un sistema del juego:
+//   process comprar
+//       on     each(menu.Hecho)
+//       read   menu.Hecho
+//   = { match menu.Hecho { Avisar(que) => { if que == "pan" { ... } }, else => {} } }
+
+type Accion {
+    Nada
+    Seguir                      // cierra todos
+    Volver                      // al menú anterior
+    Abrir(nombre: string)
+    Guardar(nombre: string)
+    Cargar(nombre: string)
+    Nueva(escena: string)
+    Salir
+    Avisar(que: string)
+}
+
+type Opcion {
+    Boton(texto: string, hace: Accion)
+    // cambian una de opciones.duna
+    Deslizador(texto: string, clave: string, desde: float, hasta: float, paso: float)
+    Interruptor(texto: string, clave: string)
+    // solo se lee
+    Aviso(texto: string)
+}
+
+// fijo: esc no lo cierra
+type Menu { titulo: string, opciones: []Opcion, fijo: bool }
+
+fn con(titulo: string, opciones: []Opcion) Menu = Menu(titulo, opciones, false)
+
+// Los menús "guardar" y "cargar" se arman al abrirlos, con las partidas que hay
+const del_motor: [string: Menu] = [
+    "pausa": con("Pausa", [Boton("Seguir", Seguir), Boton("Guardar partida", Abrir("guardar")), Boton("Cargar partida", Abrir("cargar")),
+        Boton("Opciones", Abrir("opciones")), Boton("Salir del juego", Abrir("salir"))]),
+    "opciones": con("Opciones", [Deslizador("Sensibilidad del ratón", "sensibilidad", 0.2, 3.0, 0.1), Interruptor("Invertir el ratón", "invertir"),
+        Deslizador("Brillo", "brillo", 0.5, 2.0, 0.1), Boton("Volver", Volver)]),
+    "salir": con("¿Salir del juego?", [Aviso("Se pierde lo que no guardaste"), Boton("Volver", Volver), Boton("Salir", Salir)]),
+]
+
+type Estilo { fondo: pintar.Color, caja: pintar.Color, elegida: pintar.Color, texto: pintar.Color, apagado: pintar.Color, titulo: pintar.Color }
+
+arena Menus {
+    data Todos: [string: Menu] = del_motor
+    data Abiertos: []string = []        // el último es el que se ve
+    data Elegida: int = 0
+    data Hecho: Accion = Nada
+    data Apretado: bool = false
+    data Colores: Estilo = Estilo(pintar.Color(0.02, 0.025, 0.04, 0.6), pintar.Color(0.09, 0.1, 0.12, 0.82), pintar.Color(0.95, 0.72, 0.3, 0.95),
+        pintar.Color(0.93, 0.93, 0.92, 1.0), pintar.Color(0.93, 0.93, 0.92, 0.5), pintar.blanco)
+}
+
+const casillas: []string = ["1", "2", "3", "4", "5"]
+
+// ------------------------------------------------ elegir y cambiar
+
+private const ninguno: Menu = Menu("", [], false)
+
+fn actual(ms: [string: Menu], abiertos: []string) Menu = if len(abiertos) == 0 { ninguno } else { ms[abiertos[len(abiertos) - 1]] else ninguno }
+
+private fn se_elige(o: Opcion) bool = match o { Aviso(_) => false, else => true }
+
+fn primera(m: Menu) int = {
+    let ks = range(len(m.opciones)) |> filter(i => se_elige(m.opciones[i]))
+    if len(ks) == 0 { 0 } else { ks[0] }
+}
+
+// La que sigue hacia abajo (1) o hacia arriba (-1), dando la vuelta
+fn mover(m: Menu, elegida: int, hacia: int) int = {
+    let n = len(m.opciones)
+    let ks = range(n) |> map(k => ((elegida + hacia * (k + 1)) % n + n) % n) |> filter(i => se_elige(m.opciones[i]))
+    if len(ks) == 0 { elegida } else { ks[0] }
+}
+
+private fn a_pasos(x: float, desde: float, hasta: float, paso: float) float =
+    round(min(max(desde + round((x - desde) / paso) * paso, desde), hasta) * 1000.0) / 1000.0
+
+// Con esa opción cambiada un paso (1 o -1)
+fn cambiar(v: ecs.Valores, o: Opcion, hacia: float) ecs.Valores = match o {
+    Deslizador(_, clave, desde, hasta, paso) => ecs.encima(v, ecs.numeros([clave: a_pasos(opciones.valor(v, clave) + paso * hacia, desde, hasta, paso)]))
+    Interruptor(_, clave) => ecs.encima(v, ecs.numeros([clave: if opciones.valor(v, clave) != 0.0 { 0.0 } else { 1.0 }]))
+    else => v
+}
+
+// ------------------------------------------------ dónde va cada cosa
+
+private const ancho: float = 460.0
+private const fila: float = 44.0
+private const hueco: float = 6.0
+private const barra: float = 150.0
+
+private fn x0() float = (pintar.ancho - ancho) / 2.0
+
+private fn y_de(m: Menu, i: int) float = (pintar.alto - float(len(m.opciones)) * fila) / 2.0 + 28.0 + float(i) * fila
+
+// Sobre cuál está el ratón, o -1
+fn bajo(m: Menu, x: float, y: float) int = {
+    let i = int(floor((y - y_de(m, 0)) / fila))
+    if i < 0 or i >= len(m.opciones) or x < x0() or x > x0() + ancho or not se_elige(m.opciones[i]) { -1 } else { i }
+}
+
+private fn x_barra() float = x0() + ancho - barra - 70.0
+
+// El valor de un deslizador con el ratón en x
+fn arrastrar(v: ecs.Valores, o: Opcion, x: float) ecs.Valores = match o {
+    Deslizador(_, clave, desde, hasta, paso) => {
+        let k = min(max((x - x_barra()) / barra, 0.0), 1.0)
+        ecs.encima(v, ecs.numeros([clave: a_pasos(desde + k * (hasta - desde), desde, hasta, paso)]))
+    }
+    else => v
+}
+
+fn piezas(m: Menu, elegida: int, v: ecs.Valores, l: pintar.Letra, c: Estilo) []pintar.Pieza = {
+    let alto_texto = 18.0
+    let fondo = [pintar.panel(0.0, 0.0, pintar.ancho, pintar.alto, c.fondo, 0.0)]
+    let titulo = pintar.centrado(l, m.titulo, pintar.ancho / 2.0, y_de(m, 0) - 66.0, 34.0, c.titulo, 0.0)
+    fold(range(len(m.opciones)), fondo + titulo, (ps, i) => {
+        let y = y_de(m, i)
+        let esta = i == elegida
+        let tinta = if esta { pintar.Color(0.08, 0.07, 0.05, 1.0) } else { c.texto }
+        let ty = y + (fila - hueco - pintar.alto_de(l, alto_texto)) / 2.0
+        let caja = [pintar.panel(x0(), y, ancho, fila - hueco, if esta { c.elegida } else { c.caja }, 7.0)]
+        ps + (match m.opciones[i] {
+            Aviso(s) => pintar.centrado(l, s, pintar.ancho / 2.0, ty, alto_texto * 0.9, c.apagado, 0.0)
+            Boton(s, _) => caja + pintar.centrado(l, s, pintar.ancho / 2.0, ty, alto_texto, tinta, 0.0)
+            Interruptor(s, clave) => caja + pintar.texto(l, s, x0() + 18.0, ty, alto_texto, tinta)
+                + pintar.texto(l, if opciones.valor(v, clave) != 0.0 { "Sí" } else { "No" }, x0() + ancho - 46.0, ty, alto_texto, tinta)
+            Deslizador(s, clave, desde, hasta, _) => {
+                let x = opciones.valor(v, clave)
+                let k = min(max((x - desde) / (hasta - desde), 0.0), 1.0)
+                let ym = y + (fila - hueco) / 2.0
+                caja + pintar.texto(l, s, x0() + 18.0, ty, alto_texto, tinta)
+                    + [pintar.panel(x_barra(), ym - 2.0, barra, 4.0, tinta with { a: 0.3 }, 2.0), pintar.panel(x_barra(), ym - 2.0, barra * k, 4.0, tinta, 2.0),
+                        pintar.panel(x_barra() + barra * k - 7.0, ym - 7.0, 14.0, 14.0, tinta, 7.0)]
+                    + pintar.texto(l, fixed(x, 1), x0() + ancho - 46.0, ty, alto_texto, tinta)
+            }
+        })
+    })
+}
+
+// ------------------------------------------------ las partidas
+
+type Casilla { nombre: string, dice: string }       // dice: "" si no hay ninguna
+
+private fn titulo_de(nombre: string) string = if nombre == "rapida" { "Rápida" } else { "Partida " + nombre }
+
+fn de_guardar(cs: []Casilla) [string: Menu] = {
+    let suyas = cs |> filter(c => c.nombre != "rapida")
+    let lista: []Opcion = suyas |> map(c => if c.dice == "" { Boton(titulo_de(c.nombre) + ": vacía", Guardar(c.nombre)) }
+        else { Boton(titulo_de(c.nombre) + ": " + c.dice, Abrir("reemplazar " + c.nombre)) })
+    let todos: [string: Menu] = ["guardar": con("Guardar partida", lista + [Boton("Volver", Volver)])]
+    fold(suyas |> filter(c => c.dice != ""), todos, (m, c) => m with ["reemplazar " + c.nombre: con("¿Reemplazar la partida {c.nombre}?",
+        [Boton("Volver", Volver), Boton("Reemplazar", Guardar(c.nombre))])])
+}
+
+fn de_cargar(cs: []Casilla) Menu = {
+    let lista: []Opcion = cs |> filter(c => c.dice != "") |> map(c => Boton(titulo_de(c.nombre) + ": " + c.dice, Cargar(c.nombre)))
+    con("Cargar partida", (if len(lista) == 0 { [Aviso("No hay partidas guardadas")] } else { lista }) + [Boton("Volver", Volver)])
+}
+
+// ------------------------------------------------ procesos
+
+process teclear
+    on     each(Key)
+    read   Key, Todos, escenas.Actual
+    update Abiertos, Elegida, opciones.Puestas
+    write  Hecho
+= {
+    if len(Abiertos) == 0 {
+        if Key == "esc" and escenas.Actual != "" {
+            Abiertos = ["pausa"]
+            Elegida = 0
+        }
+    } else {
+        let m = actual(Todos, Abiertos)
+        let cual = min(Elegida, max(len(m.opciones) - 1, 0))
+        if Key == "esc" and not (m.fijo and len(Abiertos) == 1) { Hecho = Volver }
+        if Key == "up" or Key == "w" { Elegida = mover(m, cual, -1) }
+        if Key == "down" or Key == "s" { Elegida = mover(m, cual, 1) }
+        if len(m.opciones) > 0 {
+            let o = m.opciones[cual]
+            if Key == "left" or Key == "a" { opciones.Puestas = cambiar(opciones.Puestas, o, -1.0) }
+            if Key == "right" or Key == "d" { opciones.Puestas = cambiar(opciones.Puestas, o, 1.0) }
+            if Key == "enter" or Key == "e" {
+                match o {
+                    Boton(_, hace) => { Hecho = hace }
+                    Interruptor(_, _) => { opciones.Puestas = cambiar(opciones.Puestas, o, 1.0) }
+                    else => {}
+                }
+            }
+        }
+    }
+}
+
+process apuntar
+    on     changed(Frame)
+    read   Frame, Mouse, Todos, Abiertos
+    update Elegida, Apretado, opciones.Puestas
+    write  Hecho
+= {
+    if len(Abiertos) > 0 {
+        let m = actual(Todos, Abiertos)
+        let i = bajo(m, Mouse.x, Mouse.y)
+        // quieto, no le quita la elegida al teclado
+        if i >= 0 and (Mouse.dx != 0.0 or Mouse.dy != 0.0 or Mouse.left) and not (Mouse.left and Apretado) and i != Elegida { Elegida = i }
+        if Mouse.left and i >= 0 and not Apretado {
+            match m.opciones[i] {
+                Boton(_, hace) => { Hecho = hace }
+                Interruptor(_, _) => { opciones.Puestas = cambiar(opciones.Puestas, m.opciones[i], 1.0) }
+                else => {}
+            }
+        }
+        if Mouse.left and Elegida < len(m.opciones) and (i == Elegida or Apretado) {
+            let v = arrastrar(opciones.Puestas, m.opciones[Elegida], Mouse.x)
+            if v != opciones.Puestas { opciones.Puestas = v }
+        }
+    }
+    if Mouse.left != Apretado { Apretado = Mouse.left }
+}
+
+// unsafe para cortar el ciclo: cambia los menús que los otros dos leen
+unsafe process hacer
+    on     each(Hecho)
+    read   Hecho
+    update Abiertos, Todos, Elegida, opciones.Cambios
+    write  partida.Pedido
+= {
+    let antes = Abiertos
+    match Hecho {
+        Nada => {}
+        Avisar(_) => {}
+        Seguir => { Abiertos = [] }
+        Volver => { Abiertos = Abiertos[:max(len(Abiertos) - 1, 0)] }
+        Abrir(nombre) => {
+            if nombre == "guardar" or nombre == "cargar" {
+                let cs = (casillas + ["rapida"]) |> map(n => {
+                    let texto = match partida.ruta(n) { ok(r) => read_file(r) else "", error(_) => "" }
+                    Casilla(n, if texto == "" { "" } else { match partida.leer(texto) { ok(g) => escenas.titulo(g.escena), error(_) => "dañada" } })
+                })
+                Todos = if nombre == "guardar" { fold(keys(de_guardar(cs)), Todos, (ms, k) => ms with [k: de_guardar(cs)[k] else ninguno]) } else { Todos with ["cargar": de_cargar(cs)] }
+            }
+            if contains(Todos, nombre) { Abiertos = Abiertos + [nombre] } else { print("no existe el menú {nombre}") }
+        }
+        Guardar(nombre) => {
+            partida.Pedido = partida.Guardar(nombre)
+            Abiertos = Abiertos[:min(len(Abiertos), 1)]
+        }
+        Cargar(nombre) => {
+            partida.Pedido = partida.Cargar(nombre)
+            Abiertos = []
+        }
+        Nueva(escena) => {
+            partida.Pedido = partida.Nueva(escena)
+            Abiertos = []
+        }
+        Salir => { exit() }
+    }
+    if Abiertos != antes {
+        Elegida = primera(actual(Todos, Abiertos))
+        if len(antes) > 0 and antes[len(antes) - 1] == "opciones" { opciones.Cambios = opciones.Cambios + 1 }
+    }
+}
+
+// Detener el juego, y soltar el ratón mientras tanto
+process detener
+    on     changed(Abiertos)
+    read   Abiertos, jugador.Quien
+    write  ecs.Pausa
+= {
+    ecs.Pausa = len(Abiertos) > 0
+    capture_mouse(len(Abiertos) == 0 and jugador.Quien >= 0)
+}
+
+process mostrar
+    on     changed(Abiertos), changed(Elegida), changed(Todos), changed(opciones.Puestas), changed(pintar.Letras), changed(Colores)
+    read   Abiertos, Elegida, Todos, opciones.Puestas, pintar.Letras, Colores
+    update pintar.Capas
+= {
+    pintar.Capas = if len(Abiertos) == 0 { remove(pintar.Capas, "motor/menu") } else {
+        pintar.Capas with ["motor/menu": piezas(actual(Todos, Abiertos), Elegida, opciones.Puestas, pintar.letra(pintar.Letras), Colores)]
+    }
+}

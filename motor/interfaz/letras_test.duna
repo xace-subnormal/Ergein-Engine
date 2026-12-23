@@ -1,0 +1,38 @@
+use "letras.duna"
+
+const archivo: string = "plantilla/letras/normal.ttf"
+
+// Qué hay en el centro de la letra, corrido dx y dy por su ancho y su alto: de 0 a 255
+fn en(f: letras.Fuente, c: string, dx: float, dy: float) int = {
+    let g = letras.glifo(f, c)
+    let w = float(f.textura.width)
+    let h = float(f.textura.height)
+    let x = (float(g.en[0]) + (float(g.en[2]) - float(g.en[0])) * dx) * w
+    let y = (float(g.en[1]) + (float(g.en[3]) - float(g.en[1])) * dy) * h
+    int(f.textura.px[int(y) * f.textura.width + int(x)]) % 256
+}
+
+test "las letras quedan en la textura, con sus huecos" {
+    let f = try letras.leer(try read_bytes(archivo))
+    assert(len(f.glifos) > 300 and len(f.textura.px) == f.textura.width * f.textura.height)
+    // la o es hueca, y la l no
+    assert(en(f, "o", 0.5, 0.5) < 128 and en(f, "l", 0.5, 0.5) > 128 and en(f, "l", 0.02, 0.5) < 128)
+    // la á, hecha de dos, es más alta que la a
+    assert(letras.glifo(f, "á").caja[1] < letras.glifo(f, "a").caja[1] - 0.1)
+    assert(f.sube > 0.7 and f.baja > 0.1)
+}
+
+test "medir y partir en renglones" {
+    let f = try letras.leer(try read_bytes(archivo))
+    assert(letras.medir(f, "mm", 10.0) == letras.medir(f, "m", 20.0) and letras.medir(f, "i", 10.0) < letras.medir(f, "m", 10.0))
+    let rs = letras.renglones(f, "uno dos tres\ncuatro", 10.0, letras.medir(f, "uno dos", 10.0) + 0.1)
+    assert(rs == ["uno dos", "tres", "cuatro"])
+    assert(letras.renglones(f, "larguísima", 10.0, 1.0) == ["larguísima"])
+}
+
+test "un archivo que no es una letra, o cortado, es un error y no corta el programa" {
+    let b = try read_bytes(archivo)
+    assert((match letras.leer(bytes("hola, esto no es")) { ok(_) => "", error(e) => e }) == "no es una letra TrueType (.ttf)")
+    assert((match letras.leer(b[:200]) { ok(_) => "bien", error(_) => "mal" }) != "")
+    assert((match letras.leer(b[:len(b) / 2]) { ok(_) => "bien", error(_) => "mal" }) != "")
+}

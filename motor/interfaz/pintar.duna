@@ -1,0 +1,125 @@
+use "../avmath/types.duna" as t
+use "../graphics/recursos.duna"
+use "letras.duna"
+
+// Lo que va pegado a la pantalla: paneles, textos e imágenes. Un sistema arma una lista de piezas
+// y la deja en Capas con su nombre; queda ahí hasta que la cambie o la quite:
+//
+//   update pintar.Capas
+//   let f = pintar.letra(pintar.Letras)
+//   pintar.Capas = pintar.Capas with ["vida": [pintar.panel(20.0, 20.0, 200.0, 12.0, pintar.negro, 6.0)]
+//       + pintar.texto(f, "Vida", 20.0, 36.0, 16.0, pintar.blanco)]
+//
+// Las capas van una sobre otra en el orden de sus nombres, y encima de todas las del motor, que
+// empiezan con "motor/". Todo se mide en una pantalla de 960 x 540, desde arriba a la izquierda, y se ve
+// nítido en cualquier tamaño. Las letras son las .ttf de la carpeta letras/
+
+const ancho: float = 960.0
+const alto: float = 540.0
+
+// Rojo, verde, azul y opacidad, de 0 a 1
+type Color { r: float, g: float, b: float, a: float }
+
+const blanco: Color = Color(1.0, 1.0, 1.0, 1.0)
+const negro: Color = Color(0.0, 0.0, 0.0, 1.0)
+
+// clase: 0 un panel, 1 una letra, 2 una imagen
+type Pieza { textura: string, x: float, y: float, w: float, h: float, en: []f32, color: Color, clase: int, radio: float, borde: float }
+
+arena Pintar {
+    data Capas: [string: []Pieza] = [:]
+    data Letras: [string: letras.Fuente] = [:]
+}
+
+private const entera: []f32 = [f32(0.0), f32(0.0), f32(1.0), f32(1.0)]
+
+private const sin_letras: letras.Fuente = letras.Fuente([:], 1.0, 0.2, Texture(1, 1, [i32(0)], false))
+
+// Con qué se escribe, y el nombre de su textura
+type Letra { nombre: string, f: letras.Fuente }
+
+fn textura_de(nombre: string) string = "letras/" + nombre
+
+fn letra_de(ls: [string: letras.Fuente], nombre: string) Letra = Letra(textura_de(nombre), ls[nombre] else sin_letras)
+
+// La de siempre, letras/normal.ttf
+fn letra(ls: [string: letras.Fuente]) Letra = letra_de(ls, "normal")
+
+// ------------------------------------------------ piezas
+
+fn panel(x: float, y: float, w: float, h: float, c: Color, radio: float) Pieza =
+    Pieza(recursos.blanco, x, y, w, h, entera, c, 0, min(radio, min(w, h) / 2.0), 0.0)
+
+// Una de texturas/, por su nombre
+fn imagen(textura: string, x: float, y: float, w: float, h: float) Pieza = Pieza(textura, x, y, w, h, entera, blanco, 2, 0.0, 0.0)
+
+fn medir(l: Letra, s: string, tamaño: float) float = letras.medir(l.f, s, tamaño)
+
+fn alto_de(l: Letra, tamaño: float) float = (l.f.sube + l.f.baja) * tamaño
+
+private type Escrito { x: float, ps: []Pieza }
+
+private fn renglon(l: Letra, s: string, x: float, y: float, tamaño: float, c: Color, borde: float) []Pieza = {
+    let nada: []Pieza = []
+    let base = y + l.f.sube * tamaño
+    fold(chars(s), Escrito(x, nada), (e, k) => {
+        let g = letras.glifo(l.f, k)
+        let hecho = if len(g.en) < 4 or g.caja[2] <= g.caja[0] { e.ps } else {
+            e.ps + [Pieza(l.nombre, e.x + g.caja[0] * tamaño, base + g.caja[1] * tamaño, (g.caja[2] - g.caja[0]) * tamaño, (g.caja[3] - g.caja[1]) * tamaño, g.en, c, 1, 0.0, borde)]
+        }
+        Escrito(e.x + g.avance * tamaño, hecho)
+    }).ps
+}
+
+// x, y: arriba a la izquierda. Con \n sigue en otro renglón
+fn texto(l: Letra, s: string, x: float, y: float, tamaño: float, c: Color) []Pieza = con_borde(l, s, x, y, tamaño, c, 0.0)
+
+// Con un contorno negro, para leerlo sobre la escena. borde: de 0 a 0.4
+fn con_borde(l: Letra, s: string, x: float, y: float, tamaño: float, c: Color, borde: float) []Pieza = {
+    let nada: []Pieza = []
+    let rs = lines(s)
+    fold(range(len(rs)), nada, (ps, i) => ps + renglon(l, rs[i], x, y + float(i) * alto_de(l, tamaño), tamaño, c, borde))
+}
+
+// x: el medio
+fn centrado(l: Letra, s: string, x: float, y: float, tamaño: float, c: Color, borde: float) []Pieza =
+    con_borde(l, s, x - medir(l, s, tamaño) / 2.0, y, tamaño, c, borde)
+
+// Partido en renglones de a lo más w de ancho
+fn parrafo(l: Letra, s: string, x: float, y: float, tamaño: float, w: float, c: Color) []Pieza =
+    texto(l, join(letras.renglones(l.f, s, tamaño, w), "\n"), x, y, tamaño, c)
+
+// ------------------------------------------------ a la GPU
+
+private type Tanda { textura: string, ps: []Pieza }
+
+// Lo seguido que usa la misma textura va en un solo trazo. Un panel no usa ninguna, así que entra
+// en cualquiera
+private fn tandas(ps: []Pieza) []Tanda = {
+    let nada: []Tanda = []
+    fold(ps, nada, (ts, p) => {
+        let u = len(ts) - 1
+        let misma = u >= 0 and (p.clase == 0 or ts[max(u, 0)].textura == p.textura or ts[max(u, 0)].textura == recursos.blanco)
+        if not misma { ts + [Tanda(p.textura, [p])] } else {
+            ts with [u: Tanda(if p.clase == 0 { ts[u].textura } else { p.textura }, ts[u].ps + [p])]
+        }
+    })
+}
+
+private fn datos(p: Pieza) []f32 = [f32(p.x), f32(p.y), f32(p.w), f32(p.h), p.en[0], p.en[1], p.en[2], p.en[3],
+    f32(p.color.r), f32(p.color.g), f32(p.color.b), f32(p.color.a), f32(float(p.clase)), f32(p.radio), f32(p.borde), f32(0.0)]
+
+fn trazos(capas: [string: []Pieza], u: recursos.Index) []Draw = {
+    let nada: []Pieza = []
+    let sin: []Draw = []
+    let numeros: []f32 = []
+    let ks = keys(capas)
+    let orden = (ks |> filter(k => not starts_with(k, "motor/"))) + (ks |> filter(k => starts_with(k, "motor/")))
+    let todas = fold(orden, nada, (ps, k) => ps + (capas[k] else nada))
+    match u.shaders["interfaz"] {
+        error(_) => sin
+        ok(s) => fold(tandas(todas), sin, (ds, x) => ds + [Draw(shader: s, mesh: u.mallas[recursos.pantalla] else 0,
+            textures: [u.texturas[x.textura] else (u.texturas[recursos.falta] else 0)], values: [f32(ancho), f32(alto)], blend: 1,
+            instances: fold(x.ps, numeros, (r, p) => r + datos(p)), per_instance: [4, 4, 4, 4])])
+    }
+}

@@ -1,0 +1,13 @@
+use "../motor/interfaz/menu.duna"
+
+// Los menús del juego, además de los del motor (ver motor/interfaz/menu.duna). "inicio" es el
+// primero que se ve, sobre la escena inicio
+
+const todos: [string: menu.Menu] = [
+    "inicio": menu.Menu("Mi juego", [
+        menu.Boton("Nueva partida", menu.Nueva("paseo")),
+        menu.Boton("Cargar partida", menu.Abrir("cargar")),
+        menu.Boton("Opciones", menu.Abrir("opciones")),
+        menu.Boton("Salir", menu.Salir),
+    ], true),
+]

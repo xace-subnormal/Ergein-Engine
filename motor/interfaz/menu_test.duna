@@ -1,0 +1,66 @@
+use "../ecs/ecs.duna"
+use "../datos/opciones.duna"
+use "../graphics/recursos.duna"
+use "letras.duna"
+use "pintar.duna"
+use "menu.duna"
+
+fn m() menu.Menu = menu.con("Prueba", [menu.Aviso("solo se lee"), menu.Boton("a", menu.Seguir), menu.Aviso("tampoco"),
+    menu.Deslizador("b", "brillo", 0.5, 2.0, 0.1), menu.Interruptor("c", "invertir")])
+
+test "se pasa de una a otra salteando lo que solo se lee, y dando la vuelta" {
+    assert(menu.primera(m()) == 1)
+    assert(menu.mover(m(), 1, 1) == 3 and menu.mover(m(), 3, -1) == 1 and menu.mover(m(), 4, 1) == 1 and menu.mover(m(), 1, -1) == 4)
+    assert(menu.mover(menu.con("", [menu.Aviso("x")]), 0, 1) == 0)
+}
+
+test "una opción cambia de a pasos y no se pasa" {
+    let v = ecs.numeros(["brillo": 1.0, "otra": 7.0])
+    let o = m().opciones[3]
+    let sube = menu.cambiar(v, o, 1.0)
+    assert(opciones.valor(sube, "brillo") == 1.1 and opciones.valor(sube, "otra") == 7.0)
+    let tope = fold(range(30), v, (x, k) => menu.cambiar(x, o, 1.0))
+    assert(opciones.valor(tope, "brillo") == 2.0)
+    let si = menu.cambiar(v, m().opciones[4], 1.0)
+    assert(opciones.valor(si, "invertir") == 1.0 and opciones.valor(menu.cambiar(si, m().opciones[4], 1.0), "invertir") == 0.0)
+}
+
+// El ratón encuentra cada opción donde se dibuja
+test "lo que está bajo el ratón es lo que se ve ahí" {
+    let e = menu.Estilo()
+    let ps = menu.piezas(m(), 1, ecs.sin_valores, pintar.Letra("x", letras.Fuente([:], 1.0, 0.2, Texture(1, 1, [i32(0)], false))), e)
+    // el fondo, y una caja por cada una de las tres que se eligen
+    let cajas = ps |> filter(p => p.clase == 0 and p.radio == 7.0 and p.h > 20.0)
+    let en: []int = cajas |> map(p => menu.bajo(m(), p.x + p.w / 2.0, p.y + p.h / 2.0))
+    assert(en == [1, 3, 4])
+    assert(menu.bajo(m(), 5.0, 270.0) == -1 and menu.bajo(m(), 480.0, 5.0) == -1)
+}
+
+test "arrastrar lleva el deslizador de punta a punta" {
+    let o = m().opciones[3]
+    assert(opciones.valor(menu.arrastrar(ecs.sin_valores, o, 0.0), "brillo") == 0.5 and opciones.valor(menu.arrastrar(ecs.sin_valores, o, 960.0), "brillo") == 2.0)
+}
+
+test "los menús de partidas dicen qué hay en cada una" {
+    let cs = [menu.Casilla("1", "Cueva"), menu.Casilla("2", ""), menu.Casilla("rapida", "Paseo")]
+    let g = menu.de_guardar(cs)
+    assert(keys(g) == ["guardar", "reemplazar 1"])
+    assert((try g["guardar"]).opciones == [menu.Boton("Partida 1: Cueva", menu.Abrir("reemplazar 1")), menu.Boton("Partida 2: vacía", menu.Guardar("2")), menu.Boton("Volver", menu.Volver)])
+    assert(menu.de_cargar(cs).opciones == [menu.Boton("Partida 1: Cueva", menu.Cargar("1")), menu.Boton("Rápida: Paseo", menu.Cargar("rapida")), menu.Boton("Volver", menu.Volver)])
+    let sin: []menu.Casilla = []
+    assert(len(menu.de_cargar(sin).opciones) == 2)
+}
+
+test "un archivo de opciones roto no cambia nada, y uno viejo no pierde las nuevas" {
+    let v = ecs.numeros(["brillo": 1.0, "nueva": 3.0])
+    assert(opciones.leidas("roto", v) == v and opciones.leidas("", v) == v)
+    assert(opciones.leidas(`{"brillo": 1.5}`, v) == ecs.numeros(["brillo": 1.5, "nueva": 3.0]))
+}
+
+test "las piezas seguidas van en pocos trazos" {
+    let u = recursos.Index([recursos.pantalla: 0], ["interfaz": 4], [recursos.blanco: 1, "letras/normal": 2, "foto": 3])
+    let p = pintar.panel(0.0, 0.0, 10.0, 10.0, pintar.negro, 0.0)
+    let l = p with { textura: "letras/normal", clase: 1 }
+    let ds = pintar.trazos(["a": [p, l, p, l], "b": [pintar.imagen("foto", 0.0, 0.0, 5.0, 5.0), p]], u)
+    assert(len(ds) == 2 and ds[0].textures == [2] and len(ds[0].instances) == 64 and ds[1].textures == [3] and ds[0].shader == 4)
+}

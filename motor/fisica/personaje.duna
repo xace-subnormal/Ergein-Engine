@@ -171,14 +171,14 @@ fn mover(is: []paso.Item, yo: paso.Item, tr: ecs.Transform, a: Ajustes, quiere: 
 const nadie: Intencion = Intencion(v3.ZERO, false, v3.ZERO)
 
 process caminar
-    on     changed(Frame)
-    read   Frame, Quiere, ecs.Miembros, fisica.Colisionadores, fisica.Gravedad
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, Quiere, ecs.Miembros, fisica.Colisionadores, fisica.Gravedad
     update Estados, ecs.Transforms, fisica.Cuerpos
 = {
     let ms = ecs.miembros(ecs.Miembros, "personaje")
     if len(ms) > 0 {
         let is = paso.items(ecs.Transforms, fisica.Cuerpos, fisica.Colisionadores)
-        let dt = min(Frame.dt, paso.dt_max)
+        let dt = min(ecs.Cuadro.dt, paso.dt_max)
         let antes = Estados
         let gravedad = max(-fisica.Gravedad.y, 0.0)
         let quienes = is |> filter(i => contains(ms, i.id) and paso.movible(i))

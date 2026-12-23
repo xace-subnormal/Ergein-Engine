@@ -26,8 +26,8 @@ fn tocadas(puertas: [int: ecs.Valores], usables: [int: ecs.Valores], toques: [in
 fn destino(v: ecs.Valores) escenas.Destino = escenas.Destino(ecs.texto(v, "escena"), ecs.texto(v, "llegada"))
 
 process cruzar
-    on     changed(Frame)
-    read   Frame, ecs.Miembros, fisica.Toques, jugador.Quien
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Miembros, fisica.Toques, jugador.Quien
     update Dentro, Vino, Recien
     write  escenas.Pedida
 = {
@@ -39,7 +39,7 @@ process cruzar
     if len(ps) > 0 {
         let ahora = tocadas(ps, ecs.miembros(ecs.Miembros, "usable"), fisica.Toques, jugador.Quien)
         let nuevas = ahora |> filter(id => not lists.has(Dentro, id))
-        if Recien < espera { Recien = Recien + min(Frame.dt, 0.05) }
+        if Recien < espera { Recien = Recien + min(ecs.Cuadro.dt, 0.05) }
         else if len(nuevas) > 0 { escenas.Pedida = destino(ps[nuevas[0]] else ecs.sin_valores) }
         if ahora != Dentro { Dentro = ahora }
     }

@@ -1,0 +1,270 @@
+// Lee letras TrueType (.ttf) y las pasa a una textura. Cada punto de la textura no dice si está
+// pintado, sino a qué distancia está del borde de la letra: así se ve nítida a cualquier tamaño.
+// De una fuente se usan las letras latinas; no se leen las .otf ni las que traen varias
+
+// Una letra. avance: cuánto ocupa; caja: sus lados izquierdo, de arriba, derecho y de abajo, desde
+// el renglón y hacia abajo; en: los mismos en la textura, de 0 a 1. Las medidas, para un tamaño 1
+type Glifo { avance: float, caja: []float, en: []f32 }
+
+// sube y baja: cuánto se aleja del renglón la letra más alta y la que más cuelga
+type Fuente { glifos: [int: Glifo], sube: float, baja: float, textura: Texture }
+
+private const lado: float = 44.0            // píxeles por cada unidad de tamaño
+const margen: int = 5                       // píxeles alrededor, y la distancia más grande que se guarda
+private const ancho: int = 1024
+private const alto_max: int = 4096
+private const tramos: int = 5               // rectas por cada curva
+
+// ------------------------------------------------ el archivo
+
+// Fuera del archivo hay ceros: uno roto da letras raras, pero no corta el programa
+private fn u8_(b: []u8, p: int) int = if p < 0 or p >= len(b) { 0 } else { int(b[p]) }
+private fn u16_(b: []u8, p: int) int = u8_(b, p) * 256 + u8_(b, p + 1)
+private fn i16_(b: []u8, p: int) int = { let x = u16_(b, p)
+    if x > 32767 { x - 65536 } else { x } }
+private fn u32_(b: []u8, p: int) int = u16_(b, p) * 65536 + u16_(b, p + 2)
+
+private const faltan: string = "le falta la tabla "
+
+private fn tabla(b: []u8, nombre: string) !int = {
+    let n = bytes(nombre)
+    let cual = range(min(u16_(b, 4), 64)) |> filter(i => range(4) |> filter(k => u8_(b, 12 + i * 16 + k) != int(n[k])) |> count == 0)
+    if len(cual) == 0 { error(faltan + nombre) } else { u32_(b, 12 + cual[0] * 16 + 8) }
+}
+
+// Dónde está cada cosa. cmap: la parte que se entiende
+type Tablas { b: []u8, glyf: int, loca: int, larga: bool, hmtx: int, anchos: int, cmap: int, cuantos: int, unidad: float }
+
+private fn tablas(b: []u8) !Tablas = {
+    let head = try tabla(b, "head")
+    let cmap = try tabla(b, "cmap")
+    let partes = range(min(u16_(b, cmap + 2), 64)) |> map(i => cmap + u32_(b, cmap + 4 + i * 8 + 4)) |> filter(p => u16_(b, p) == 4)
+    if len(partes) == 0 { error("no dice qué letra es cada una (cmap 4)") } else {
+        Tablas(b, try tabla(b, "glyf"), try tabla(b, "loca"), u16_(b, head + 50) == 1, try tabla(b, "hmtx"),
+            max(u16_(b, (try tabla(b, "hhea")) + 34), 1), partes[0], u16_(b, (try tabla(b, "maxp")) + 4), float(max(u16_(b, head + 18), 1)))
+    }
+}
+
+// El número de glifo de un carácter, o 0
+private fn glifo_de(f: Tablas, c: int) int = {
+    let n = u16_(f.b, f.cmap + 6) / 2
+    let i = fold(range(n), -1, (r, k) => if r < 0 and u16_(f.b, f.cmap + 14 + k * 2) >= c { k } else { r })
+    let desde = u16_(f.b, f.cmap + 16 + n * 2 + i * 2)
+    if i < 0 or desde > c { 0 } else {
+        let delta = u16_(f.b, f.cmap + 16 + n * 4 + i * 2)
+        let q = f.cmap + 16 + n * 6 + i * 2
+        let salto = u16_(f.b, q)
+        if salto == 0 { (c + delta) % 65536 } else {
+            let g = u16_(f.b, q + salto + (c - desde) * 2)
+            if g == 0 { 0 } else { (g + delta) % 65536 }
+        }
+    }
+}
+
+// ------------------------------------------------ el contorno
+
+type Recta { ax: float, ay: float, bx: float, by: float }
+
+private type Punto { x: float, y: float, en: bool }
+
+private const nada: []Recta = []
+
+private fn medio(a: Punto, b: Punto) Punto = Punto((a.x + b.x) / 2.0, (a.y + b.y) / 2.0, true)
+
+// Las rectas de un contorno cerrado. Entre dos puntos de control seguidos hay uno que no se escribe
+private fn rectas(ps: []Punto) []Recta = {
+    let vacio: []Punto = []
+    let n = len(ps)
+    let todos = fold(range(n), vacio, (r, i) => {
+        let sig = ps[(i + 1) % n]
+        if not ps[i].en and not sig.en { r + [ps[i], medio(ps[i], sig)] } else { r + [ps[i]] }
+    })
+    let m = len(todos)
+    fold(range(m), nada, (r, i) => {
+        let a = todos[i]
+        let c = todos[(i + 1) % m]
+        if not a.en { r } else if c.en { r + [Recta(a.x, a.y, c.x, c.y)] } else {
+            let b = todos[(i + 2) % m]
+            r + (range(tramos) |> map(k => {
+                let t0 = float(k) / float(tramos)
+                let t1 = float(k + 1) / float(tramos)
+                let u0 = 1.0 - t0
+                let u1 = 1.0 - t1
+                Recta(a.x * u0 * u0 + c.x * 2.0 * u0 * t0 + b.x * t0 * t0, a.y * u0 * u0 + c.y * 2.0 * u0 * t0 + b.y * t0 * t0,
+                    a.x * u1 * u1 + c.x * 2.0 * u1 * t1 + b.x * t1 * t1, a.y * u1 * u1 + c.y * 2.0 * u1 * t1 + b.y * t1 * t1)
+            }))
+        }
+    })
+}
+
+private type Marcas { p: int, xs: []int, quedan: int }
+private type Lista { p: int, v: int, xs: []int }
+
+private fn bit(x: int, n: int) bool = x / n % 2 == 1
+
+// Las coordenadas x o las y: cada una es cuánto se movió desde la anterior
+private fn coordenadas(b: []u8, desde: int, marcas: []int, corta: int, igual: int) Lista = {
+    let sin: []int = []
+    fold(marcas, Lista(desde, 0, sin), (l, m) => {
+        let v = l.v + (if bit(m, corta) { u8_(b, l.p) * (if bit(m, igual) { 1 } else { -1 }) } else if bit(m, igual) { 0 } else { i16_(b, l.p) })
+        Lista(l.p + (if bit(m, corta) { 1 } else if bit(m, igual) { 0 } else { 2 }), v, l.xs + [v])
+    })
+}
+
+private fn simple(f: Tablas, p: int, contornos: int) []Recta = {
+    let fines = range(contornos) |> map(i => u16_(f.b, p + 10 + i * 2))
+    let n = min(fines[contornos - 1] + 1, 4096)
+    let sin: []int = []
+    let m = fold(range(n), Marcas(p + 12 + contornos * 2 + u16_(f.b, p + 10 + contornos * 2), sin, 0), (m, i) =>
+        if m.quedan > 0 { Marcas(m.p, m.xs + [m.xs[i - 1]], m.quedan - 1) } else {
+            let x = u8_(f.b, m.p)
+            if bit(x, 8) { Marcas(m.p + 2, m.xs + [x], u8_(f.b, m.p + 1)) } else { Marcas(m.p + 1, m.xs + [x], 0) }
+        })
+    let xs = coordenadas(f.b, m.p, m.xs, 2, 16)
+    let ys = coordenadas(f.b, xs.p, m.xs, 4, 32)
+    fold(range(contornos), nada, (r, c) => {
+        let desde = if c == 0 { 0 } else { fines[c - 1] + 1 }
+        if fines[c] < desde or fines[c] >= n { r } else {
+            r + rectas(range(desde, fines[c] + 1) |> map(i => Punto(float(xs.xs[i]), float(ys.xs[i]), bit(m.xs[i], 1))))
+        }
+    })
+}
+
+private fn f2(b: []u8, p: int) float = float(i16_(b, p)) / 16384.0
+
+private type Junta { p: int, sigue: bool, rs: []Recta }
+
+// Una letra puede estar hecha de otras: la á es una a con un acento
+private fn contorno(f: Tablas, g: int, hondo: int) []Recta = {
+    let a = if f.larga { u32_(f.b, f.loca + g * 4) } else { u16_(f.b, f.loca + g * 2) * 2 }
+    let z = if f.larga { u32_(f.b, f.loca + g * 4 + 4) } else { u16_(f.b, f.loca + g * 2 + 2) * 2 }
+    let p = f.glyf + a
+    let n = i16_(f.b, p)
+    if g < 0 or g >= f.cuantos or z <= a or n == 0 or hondo > 4 { nada }
+    else if n > 0 { simple(f, p, min(n, 256)) } else {
+        fold(range(8), Junta(p + 10, true, nada), (j, k) => if not j.sigue { j } else {
+            let m = u16_(f.b, j.p)
+            let q = j.p + 4 + (if bit(m, 1) { 4 } else { 2 })
+            let corrida = if not bit(m, 2) { (0.0, 0.0) } else if bit(m, 1) { (float(i16_(f.b, j.p + 4)), float(i16_(f.b, j.p + 6))) }
+                else { (float(corto(u8_(f.b, j.p + 4))), float(corto(u8_(f.b, j.p + 5)))) }
+            let (a0, b0, c0, d0) = if bit(m, 8) { (f2(f.b, q), 0.0, 0.0, f2(f.b, q)) } else if bit(m, 64) { (f2(f.b, q), 0.0, 0.0, f2(f.b, q + 2)) }
+                else if bit(m, 128) { (f2(f.b, q), f2(f.b, q + 2), f2(f.b, q + 4), f2(f.b, q + 6)) } else { (1.0, 0.0, 0.0, 1.0) }
+            let otras: []Recta = contorno(f, u16_(f.b, j.p + 2), hondo + 1) |> map(r => Recta(
+                r.ax * a0 + r.ay * c0 + corrida.0, r.ax * b0 + r.ay * d0 + corrida.1,
+                r.bx * a0 + r.by * c0 + corrida.0, r.bx * b0 + r.by * d0 + corrida.1))
+            Junta(q + (if bit(m, 8) { 2 } else if bit(m, 64) { 4 } else if bit(m, 128) { 8 } else { 0 }), bit(m, 32), j.rs + otras)
+        }).rs
+    }
+}
+
+private fn corto(x: int) int = if x > 127 { x - 256 } else { x }
+
+// ------------------------------------------------ la distancia al borde
+
+private type Cerca { d2: float, vueltas: int }
+
+// De 0 a 255: 128 es el borde, y más es adentro
+private fn valor(rs: []Recta, x: float, y: float) i32 = {
+    let c = fold(rs, Cerca(1000000.0, 0), (c, r) => {
+        let ex = r.bx - r.ax
+        let ey = r.by - r.ay
+        let l = ex * ex + ey * ey
+        let k = if l <= 0.0 { 0.0 } else { min(max(((x - r.ax) * ex + (y - r.ay) * ey) / l, 0.0), 1.0) }
+        let dx = x - r.ax - ex * k
+        let dy = y - r.ay - ey * k
+        let cruza = (r.ay <= y) != (r.by <= y)
+        let v = if not cruza or r.ax + (y - r.ay) / ey * ex <= x { 0 } else if ey > 0.0 { 1 } else { -1 }
+        Cerca(min(c.d2, dx * dx + dy * dy), c.vueltas + v)
+    })
+    let d = sqrt(c.d2) * (if c.vueltas != 0 { 1.0 } else { -1.0 }) / float(margen)
+    i32(min(max(int(round(128.0 + d * 127.0)), 0), 255))
+}
+
+private type Dibujo { c: int, avance: float, x0: int, y0: int, w: int, h: int, px: []i32 }
+
+// Las rectas ya en píxeles, con y hacia abajo desde el renglón
+private fn dibujar(f: Tablas, c: int) Dibujo = {
+    let g = glifo_de(f, c)
+    let k = lado / f.unidad
+    let rs: []Recta = contorno(f, g, 0) |> map(r => Recta(r.ax * k, -r.ay * k, r.bx * k, -r.by * k))
+    let avance = float(u16_(f.b, f.hmtx + min(g, f.anchos - 1) * 4)) / f.unidad
+    let sin: []i32 = []
+    if len(rs) == 0 { Dibujo(c, avance, 0, 0, 0, 0, sin) } else {
+        let x0 = int(floor(rs |> map(r => min(r.ax, r.bx)) |> min)) - margen
+        let y0 = int(floor(rs |> map(r => min(r.ay, r.by)) |> min)) - margen
+        let w = min(int(ceil(rs |> map(r => max(r.ax, r.bx)) |> max)) + margen - x0, 256)
+        let h = min(int(ceil(rs |> map(r => max(r.ay, r.by)) |> max)) + margen - y0, 256)
+        Dibujo(c, avance, x0, y0, w, h, range(w * h) |> map(i => valor(rs, float(x0 + i % w) + 0.5, float(y0 + i / w) + 0.5)))
+    }
+}
+
+// ------------------------------------------------ todas juntas
+
+private const otras: []int = [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x2190, 0x2191, 0x2192, 0x2193]
+
+private type Lugar { x: int, y: int }
+private type Reparto { x: int, y: int, fila: int, ls: []Lugar }
+
+fn leer(b: []u8) !Fuente = {
+    if len(b) < 12 or not (u32_(b, 0) == 65536 or u32_(b, 0) == 0x74727565) { error("no es una letra TrueType (.ttf)") } else {
+        let f = try tablas(b)
+        let cs = range(32, 127) + range(160, 384) + otras
+        let hay: []int = cs |> filter(c => c == 32 or c == 160 or glifo_de(f, c) != 0)
+        let ds: []Dibujo = hay |> map(c => dibujar(f, c))
+        let sin: []Lugar = []
+        // en renglones, de izquierda a derecha
+        let r = fold(ds, Reparto(0, 0, 0, sin), (r, d) => if r.x + d.w > ancho { Reparto(d.w, r.y + r.fila, d.h, r.ls + [Lugar(0, r.y + r.fila)]) }
+            else { Reparto(r.x + d.w, r.y, max(r.fila, d.h), r.ls + [Lugar(r.x, r.y)]) })
+        let alto = max(r.y + r.fila, 1)
+        if alto > alto_max { error("sus letras no entran en una textura") } else {
+            let vacia: []i32 = range(ancho * alto) |> map(i => i32(0))
+            let px = fold(range(len(ds)), vacia, (px, i) => {
+                let d = ds[i]
+                let l = r.ls[i]
+                fold(range(d.w * d.h), px, (px2, k) => px2 with [(l.y + k / d.w) * ancho + l.x + k % d.w: d.px[k] * i32(0x010101)])
+            })
+            let hhea = try tabla(b, "hhea")
+            let gs: [int: Glifo] = fold(range(len(ds)), [:], (m, i) => {
+                let d = ds[i]
+                let l = r.ls[i]
+                m with [d.c: Glifo(d.avance, [float(d.x0) / lado, float(d.y0) / lado, float(d.x0 + d.w) / lado, float(d.y0 + d.h) / lado],
+                    [f32(float(l.x) / float(ancho)), f32(float(l.y) / float(alto)), f32(float(l.x + d.w) / float(ancho)), f32(float(l.y + d.h) / float(alto))])]
+            })
+            Fuente(gs, float(i16_(b, hhea + 4)) / f.unidad, -float(i16_(b, hhea + 6)) / f.unidad, Texture(ancho, alto, px, true))
+        }
+    }
+}
+
+type Cargadas { fuentes: [string: Fuente], fallas: []string }
+
+// (nombre, archivo). Una mala no impide usar las demás
+fn cargar(archivos: [](string, []u8)) Cargadas = {
+    let sin: [string: Fuente] = [:]
+    fold(archivos, Cargadas(sin, []), (c, a) => match leer(a.1) {
+        ok(f) => c with { fuentes: c.fuentes with [a.0: f] }
+        error(e) => c with { fallas: c.fallas + ["letra {a.0}: {e}"] }
+    })
+}
+
+// ------------------------------------------------ medir y partir
+
+private const sin_glifo: Glifo = Glifo(0.6, [0.0, 0.0, 0.0, 0.0], [])
+
+// La letra que no está se ve como un signo de pregunta
+fn glifo(f: Fuente, c: string) Glifo = f.glifos[code(c)] else (f.glifos[63] else sin_glifo)
+
+fn medir(f: Fuente, s: string, tamaño: float) float = fold(chars(s), 0.0, (x, c) => x + glifo(f, c).avance) * tamaño
+
+private type Partido { hechos: []string, este: string }
+
+// El texto en renglones de a lo más tanto ancho. Una palabra más larga que eso queda sola
+fn renglones(f: Fuente, s: string, tamaño: float, ancho_max: float) []string = {
+    let sin: []string = []
+    fold(lines(s), sin, (rs, l) => {
+        let p = fold(split(l, " "), Partido(sin, ""), (p, w) => {
+            let junto = if p.este == "" { w } else { p.este + " " + w }
+            if p.este == "" or medir(f, junto, tamaño) <= ancho_max { p with { este: junto } } else { Partido(p.hechos + [p.este], w) }
+        })
+        rs + p.hechos + [p.este]
+    })
+}

@@ -1,12 +1,20 @@
 use "ecs.duna"
 
+// El cuadro del juego. Después de un tirón largo, a lo más una décima de segundo
+// unsafe para cortar el ciclo: la pausa puede depender de lo que pase en el juego
+unsafe process marcar
+    on     changed(Frame)
+    read   Frame, ecs.Pausa
+    write  ecs.Cuadro
+= { if not ecs.Pausa { ecs.Cuadro = FrameInfo(Frame.number, min(Frame.dt, 0.1)) } }
+
 // Hace pasar la hora, si la escena la tiene y dice cuánto dura el día.
 // Un sistema puede leerla en ecs.Entorno.hora
 process avanzar
-    on     changed(Frame)
-    read   Frame
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro
     update ecs.Entorno
 = {
     let a = ecs.Entorno
-    if a.hora >= 0.0 and a.dia > 0.0 { ecs.Entorno = ecs.a_la_hora(a, a.hora + Frame.dt * 24.0 / (a.dia * 60.0)) }
+    if a.hora >= 0.0 and a.dia > 0.0 { ecs.Entorno = ecs.a_la_hora(a, a.hora + ecs.Cuadro.dt * 24.0 / (a.dia * 60.0)) }
 }

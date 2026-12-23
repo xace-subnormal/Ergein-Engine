@@ -57,7 +57,7 @@ const texturas_del_motor: [string: Texture] = [
 ]
 
 // Los uniformes que pone el motor; los demás los trae el material
-const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar", "rango_huesos"]
+const del_motor: []string = ["camara", "modelo", "luz", "tiempo", "Luces", "desde_luz", "casilla", "lente", "mirada", "exposicion", "adaptar", "rango_huesos", "pantalla"]
 
 // Los shaders que el render conoce: el de todo lo que recibe luz, y el de lo que nada tapa
 const superficie: string = "superficie"

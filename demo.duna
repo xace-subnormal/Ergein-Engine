@@ -18,11 +18,9 @@ use "motor/ecs/animar.duna"
 use "motor/ecs/usar.duna"
 use "motor/ecs/puertas.duna"
 use "motor/ecs/letrero.duna"
-
-process salir
-on   each(Key)
-read Key
-= { if Key == "esc" { exit() } }
+use "motor/datos/opciones.duna"
+use "motor/interfaz/pintar.duna"
+use "motor/interfaz/menu.duna"
 
 init {
     window("Motor", 960, 540)
@@ -42,6 +40,9 @@ init {
     load usar.Usar
     load puertas.Puertas
     load letrero.Letrero
+    load opciones.Opciones
+    load pintar.Pintar
+    load menu.Menus
     start cargar.cargar_shaders
     start cargar.cargar_basicos
     start cargar.vigilar
@@ -65,7 +66,14 @@ init {
     start puertas.abrir
     start letrero.anotar
     start letrero.mostrar
+    start opciones.leer
+    start opciones.guardar on error continue
+    start menu.teclear
+    start menu.apuntar
+    start menu.hacer
+    start menu.detener
+    start menu.mostrar
+    start reloj.marcar
     start reloj.avanzar
     start dibujo.dibujar
-    start salir
 }

@@ -2,6 +2,7 @@ use "../avmath/types.duna" as t
 use "../avmath/v3.duna"
 use "../avmath/q.duna"
 use "../fisica/personaje.duna"
+use "../datos/opciones.duna"
 use "ecs.duna"
 use lists
 
@@ -34,8 +35,8 @@ fn intencion(m: Mirada, ks: []string, corre: float) personaje.Intencion = {
 }
 
 process controlar
-    on     changed(Frame)
-    read   Frame, Mouse, Keys, ecs.Miembros, Entra
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, Mouse, Keys, ecs.Miembros, Entra, opciones.Puestas
     update Mira, Quien, personaje.Quiere
 = {
     let ms = ecs.miembros(ecs.Miembros, "jugador")
@@ -47,8 +48,9 @@ process controlar
             capture_mouse(true)
             Mira = Entra
         }
-        let k = 0.003 * ecs.valor(v, "sensibilidad")
-        let m = girar(Mira, Mouse.dx * k, Mouse.dy * k)
+        let k = 0.003 * ecs.valor(v, "sensibilidad") * opciones.valor(opciones.Puestas, "sensibilidad")
+        let al_reves = if opciones.valor(opciones.Puestas, "invertir") != 0.0 { -1.0 } else { 1.0 }
+        let m = girar(Mira, Mouse.dx * k, Mouse.dy * k * al_reves)
         if m != Mira { Mira = m }
         personaje.Quiere = personaje.Quiere with [id: intencion(m, Keys, ecs.valor(v, "corre"))]
     }

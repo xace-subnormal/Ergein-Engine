@@ -44,6 +44,7 @@ use "motor/avmath/v3.duna"
 use "motor/graphics/types.duna" as g
 use "motor/graphics/recursos.duna"
 use "motor/graphics/cargar.duna"
+use "motor/interfaz/pintar.duna"
 use "motor/graphics/render.duna"
 use "motor/ecs/ecs.duna"
 use "motor/ecs/dibujo.duna" as dibujo
@@ -793,6 +794,7 @@ init {
     window("Visor", ancho, alto)
     load recursos.Recursos
     load cargar.Carga
+    load pintar.Pintar
     load render.Memoria
     load objetos.Objetos
     load Visor

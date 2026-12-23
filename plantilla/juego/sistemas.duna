@@ -9,12 +9,12 @@ use "../motor/ecs/ecs.duna"
 //   "gira": ecs.numeros(["velocidad": 45.0]),
 //
 //   process gira
-//       on     changed(Frame)
-//       read   Frame, ecs.Miembros
+//       on     changed(ecs.Cuadro)
+//       read   ecs.Cuadro, ecs.Miembros
 //       update ecs.Transforms
 //   = {
 //       ecs.Transforms = ecs.con(ecs.Transforms, ecs.miembros(ecs.Miembros, "gira"), (tr, v) =>
-//           tr with { rot: q.normalize(q.mul(q.axis_angle(v3.J, math.radians(ecs.valor(v, "velocidad")) * Frame.dt), tr.rot)) })
+//           tr with { rot: q.normalize(q.mul(q.axis_angle(v3.J, math.radians(ecs.valor(v, "velocidad")) * ecs.Cuadro.dt), tr.rot)) })
 //   }
 
 // Cada sistema con sus valores, y cuánto valen si el objeto no los dice. Los que además llevan

@@ -4,6 +4,8 @@ use "mesh.duna"
 use "despliegue.duna"
 use "gltf.duna"
 use "modelos.duna"
+use "../interfaz/letras.duna"
+use "../interfaz/pintar.duna"
 use lists
 use path
 
@@ -12,13 +14,15 @@ const carpeta_shaders: string = "shaders"
 // nombre sin extensión: modelos/silla.glb o modelos/silla/silla.gltf es el modelo "silla"
 const carpeta_modelos: string = "modelos"
 const carpeta_texturas: string = "texturas"
+const carpeta_letras: string = "letras"
 
 type Visto { ruta: string, tamaño: int, modificado: float }
 
 arena Carga {
-    // los archivos de las dos carpetas; al principio, algo distinto de cualquier carpeta
+    // los archivos de las tres carpetas; al principio, algo distinto de cualquier carpeta
     data Archivos: []Visto = [Visto("", -1, 0.0)]
     data Importado: modelos.Cargado = modelos.vacio
+    data Letras: [string: letras.Fuente] = [:]
     data Vuelta: int = 0                    // cuántas veces se leyeron
     data Fallas: []string = []
 }
@@ -60,7 +64,7 @@ process vigilar
     on start, tick(1s)
     update Archivos
 = {
-    let arriba = [carpeta_modelos, carpeta_texturas]
+    let arriba = [carpeta_modelos, carpeta_texturas, carpeta_letras]
         |> map(c => (list_dir(program_path(c)) else []) |> map(f => path.join(c, f)))
         |> fold([], (acc, fs) => acc + fs)
     let todos = arriba
@@ -80,7 +84,7 @@ process vigilar
 process importar
     on changed(Archivos)
     read Archivos
-    write Importado
+    write Importado, Letras
     update Vuelta
     background
 = {
@@ -96,16 +100,21 @@ process importar
     let ts = rutas
         |> filter(r => starts_with(r, carpeta_texturas + "/") and termina(r, [".png", ".jpg", ".jpeg"]))
         |> map(r => modelos.Archivo(path.stem(r), read_bytes(program_path(r)) else [], nada))
-    Importado = modelos.cargar(ms, ts)
+    let fs = rutas |> filter(r => starts_with(r, carpeta_letras + "/") and termina(r, [".ttf"]))
+        |> map(r => (path.stem(r), read_bytes(program_path(r)) else []))
+    let c = modelos.cargar(ms, ts)
+    let ls = letras.cargar(fs)
+    Letras = ls.fuentes
+    Importado = c with { fallas: c.fallas + ls.fallas, texturas: fold(keys(ls.fuentes), c.texturas, (m, k) => m with [pintar.textura_de(k): (ls.fuentes[k] else letras.Fuente()).textura]) }
     Vuelta = Vuelta + 1
 }
 
 // Suma lo leído a los recursos. Lo que se borra de las carpetas sigue hasta cerrar el programa
 process incorporar
     on changed(Vuelta)
-    read Vuelta, Importado
+    read Vuelta, Importado, Letras
     update recursos.Mallas, recursos.Materiales, recursos.Texturas, recursos.Modelos, recursos.Animaciones
-    write recursos.Listo, Fallas
+    write recursos.Listo, Fallas, pintar.Letras
 = {
     if Vuelta > 0 {
         recursos.Mallas = modelos.unir(recursos.Mallas, Importado.mallas)
@@ -113,6 +122,7 @@ process incorporar
         recursos.Texturas = modelos.unir(recursos.Texturas, Importado.texturas)
         recursos.Modelos = modelos.unir(recursos.Modelos, Importado.modelos)
         recursos.Animaciones = modelos.unir(recursos.Animaciones, Importado.animaciones)
+        pintar.Letras = Letras
         recursos.Listo = true
         Fallas = Importado.fallas
         if len(Importado.fallas) > 0 { print(join(Importado.fallas, "\n")) }

@@ -31,6 +31,12 @@ arena Escenas {
 
 const carpeta: string = "datos/referencias"
 
+// El nombre de una escena para leerlo: "cueva_honda" es "Cueva honda"
+fn titulo(escena: string) string = {
+    let s = replace(escena, "_", " ")
+    if len(s) == 0 { s } else { upper(s[0]) + s[1:] }
+}
+
 // ------------------------------------------------ las puertas de una escena
 
 private fn valores_de(b: datos.Base, sistema: string) !ecs.Valores = {
@@ -115,7 +121,8 @@ write  partida.PorEscribir, partida.Aviso, jugador.Entra, instancias.Pedidos, re
         match pedido {
             Nada => {}
             Guardar(nombre) => {
-                if Actual != "" {
+                // mientras se abre la primera, espera
+                if Actual == "" { partida.Pedido = pedido } else {
                     partida.PorEscribir = partida.Archivo(nombre, partida.escribir(partida.Guardada(Actual, suyo with { movido: yo >= 0 }, jugador.Mira.vuelta, jugador.Mira.baja, partida.Datos, recuerdos)))
                 }
             }

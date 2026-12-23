@@ -57,8 +57,8 @@ fn desfase(id: int) float = float(id) * 0.618034 - floor(float(id) * 0.618034)
 private type Uno { id: int, m: Marcha, pose: []f32, termino: bool }
 
 process mover
-    on     changed(Frame)
-    read   Frame, ecs.Animados, ecs.Visibles, ecs.Miembros, personaje.Estados, fisica.Cuerpos, recursos.Animaciones
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, ecs.Animados, ecs.Visibles, ecs.Miembros, personaje.Estados, fisica.Cuerpos, recursos.Animaciones
     update Acciones, Marchas
     write  ecs.Poses
 = {
@@ -66,7 +66,7 @@ process mover
         let caminan = ecs.miembros(ecs.Miembros, "personaje")
         let antes = Marchas
         let acciones = Acciones
-        let dt = Frame.dt
+        let dt = ecs.Cuadro.dt
         let ninguna = Accion("", false)
         let nadie: []Uno = []
         let vs = ecs.Visibles

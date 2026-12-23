@@ -42,6 +42,10 @@ const sin_transform: Transform = Transform(v3.ZERO, q.I, v3.ONE)
 fn en(pos: t.Vec3[float]) Transform = sin_transform with {pos: pos}
 
 arena Mundo {
+    // El cuadro del juego: como Frame, pero no pasa mientras está en pausa. Un sistema corre con
+    // on changed(ecs.Cuadro) y avanza ecs.Cuadro.dt segundos
+    data Cuadro: FrameInfo = FrameInfo(0, 0.0)
+    data Pausa: bool = false
     data Transforms: [int: Transform] = [:]
     data Visibles: [int: Visible] = [:]
     data Animados: [int: Papeles] = [:]

@@ -41,8 +41,8 @@ fn alejar(is: []paso.Item, quien: int, ojos: t.Vec3[float], rot: t.Quat[float], 
 }
 
 process seguir
-    on     changed(Frame)
-    read   Frame, jugador.Mira, jugador.Quien, ecs.Miembros, personaje.Estados, fisica.Cuerpos, fisica.Colisionadores
+    on     changed(ecs.Cuadro)
+    read   ecs.Cuadro, jugador.Mira, jugador.Quien, ecs.Miembros, personaje.Estados, fisica.Cuerpos, fisica.Colisionadores
     update Atraso, ecs.Transforms
     write  ecs.Oculta
 = {
@@ -54,7 +54,7 @@ process seguir
             error(_) => {}
             ok(tr) => {
                 let v = ms[id] else ecs.sin_valores
-                let falta = atraso(Atraso, (personaje.Estados[jugador.Quien] else personaje.inicial).corrido, Frame.dt)
+                let falta = atraso(Atraso, (personaje.Estados[jugador.Quien] else personaje.inicial).corrido, ecs.Cuadro.dt)
                 Atraso = falta
                 let y = tr.pos.y - falta
                 let ojos = t.Vec3(tr.pos.x, y + ecs.valor(v, "alto"), tr.pos.z)
